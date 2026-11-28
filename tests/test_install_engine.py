@@ -2,8 +2,10 @@
 
 Every scenario runs the real ``install.sh`` from the checkout against the
 deterministic stand-in for the engine's own installer
-(``tests/stub_engine_install.py``), which answers the offered version and writes
-the engine binary the client would run.
+(``tests/stub_engine/install.sh``), which mirrors the installer the engine
+publishes with its source: ``--resolve`` prints the version the configured
+source provides without installing anything, a plain run installs it, and the
+engine it writes answers the engine's own ``forgel version --json`` report.
 """
 
 from __future__ import annotations
@@ -46,31 +48,22 @@ class EngineCase(InstallerCase):
             return [json.loads(line) for line in handle if line.strip()]
 
     def install_calls(self):
-        """The recorded calls that asked for a version to be installed."""
-        found = []
-        for argv in self.calls():
-            for argument in argv:
-                if argument == "--install" or argument.startswith("--install="):
-                    found.append(argv)
-                    break
-        return found
+        """The recorded calls that asked for the engine to be installed."""
+        return [argv for argv in self.calls() if not argv]
 
     def preinstall(self, version: str) -> None:
         """Place an engine at ``version``, as an earlier installation would."""
         directory = os.path.dirname(self.env["FORGEL_ENGINE"])
         if directory:
             os.makedirs(directory, exist_ok=True)
-        result = _run(
-            [
-                self.env["FORGEL_ENGINE_INSTALLER"],
-                "--source",
-                "test",
-                "--install",
-                version,
-            ],
-            self.base,
-            self.env,
-        )
+        source = self.env["FORGEL_ENGINE_SOURCE"]
+        # The configured source offers ``version`` for this one call, so the
+        # installer the source carries writes exactly that engine.
+        env = dict(self.env)
+        env["FORGEL_SOURCE"] = source
+        env["FORGEL_REF"] = version
+        env["FORGEL_STUB_ENGINE_AVAILABLE"] = version
+        result = _run(["sh", os.path.join(source, "install.sh")], self.base, env)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.clear_log()
 
@@ -82,7 +75,11 @@ class EngineCase(InstallerCase):
             [self.env["FORGEL_ENGINE"], "version", "--json"], self.base, self.env
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        return json.loads(result.stdout)["engine"]["version"]
+        report = json.loads(result.stdout)
+        engine = report.get("engine")
+        if isinstance(engine, dict) and engine.get("version"):
+            return engine["version"]
+        return report.get("version", "")
 
     def report(self, result) -> str:
         """The whole output of one run, wherever a line was written."""

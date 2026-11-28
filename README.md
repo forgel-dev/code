@@ -111,31 +111,18 @@ contacting the network; so does the diagnostic answer, `forgel-code --help`.
 Every command that needs the engine fails with the message above while no engine
 at 0.1.0 or newer is present.
 
-### The engine on its own
-
-The engine installs on its own through its own installer, `forgel-install` —
-one action, and the path for a reader who wants the engine without the client or
-who already has the client:
-
-```sh
-forgel-install --source https://github.com/forgel-dev/forgel --install <version>
-```
-
-That installs the engine version named in `<version>`, which is one at the
-minimum supported engine version, 0.1.0, or newer. `forgel-install --source
-<source> --available-version` prints which engine version a source provides
-without installing anything. The source and the installer command are
-configuration, described under **Engine source** below.
-
 ### Engine source
 
-The engine source the run resolves against is configuration with a default, and
-either variable can point it elsewhere.
+The engine source is the tree the run asks about and installs the engine from. It
+carries the engine's own installer, so nothing has to be in place beforehand: the
+run takes that installer from the same configured source, asks it which version
+the source offers, and has it install that version when the decision calls for
+one. The source is configuration with a default, and the variable below points it
+elsewhere.
 
 | Variable | Effect |
 | --- | --- |
 | `FORGEL_ENGINE_SOURCE` | engine source the run asks about and installs from (default `https://github.com/forgel-dev/forgel`) |
-| `FORGEL_ENGINE_INSTALLER` | the engine's own installer the run asks and delegates to (default `forgel-install` on `PATH`) |
 
 ```sh
 FORGEL_ENGINE_SOURCE=https://example.test/forgel-mirror sh install.sh
@@ -150,9 +137,9 @@ curl -fsSL https://raw.githubusercontent.com/forgel-dev/code/v0.2.0/install.sh |
 installs the client alone. That route neither queries nor installs nor changes
 any engine, and an engine present beforehand stays exactly as it was. It is the
 route for a reader whose engine is already in place and satisfying the client's
-declared minimum supported engine version of 0.1.0 or newer; otherwise supply an
-engine that satisfies it before the engine-backed commands work, and the
-engine's own install above supplies one.
+declared minimum supported engine version of 0.1.0 or newer. Without such an
+engine the engine-backed commands keep failing until one is in place; the default
+installation at the top of this section is the way to obtain a supported one.
 
 The client has no dependencies and builds through the small in-tree PEP 517
 backend (`_build_backend.py`), so the installer never needs a package index.

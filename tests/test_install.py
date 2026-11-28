@@ -71,8 +71,10 @@ TIMEOUT = 60
 SCRIPT_NAMES = ("forgel-code", "forgel-code.exe", "forgel-code-script.py")
 
 # The deterministic stand-in for the engine's own installer, which answers the
-# available version and installs a requested one.
-STUB_ENGINE_INSTALL = Path(__file__).resolve().parent / "stub_engine_install.py"
+# offered version and installs a requested one.
+STUB_ENGINE_INSTALL = (
+    Path(__file__).resolve().parent / "stub_engine" / "install.sh"
+)
 
 # The prefix of the private directory the bounded check creates.
 CHECK_PREFIX = "forgel-code-check"
@@ -158,7 +160,6 @@ def _clean_environment() -> dict:
     env = dict(os.environ)
     for name in (
         "FORGEL_ENGINE",
-        "FORGEL_ENGINE_INSTALLER",
         "FORGEL_ENGINE_SOURCE",
         "FORGEL_CODE_HOME",
         "FORGEL_CODE_BIN",
@@ -256,29 +257,22 @@ def _installer_environment(home: Path, **extra) -> dict:
 
 
 def _engine_environment(home: Path) -> dict:
-    """The engine a scenario starts with: the stub installer and its target.
+    """The engine a scenario starts with: a local copy of the engine source.
 
-    The fake engine lives under the scenario's HOME, outside the directories
-    the installer owns, and the stand-in for the engine's own installer records
-    what it was asked. The stub answers the client's declared minimum engine
-    version unless a scenario says otherwise.
+    The scenario configures the engine source the way a user points the run at
+    a local checkout: a directory that carries the engine's own installer. That
+    installer is the deterministic stand-in from ``tests/stub_engine/install.sh``,
+    which mirrors the engine's published interface. The engine it installs lands
+    where the engine's own defaults place it, and the client reads it there.
     """
-    directory = home / "engine"
-    directory.mkdir(parents=True, exist_ok=True)
-    installer = directory / "forgel-install"
-    installer.write_text(
-        "#!/bin/sh\nexec %s %s \"$@\"\n"
-        % (_shell_quote(sys.executable), _shell_quote(STUB_ENGINE_INSTALL)),
-        encoding="utf-8",
-    )
-    installer.chmod(0o755)
-    binary = directory / "bin" / "forgel"
+    source = home / "engine-source"
+    shutil.copytree(STUB_ENGINE_INSTALL.parent, source)
+    (source / "install.sh").chmod(0o755)
     return {
-        "FORGEL_ENGINE": str(binary),
-        "FORGEL_ENGINE_INSTALLER": str(installer),
+        "FORGEL_ENGINE": str(home / ".local" / "bin" / "forgel"),
+        "FORGEL_ENGINE_SOURCE": str(source),
         "FORGEL_STUB_ENGINE_AVAILABLE": _declared_minimum(),
-        "FORGEL_STUB_ENGINE_LOG": str(directory / "argv.log"),
-        "FORGEL_STUB_ENGINE_TARGET": str(binary),
+        "FORGEL_STUB_ENGINE_LOG": str(home / "engine-argv.log"),
     }
 
 
