@@ -18,7 +18,7 @@ exactly as shown needs no option, flag or follow-up step. It needs Python 3.9 or
 newer with the `pip` module it ships.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/forgel-dev/code/v0.2.0/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/forgel-dev/code/v0.3.0/install.sh | sh
 ```
 
 The installer puts the client into `~/.local/share/forgel-code` and a
@@ -143,7 +143,7 @@ FORGEL_ENGINE_SOURCE=https://example.test/forgel-mirror sh install.sh
 ### Client only
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/forgel-dev/code/v0.2.0/install.sh | sh -s -- --client-only
+curl -fsSL https://raw.githubusercontent.com/forgel-dev/code/v0.3.0/install.sh | sh -s -- --client-only
 ```
 
 installs the client alone. That route neither queries nor installs nor changes
@@ -188,13 +188,13 @@ minimum supported engine version.
 ### Update
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/forgel-dev/code/v0.2.0/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/forgel-dev/code/v0.3.0/install.sh | sh
 ```
 
 ### Uninstall
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/forgel-dev/code/v0.2.0/install.sh | sh -s -- --uninstall
+curl -fsSL https://raw.githubusercontent.com/forgel-dev/code/v0.3.0/install.sh | sh -s -- --uninstall
 ```
 
 The uninstall removes the client installation, the `forgel-code` launcher and
