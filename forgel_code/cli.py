@@ -14,7 +14,7 @@ import os
 import sys
 from typing import Any, Dict, List, Optional, Sequence
 
-from . import __version__, compat, version_report
+from . import MIN_ENGINE_VERSION, __version__, compat
 from .engine import DEFAULT_TIMEOUT, Engine, EngineError
 from .render import render_human
 from .session import Session
@@ -367,17 +367,15 @@ def version_requested(raw: Sequence[str]) -> bool:
     return False
 
 
-def report_version(as_json: bool) -> int:
-    """Print the client's version, and with ``--json`` its engine floor too.
+def report_version() -> int:
+    """Print the client's version together with its minimum engine version.
 
     Both values are the client's own declaration, so the report is produced
     without discovering, configuring or running an engine and without the
-    network. The human-readable line stays what it has always been.
+    network.
     """
-    if as_json:
-        print(json.dumps(version_report(), ensure_ascii=False))
-    else:
-        print("forgel-code %s" % __version__)
+    print("forgel-code %s" % __version__)
+    print("minimum supported engine version: %s" % MIN_ENGINE_VERSION)
     return 0
 
 
@@ -396,7 +394,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if version_requested(raw):
         # The report is the client's own declaration: no engine is discovered or
         # run, and no session, timeout or project takes part in it.
-        return report_version(_json_requested(raw))
+        return report_version()
 
     parser = build_parser()
     try:

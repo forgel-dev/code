@@ -138,11 +138,13 @@ class CliSmokeTests(ClientProcessTest):
             self.assertIn(command, completed.stdout)
 
     def test_version_exits_zero(self) -> None:
-        from forgel_code import __version__
+        from forgel_code import MIN_ENGINE_VERSION, __version__
 
         completed = self.run_client("--version")
         self.assertEqual(completed.returncode, 0, completed.stderr)
-        self.assertEqual(completed.stdout.strip(), "forgel-code %s" % __version__)
+        lines = completed.stdout.strip().splitlines()
+        self.assertEqual(lines[0], "forgel-code %s" % __version__)
+        self.assertTrue(any(MIN_ENGINE_VERSION in line for line in lines[1:]))
 
 
 class ExactPhraseTest(ClientProcessTest):

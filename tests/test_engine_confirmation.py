@@ -123,10 +123,15 @@ class ConfirmationCase(unittest.TestCase):
             if line.strip()
         ]
 
-    def version_report(self) -> dict:
-        completed = self.run_client("--version", "--json")
+    def declared_minimum(self) -> str:
+        """The engine floor the client's own version report names."""
+        completed = self.run_client("--version")
         self.assertEqual(completed.returncode, 0, completed.stderr)
-        return json.loads(completed.stdout)
+        marker = "minimum supported engine version: "
+        for line in completed.stdout.splitlines():
+            if line.startswith(marker):
+                return line[len(marker):].strip()
+        self.fail("the version report names no minimum: %r" % completed.stdout)
 
 
 class MissingEngineTest(ConfirmationCase):
@@ -145,7 +150,7 @@ class MissingEngineTest(ConfirmationCase):
         self.engine_missing()
         completed = self.run_client("status")
 
-        self.assertIn(self.version_report()["minimum_engine_version"], completed.stderr)
+        self.assertIn(self.declared_minimum(), completed.stderr)
 
 
 class OutdatedEngineTest(ConfirmationCase):

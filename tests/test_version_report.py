@@ -1,14 +1,13 @@
-"""The client reports its own version and its engine floor as one machine report.
+"""The client reports its own version and its engine floor without an engine.
 
-``forgel-code --version --json`` must answer with both versions, use the
-installed client distribution's version, and answer on a machine where no engine
-is installed and the engine cannot be run.
+``forgel-code --version`` must print the installed client distribution's version
+together with the minimum supported engine version, and it must answer on a
+machine where no engine is installed and the engine cannot be run.
 """
 
 from __future__ import annotations
 
 import importlib.util
-import json
 import os
 import subprocess
 import sys
@@ -19,7 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from forgel_code import MIN_ENGINE_VERSION, __version__, version_report  # noqa: E402
+from forgel_code import MIN_ENGINE_VERSION, __version__  # noqa: E402
 
 # The only place in the product that may spell out the engine floor.
 DECLARATION = ROOT / "forgel_code" / "__init__.py"
@@ -49,7 +48,7 @@ def _distribution_version() -> str:
 
 
 class VersionReportTest(unittest.TestCase):
-    """AC-1: one report carries the client version and the engine floor."""
+    """AC-1: the report carries the client version and the engine floor."""
 
     def run_client(self, *args: str, env: dict = None) -> subprocess.CompletedProcess:
         return subprocess.run(
@@ -61,33 +60,23 @@ class VersionReportTest(unittest.TestCase):
             env=env or _clean_env(),
         )
 
-    def report(self, *args: str, env: dict = None) -> dict:
-        completed = self.run_client(*args, env=env)
+    def report_lines(self, env: dict = None) -> list:
+        completed = self.run_client("--version", env=env)
         self.assertEqual(completed.returncode, 0, completed.stderr)
-        return json.loads(completed.stdout)
+        return completed.stdout.strip().splitlines()
 
-    def test_the_report_carries_both_versions_under_distinct_names(self) -> None:
-        report = self.report("--version", "--json")
-        self.assertEqual(report["forgel_code_version"], __version__)
-        self.assertEqual(report["minimum_engine_version"], MIN_ENGINE_VERSION)
-        self.assertNotEqual(
-            report["forgel_code_version"], report["minimum_engine_version"]
-        )
-
-    def test_the_json_flag_is_accepted_after_the_version_flag(self) -> None:
+    def test_the_report_carries_the_client_version_and_the_engine_floor(self) -> None:
+        lines = self.report_lines()
+        self.assertEqual(lines[0], "forgel-code %s" % __version__)
         self.assertEqual(
-            self.report("--version", "--json"), self.report("--json", "--version")
+            lines[1], "minimum supported engine version: %s" % MIN_ENGINE_VERSION
         )
 
     def test_the_client_version_is_the_distribution_version(self) -> None:
-        report = self.report("--version", "--json")
-        self.assertEqual(report["forgel_code_version"], _distribution_version())
+        self.assertIn("forgel-code %s" % _distribution_version(), self.report_lines())
 
     def test_the_minimum_is_a_single_well_formed_version_number(self) -> None:
         self.assertRegex(MIN_ENGINE_VERSION, r"^\d+\.\d+\.\d+$")
-        self.assertEqual(
-            version_report()["minimum_engine_version"], MIN_ENGINE_VERSION
-        )
 
     def test_the_report_is_produced_with_no_engine_installed(self) -> None:
         env = _clean_env()
@@ -95,26 +84,27 @@ class VersionReportTest(unittest.TestCase):
         missing = tempfile.mkdtemp(prefix="forgel-code-empty-")
         env["FORGEL_ENGINE"] = os.path.join(missing, "no-such-forgel")
         env["PATH"] = missing
-        completed = self.run_client("--version", "--json", env=env)
-        self.assertEqual(completed.returncode, 0, completed.stderr)
-        report = json.loads(completed.stdout)
-        self.assertEqual(report["minimum_engine_version"], MIN_ENGINE_VERSION)
+        self.assertIn(
+            "minimum supported engine version: %s" % MIN_ENGINE_VERSION,
+            self.report_lines(env=env),
+        )
 
     def test_the_report_never_runs_the_engine(self) -> None:
         tmp = tempfile.mkdtemp(prefix="forgel-code-log-")
         log = os.path.join(tmp, "argv.json")
         env = _clean_env()
         env["FAKE_ENGINE_LOG"] = log
-        completed = self.run_client("--version", "--json", env=env)
-        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.report_lines(env=env)
         self.assertFalse(os.path.exists(log), "the report ran an engine")
 
-    def test_the_human_readable_version_output_is_unchanged(self) -> None:
-        completed = self.run_client("--version")
-        self.assertEqual(completed.returncode, 0, completed.stderr)
-        self.assertEqual(completed.stdout.strip(), "forgel-code %s" % __version__)
-        with self.assertRaises(ValueError):
-            json.loads(completed.stdout)
+    def test_the_human_readable_version_output_names_the_engine_floor(self) -> None:
+        self.assertEqual(
+            self.report_lines(),
+            [
+                "forgel-code %s" % __version__,
+                "minimum supported engine version: %s" % MIN_ENGINE_VERSION,
+            ],
+        )
 
 
 class VersionDetectionTest(unittest.TestCase):

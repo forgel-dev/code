@@ -506,7 +506,8 @@ class InstallerCase(unittest.TestCase):
         version = _installed_version(self.prefix)
         result = self.launcher_version()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.strip(), "forgel-code %s" % version)
+        self.assertEqual(result.stdout.splitlines()[0], "forgel-code %s" % version)
+        self.assertIn(_declared_minimum(), result.stdout)
 
 
 _INSTALL_SCRIPT = (ROOT / "install.sh").read_text(encoding="utf-8")
