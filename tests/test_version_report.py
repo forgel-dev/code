@@ -109,7 +109,7 @@ class VersionReportTest(unittest.TestCase):
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertFalse(os.path.exists(log), "the report ran an engine")
 
-    def test_the_human_readable_version_output_is_unchanged(self) -> None:
+    def test_the_human_readable_version_output_carries_both_versions(self) -> None:
         completed = self.run_client("--version")
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertEqual(
