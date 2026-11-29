@@ -112,22 +112,9 @@ class VersionReportTest(unittest.TestCase):
     def test_the_human_readable_version_output_is_unchanged(self) -> None:
         completed = self.run_client("--version")
         self.assertEqual(completed.returncode, 0, completed.stderr)
-        self.assertEqual(
-            completed.stdout.strip().splitlines()[0], "forgel-code %s" % __version__
-        )
+        self.assertEqual(completed.stdout.strip(), "forgel-code %s" % __version__)
         with self.assertRaises(ValueError):
             json.loads(completed.stdout)
-
-    def test_the_human_readable_version_output_names_the_engine_floor(self) -> None:
-        completed = self.run_client("--version")
-        self.assertEqual(completed.returncode, 0, completed.stderr)
-        self.assertEqual(
-            completed.stdout.strip().splitlines(),
-            [
-                "forgel-code %s" % __version__,
-                "minimum supported engine version: %s" % MIN_ENGINE_VERSION,
-            ],
-        )
 
 
 class VersionDetectionTest(unittest.TestCase):

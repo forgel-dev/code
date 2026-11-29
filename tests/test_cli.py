@@ -378,13 +378,11 @@ class CliSmokeTests(unittest.TestCase):
         self.assertIn("--milestone", stdout)
 
     def test_version_exits_zero_and_prints_the_client_version(self) -> None:
-        from forgel_code import MIN_ENGINE_VERSION, __version__
+        from forgel_code import __version__
 
         code, stdout, stderr = self.run_main("--version")
         self.assertEqual(code, 0, stderr)
-        lines = stdout.strip().splitlines()
-        self.assertEqual(lines[0], "forgel-code %s" % __version__)
-        self.assertIn(MIN_ENGINE_VERSION, "\n".join(lines[1:]))
+        self.assertEqual(stdout.strip(), "forgel-code %s" % __version__)
 
     def test_help_and_version_exit_zero_as_processes(self) -> None:
         for argv in (["--help"], ["--version"]):
