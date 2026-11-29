@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import shutil
 import unittest
 from pathlib import Path
 
@@ -67,19 +68,21 @@ class EngineCase(InstallerCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.clear_log()
 
+    def version_at(self, binary: str) -> str:
+        """The version the engine at ``binary`` reports, or ``""`` when absent.
+
+        The report is read in the one form the recorded engine contract
+        permits: the top-level ``version`` field of the JSON object.
+        """
+        if not os.path.exists(binary):
+            return ""
+        result = _run([binary, "version", "--json"], self.base, self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)["version"]
+
     def engine_version(self) -> str:
         """The version the engine in place reports, or ``""`` when absent."""
-        if not os.path.exists(self.env["FORGEL_ENGINE"]):
-            return ""
-        result = _run(
-            [self.env["FORGEL_ENGINE"], "version", "--json"], self.base, self.env
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        report = json.loads(result.stdout)
-        engine = report.get("engine")
-        if isinstance(engine, dict) and engine.get("version"):
-            return engine["version"]
-        return report.get("version", "")
+        return self.version_at(self.env["FORGEL_ENGINE"])
 
     def report(self, result) -> str:
         """The whole output of one run, wherever a line was written."""
@@ -134,7 +137,13 @@ class EngineKeptTest(EngineCase):
         """The present version comes from the report the engine really answers."""
         version = _declared_minimum()
         report = json.dumps(
-            {"ok": True, "engine": {"name": "forgel", "version": version}}
+            {
+                "ok": True,
+                "kind": "version",
+                "text": version,
+                "error": "",
+                "version": version,
+            }
         )
         asked = os.path.join(self.tmp, "engine-asked.log")
         binary = Path(self.env["FORGEL_ENGINE"])
@@ -162,6 +171,54 @@ class EngineKeptTest(EngineCase):
             )
         self.assertEqual(self.install_calls(), [])
         self.assertIn("Engine: forgel %s kept" % version, result.stdout)
+
+
+class PublishedEntryPointTest(EngineCase):
+    """An engine already in place is read where the engine publishes it.
+
+    A run started in a session whose startup settings do not reach the engine's
+    command yet must still recognise the engine it placed earlier, instead of
+    installing an equal version over it.
+    """
+
+    def session_without_the_engine_on_path(self) -> None:
+        """Make ``forgel`` unresolvable by name for the session that installs."""
+        self.env.pop("FORGEL_ENGINE", None)
+        entries = []
+        for entry in (self.env.get("PATH") or "").split(os.pathsep):
+            if entry and not os.path.exists(os.path.join(entry, "forgel")):
+                entries.append(entry)
+        self.env["PATH"] = os.pathsep.join(entries)
+        self.assertIsNone(
+            shutil.which("forgel", path=self.env["PATH"]),
+            "the scenario still resolves an engine by name",
+        )
+
+    def test_the_engine_at_the_published_entry_point_is_kept(self) -> None:
+        binary = self.env["FORGEL_ENGINE"]
+        self.preinstall("0.1.0")
+        self.offer("0.1.0")
+        self.session_without_the_engine_on_path()
+
+        result = self.install()
+
+        self.assertEqual(result.returncode, 0, self.report(result))
+        self.assertEqual(self.version_at(binary), "0.1.0")
+        self.assertEqual(self.install_calls(), [])
+        self.assertIn("Engine: forgel 0.1.0 kept", result.stdout)
+
+    def test_a_strictly_newer_offered_engine_replaces_it(self) -> None:
+        binary = self.env["FORGEL_ENGINE"]
+        self.preinstall("0.1.0")
+        self.offer("0.2.0")
+        self.session_without_the_engine_on_path()
+
+        result = self.install()
+
+        self.assertEqual(result.returncode, 0, self.report(result))
+        self.assertEqual(self.version_at(binary), "0.2.0")
+        self.assertEqual(len(self.install_calls()), 1)
+        self.assertIn("Engine: forgel 0.2.0 replaced 0.1.0", result.stdout)
 
 
 class EngineReplacedTest(EngineCase):
@@ -226,6 +283,13 @@ class EngineFailureTest(EngineCase):
         result = self.install()
         self.assert_failure(result, _declared_minimum())
         self.assertIn("cannot determine the engine version", result.stderr)
+
+    def test_unreadable_source_still_names_the_engine_found(self) -> None:
+        self.preinstall("0.1.0")
+        self.env["FORGEL_STUB_ENGINE_AVAILABLE_EXIT"] = "1"
+        result = self.install()
+        self.assert_failure(result, _declared_minimum(), "engine found: 0.1.0")
+        self.assertNotIn("installed from", result.stdout)
 
     def test_an_unorderable_present_engine_is_replaced_by_a_supported_one(self) -> None:
         self.offer(_declared_minimum())

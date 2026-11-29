@@ -38,7 +38,7 @@ STUB_ENGINE = textwrap.dedent(
     payload = json.loads(os.environ["SESSION_STUB_PAYLOAD"])
     command = argv[0] if argv else ""
     if command == "version":
-        payload = {"ok": True, "engine": {"name": "forgel", "version": "0.1.1"}}
+        payload = {"ok": True, "kind": "version", "text": "0.1.1", "version": "0.1.1"}
     elif command == "say":
         payload = {"ok": True, "reply": "the agent answered"}
     elif command == "plan":

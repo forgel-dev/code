@@ -11,9 +11,10 @@
 # FORGEL_BIN_DIR. Progress goes to standard error and exactly one plain version
 # line goes to standard output.
 #
-# The engine it writes answers the engine's own report, 'forgel version --json':
-# one JSON object whose top-level 'version' field carries the installed version.
-# An unsupported command answers exit code 2 with code 'unsupported_command'.
+# The engine it writes answers the engine's own report, 'forgel version --json',
+# in the only form the recorded engine contract permits: one JSON object whose
+# top-level 'version' field carries the installed version. An unsupported
+# command answers exit code 2 with code 'unsupported_command'.
 #
 # Scenario state, so a test can force any case:
 #
@@ -67,7 +68,7 @@ write_engine() {
 # The Forgel engine this source installed; answers its own version report.
 VERSION='$version'
 if [ "\$1" = "version" ]; then
-    printf '{"ok": true, "kind": "version", "version": "%s"}\n' "\$VERSION"
+    printf '{"ok": true, "kind": "version", "text": "%s", "error": "", "version": "%s"}\n' "\$VERSION" "\$VERSION"
     exit 0
 fi
 printf '{"ok": false, "code": "unsupported_command", "error": {"code": "unsupported_command", "message": "unsupported command"}}\n'

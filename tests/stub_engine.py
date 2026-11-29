@@ -2,7 +2,8 @@
 """The deterministic fake engine from the task's dependency contract.
 
 It is never imported by the client and never imported by the tests: they run it
-as a child process, exactly like the real ``forgel`` executable.
+as a child process, exactly like the real ``forgel`` executable. Its version
+report is the form the recorded engine contract permits and nothing else.
 
 ``FORGEL_STUB_LOG`` records the argv it received, ``FORGEL_STUB_SLEEP`` makes it
 hang past a client timeout, and ``FORGEL_STUB_STDOUT`` / ``FORGEL_STUB_EXIT``
@@ -29,15 +30,21 @@ COMMANDS = {
     "rework",
 }
 
+# What the stand-in names itself in the answers that are not its version report.
+ENGINE = {"name": "forgel-stub"}
 
-def engine():
+VERSION = os.environ.get("FORGEL_STUB_VERSION", "0.1.0")
+
+
+def version_report():
+    """The installed engine's version report, in the recorded permitted form."""
     return {
-        "name": "forgel-stub",
-        "version": os.environ.get("FORGEL_STUB_VERSION", "0.1.0"),
+        "ok": True,
+        "kind": "version",
+        "text": VERSION,
+        "error": "",
+        "version": VERSION,
     }
-
-
-ENGINE = engine()
 
 
 def emit(obj, code=0):
@@ -62,8 +69,8 @@ def main(argv):
     sleep = os.environ.get("FORGEL_STUB_SLEEP")
     if sleep:
         time.sleep(float(sleep))
-    if argv and argv[0] in ("--version", "version"):
-        emit({"ok": True, "engine": ENGINE})
+    if argv[:1] == ["version"]:
+        emit(version_report())
     canned = os.environ.get("FORGEL_STUB_STDOUT")
     if canned is not None:
         sys.stdout.write(canned)

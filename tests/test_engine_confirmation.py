@@ -1,12 +1,11 @@
 """The client confirms a supported engine before it does engine-backed work.
 
 Every scenario runs the client as a separate process against a real child
-process: either a path that exists nowhere, or the deterministic engine stub
-(``tests/stub_engine.py``) started through a launcher script, exactly as the
-client starts the real ``forgel`` executable. The stub reports the engine
-version from ``FORGEL_STUB_VERSION`` and records the argv it received, so a
-scenario can see both the message the reader gets and whether the requested
-work was attempted at all.
+process: either a path that exists nowhere, or a deterministic engine that
+answers the form the recorded engine contract permits. The engine reports its
+version in the top-level ``version`` field of its JSON answer and records the
+argv it received, so a scenario can see both the message the reader gets and
+whether the requested work was attempted at all.
 """
 
 from __future__ import annotations
@@ -26,6 +25,7 @@ STUB = Path(__file__).resolve().parent / "stub_engine.py"
 sys.path.insert(0, str(ROOT))
 
 from forgel_code import MIN_ENGINE_VERSION  # noqa: E402
+from forgel_code.compat import numeric_version, reported_version  # noqa: E402
 
 
 class ConfirmationCase(unittest.TestCase):
@@ -45,13 +45,48 @@ class ConfirmationCase(unittest.TestCase):
         self.env["FORGEL_ENGINE"] = str(self._launcher())
         self.env["FORGEL_STUB_VERSION"] = version
 
+    def engine_answering(self, answer: str) -> None:
+        """Point the client at an engine whose version answer is ``answer``.
+
+        The engine records the argv it received and answers every other command
+        successfully, so a scenario sees whether the requested work ran.
+        """
+        script = self.home / "reporting_engine.py"
+        script.write_text(
+            "import json\n"
+            "import os\n"
+            "import sys\n"
+            "record = os.environ.get('FORGEL_STUB_LOG')\n"
+            "if record:\n"
+            "    with open(record, 'a', encoding='utf-8') as handle:\n"
+            "        handle.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+            "if sys.argv[1:2] == ['version']:\n"
+            "    sys.stdout.write(%r)\n"
+            "    sys.stdout.flush()\n"
+            "    raise SystemExit(0)\n"
+            "print(json.dumps({'ok': True, 'command': sys.argv[1]}))\n"
+            % answer,
+            encoding="utf-8",
+        )
+        launcher = self.home / "forgel"
+        launcher.write_text(
+            "#!/bin/sh\nexec %s %s \"$@\"\n"
+            % (shlex.quote(sys.executable), shlex.quote(str(script))),
+            encoding="utf-8",
+        )
+        launcher.chmod(
+            launcher.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
+        )
+        self.env["FORGEL_ENGINE"] = str(launcher)
+
     def engine_without_version(self) -> None:
         """Point the client at an engine that answers but names no version."""
-        answer = json.dumps({"ok": True, "engine": {"name": "forgel"}})
-        binary = self.home / "forgel"
-        binary.write_text("#!/bin/sh\nprintf '%s\\n'\n" % answer, encoding="utf-8")
-        binary.chmod(binary.stat().st_mode | stat.S_IXUSR)
-        self.env["FORGEL_ENGINE"] = str(binary)
+        self.engine_answering(
+            json.dumps(
+                {"ok": True, "kind": "version", "text": "", "error": "", "version": ""}
+            )
+            + "\n"
+        )
 
     def engine_missing(self) -> None:
         self.env["FORGEL_ENGINE"] = str(self.home / "no-such-forgel")
@@ -136,6 +171,7 @@ class OutdatedEngineTest(ConfirmationCase):
         self.assertFalse(payload["ok"])
         self.assertIn(MIN_ENGINE_VERSION, payload["error"])
         self.assertIn("0.0.1", payload["error"])
+        self.assertIn("install.sh", payload["error"])
 
 
 class UnconfirmedEngineTest(ConfirmationCase):
@@ -148,6 +184,158 @@ class UnconfirmedEngineTest(ConfirmationCase):
         self.assertNotEqual(completed.returncode, 0)
         self.assertIn(MIN_ENGINE_VERSION, completed.stderr)
         self.assertIn("could not confirm", completed.stderr)
+        self.assertIn("install.sh", completed.stderr)
+
+
+class PermittedReportFormTest(ConfirmationCase):
+    """Every permitted form of the version report is accepted at startup."""
+
+    def assert_accepted(self, answer: str) -> None:
+        self.engine_answering(answer)
+        completed = self.run_client("status")
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        # The confirmation ran and the requested work reached the engine.
+        self.assertEqual(
+            self.recorded_argv(),
+            [["version", "--json"], ["status", "--json"]],
+        )
+
+    def test_the_guaranteed_report_is_accepted(self) -> None:
+        self.assert_accepted(
+            json.dumps(
+                {
+                    "ok": True,
+                    "kind": "version",
+                    "text": "0.1.0",
+                    "error": "",
+                    "version": "0.1.0",
+                }
+            )
+            + "\n"
+        )
+
+    def test_a_leading_version_marker_changes_nothing(self) -> None:
+        self.assert_accepted(
+            json.dumps({"ok": True, "version": "v0.1.0"}) + "\n"
+        )
+
+    def test_trailing_zero_components_change_nothing(self) -> None:
+        for version in ("0.1", "0.1.0.0"):
+            with self.subTest(version=version):
+                if self.log.exists():
+                    self.log.unlink()
+                self.assert_accepted(
+                    json.dumps({"ok": True, "version": version}) + "\n"
+                )
+
+    def test_a_report_among_other_lines_is_accepted(self) -> None:
+        self.assert_accepted(
+            "engine starting\n"
+            + json.dumps({"ok": True, "version": "0.1.0"})
+            + "\nengine ready\n"
+        )
+
+
+class UnreadableReportTest(ConfirmationCase):
+    """An answer the client cannot read is refused actionably."""
+
+    def assert_refused(self, completed: subprocess.CompletedProcess) -> None:
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn(MIN_ENGINE_VERSION, completed.stderr)
+        self.assertIn("could not read the engine's version answer", completed.stderr)
+        self.assertIn("install.sh", completed.stderr)
+        # Only the confirmation ran; the requested work never reached the engine.
+        self.assertEqual(self.recorded_argv(), [["version", "--json"]])
+
+    def test_the_human_answer_names_the_minimum_and_the_upgrade(self) -> None:
+        self.engine_answering("the engine is not ready\n")
+        self.assert_refused(self.run_client("status"))
+
+    def test_the_json_answer_carries_the_same_message(self) -> None:
+        self.engine_answering("the engine is not ready\n")
+        completed = self.run_client("status", "--json")
+
+        self.assert_refused(completed)
+        payload = json.loads(completed.stdout)
+        self.assertFalse(payload["ok"])
+        self.assertIn(MIN_ENGINE_VERSION, payload["error"])
+        self.assertIn("install.sh", payload["error"])
+
+
+class UnusableVersionTest(ConfirmationCase):
+    """An answer that carries no usable version is refused actionably."""
+
+    def assert_refused(self, answer: str) -> dict:
+        self.engine_answering(json.dumps(answer) + "\n")
+        completed = self.run_client("status", "--json")
+
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn(MIN_ENGINE_VERSION, completed.stderr)
+        self.assertIn("could not confirm", completed.stderr)
+        self.assertIn(answer.get("version", ""), completed.stderr)
+        self.assertIn("install.sh", completed.stderr)
+        payload = json.loads(completed.stdout)
+        self.assertFalse(payload["ok"])
+        return payload
+
+    def test_a_non_numeric_version_is_refused(self) -> None:
+        payload = self.assert_refused({"ok": True, "version": "banana"})
+        self.assertIn("banana", payload["error"])
+        self.assertIn(MIN_ENGINE_VERSION, payload["error"])
+        self.assertIn("install.sh", payload["error"])
+
+    def test_a_version_with_a_suffix_is_refused(self) -> None:
+        self.assert_refused({"ok": True, "version": "0.1.0rc1"})
+
+    def test_an_answer_without_a_version_is_refused(self) -> None:
+        self.engine_without_version()
+        completed = self.run_client("status", "--json")
+
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn(MIN_ENGINE_VERSION, completed.stderr)
+        self.assertIn("could not confirm", completed.stderr)
+        self.assertIn("install.sh", completed.stderr)
+
+
+class EngineReportReaderTest(unittest.TestCase):
+    """The version is read only from the recorded report form."""
+
+    def test_the_top_level_version_is_the_reported_one(self) -> None:
+        self.assertEqual(
+            reported_version({"ok": True, "version": "0.1.0"}), "0.1.0"
+        )
+
+    def test_a_version_nested_in_another_object_is_not_permitted(self) -> None:
+        self.assertIsNone(
+            reported_version({"ok": True, "engine": {"version": "0.1.0"}})
+        )
+
+    def test_a_refusal_reports_no_version(self) -> None:
+        self.assertIsNone(reported_version({"ok": False, "version": "0.1.0"}))
+
+    def test_only_permitted_versions_are_ordered(self) -> None:
+        self.assertEqual(numeric_version("v0.1.0.0"), (0, 1))
+        self.assertEqual(numeric_version("0.1"), (0, 1))
+        self.assertIsNone(numeric_version("0.1.0rc1"))
+        self.assertIsNone(numeric_version("banana"))
+        self.assertIsNone(numeric_version(None))
+
+
+class MissingEngineJsonTest(ConfirmationCase):
+    """No engine is actionably reported in the machine-readable answer too."""
+
+    def test_the_json_answer_names_the_minimum_and_the_install(self) -> None:
+        self.engine_missing()
+        completed = self.run_client("status", "--json")
+
+        self.assertNotEqual(completed.returncode, 0)
+        payload = json.loads(completed.stdout)
+        self.assertFalse(payload["ok"])
+        self.assertIn(MIN_ENGINE_VERSION, payload["error"])
+        self.assertIn("could not be started", payload["error"])
+        self.assertIn("install.sh", payload["error"])
+        self.assertFalse(payload["error"].strip().startswith("engine "))
 
 
 if __name__ == "__main__":

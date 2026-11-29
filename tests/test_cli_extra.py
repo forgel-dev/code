@@ -38,7 +38,14 @@ FAKE_ENGINE = textwrap.dedent(
 
     if argv[:1] == ["version"]:
         sys.stdout.write(
-            json.dumps({"ok": True, "engine": {"name": "fake", "version": "1.0.0"}})
+            json.dumps(
+                {
+                    "ok": True,
+                    "kind": "version",
+                    "text": "1.0.0",
+                    "version": "1.0.0",
+                }
+            )
             + chr(10)
         )
         sys.stdout.flush()

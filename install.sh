@@ -29,10 +29,12 @@
 # own installer together with its source, and that installer both reports which
 # version its inputs would install and installs it. This run obtains that
 # installer from the same configured engine source the engine comes from — from
-# a local copy of the engine source when one is configured, from the remote
-# source otherwise — so no engine installer has to be present beforehand. It
-# asks the obtained installer, installing nothing, which version the configured
-# source provides, and reads the version of an engine that is already present.
+# a local copy of the engine source when one is configured, otherwise from the
+# source archive of the release that source publishes, never from its default
+# branch — so no engine installer has to be present beforehand and no unreleased
+# engine is ever offered or installed. It asks the obtained installer, installing
+# nothing, which version the configured source provides, and reads the version of
+# an engine that is already present.
 # Only then does it decide: a present engine that satisfies the client's minimum
 # is kept when the available version is not strictly newer, a strictly newer
 # available engine replaces it, and an absent engine is obtained when the
@@ -191,16 +193,23 @@ sys.exit(2)
 '
 
 # How the engine's own installer is obtained from the configured engine source.
-# A local copy of the engine source carries it; a remote source is fetched as
-# the source archive that source serves, and the installer inside that tree is
-# used. The program prints the directory holding the installer and exits
-# non-zero, with one cause on standard error, when the source supplies none.
+# A local copy of the engine source carries it. A remote source is read the way
+# it publishes its releases: it names its release at ``/releases/latest``, which
+# redirects to that release, and it serves the released source tree as the
+# archive of that release's ref. The installer inside that released tree is the
+# one used, so the version this run learns and the engine it installs are both
+# the released engine and never the source's default branch. The program prints
+# the directory holding the installer and exits non-zero, with one cause on
+# standard error, when the source supplies none.
 ENGINE_FETCH_HELPER='
 import sys
 import tarfile
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
+
+AGENT = {"User-Agent": "forgel-code-installer"}
 
 def fail(message):
     print(message, file=sys.stderr)
@@ -217,6 +226,33 @@ def locate(root):
             return candidate.parent
     return None
 
+def released_ref(source):
+    """The release the source publishes, as that source names it."""
+
+    url = source.rstrip("/") + "/releases/latest"
+    request = urllib.request.Request(url, headers=AGENT)
+    try:
+        with urllib.request.urlopen(request, timeout=300) as response:
+            landed = response.geturl()
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        fail("the engine source %s names no published release: %s" % (source, exc))
+    marker = "/releases/tag/"
+    position = landed.rfind(marker)
+    if position < 0:
+        fail("the engine source %s names no published release" % source)
+    reference = landed[position + len(marker):].split("?")[0].split("#")[0].strip("/")
+    if not reference:
+        fail("the engine source %s names no published release" % source)
+    return reference
+
+def fetch(url, source):
+    request = urllib.request.Request(url, headers=AGENT)
+    try:
+        with urllib.request.urlopen(request, timeout=300) as response:
+            return response.read()
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        fail("the engine source %s cannot be reached: %s" % (source, exc))
+
 source, destination = sys.argv[1], sys.argv[2]
 tree = Path(source).expanduser()
 if tree.is_dir():
@@ -226,13 +262,14 @@ if tree.is_dir():
     sys.exit(0)
 if not source.startswith(("http://", "https://")):
     fail("the engine source %s is neither a directory nor a remote source" % source)
-url = source.rstrip("/") + "/archive/HEAD.tar.gz"
-request = urllib.request.Request(url, headers={"User-Agent": "forgel-code-installer"})
-try:
-    with urllib.request.urlopen(request, timeout=300) as response:
-        payload = response.read()
-except (urllib.error.URLError, OSError, ValueError) as exc:
-    fail("the engine source %s cannot be reached: %s" % (source, exc))
+reference = released_ref(source)
+url = (
+    source.rstrip("/")
+    + "/archive/refs/tags/"
+    + urllib.parse.quote(reference, safe="")
+    + ".tar.gz"
+)
+payload = fetch(url, source)
 target = Path(destination)
 target.mkdir(parents=True, exist_ok=True)
 archive = target / "engine.tar.gz"
@@ -273,7 +310,8 @@ and states which engine version it ended with and how it was obtained.
   --help         show this text
 
 The engine and the engine's own installer come from
-${FORGEL_ENGINE_SOURCE:-https://github.com/forgel-dev/forgel}; set FORGEL_ENGINE_SOURCE
+${FORGEL_ENGINE_SOURCE:-https://github.com/forgel-dev/forgel}, read as a local
+engine source or as the release that source publishes; set FORGEL_ENGINE_SOURCE
 to point the run at another engine source.
 
 Set FORGEL_CODE_NO_MODIFY_PATH=1 to leave the shell profile untouched; the
@@ -1113,8 +1151,12 @@ engine_minimum() {
     PYTHONPATH="$PREFIX" "$PYTHON" -c 'import forgel_code; print(forgel_code.MIN_ENGINE_VERSION)' 2>/dev/null
 }
 
-# The engine binary whose report names the version in place: the one the client
-# itself would run, so both read the same engine.
+# The engine binary whose report names the version in place. It is the one the
+# client itself would run: the configured path, otherwise the ``forgel`` command
+# this session resolves, otherwise the entry point the engine publishes for
+# sessions whose startup settings do not reach it yet (FORGEL_BIN_DIR, default
+# ~/.local/bin). A run started before the engine's PATH block is active would
+# otherwise mistake the engine it placed earlier for an absent one.
 engine_binary() {
     if [ -n "${FORGEL_ENGINE:-}" ]; then
         printf '%s\n' "$FORGEL_ENGINE"
@@ -1123,6 +1165,11 @@ engine_binary() {
     found=$(command -v forgel 2>/dev/null) || found=
     if [ -n "$found" ]; then
         printf '%s\n' "$found"
+        return 0
+    fi
+    entry=${FORGEL_BIN_DIR:-$HOME_DIR/.local/bin}/forgel
+    if [ -x "$entry" ]; then
+        printf '%s\n' "$entry"
         return 0
     fi
     return 1
@@ -1150,10 +1197,11 @@ print(version)
 }
 
 # Obtain the engine's own installer from the configured engine source: from a
-# local copy of the engine source as it is, otherwise from the source archive
-# that source serves. Nothing is installed here and no engine installer has to
-# be present beforehand. A source that supplies none is a failure that names
-# that cause, never a missing executable.
+# local copy of the engine source as it is, otherwise from the released source
+# tree of the release that source publishes. Nothing is installed here, no
+# engine installer has to be present beforehand, and no default-branch tree is
+# ever read. A source that supplies none is a failure that names that cause,
+# never a missing executable.
 engine_obtain_installer() {
     ENGINE_TMP=${TMPDIR:-/tmp}/forgel-code-engine.$$
     rm -rf "$ENGINE_TMP"
@@ -1212,21 +1260,22 @@ engine_failure() {
 }
 
 # Decide about the engine and reach a supported end state, or fail and say why.
-# The available version is read first, without installing anything, and the
-# present engine is never touched until that decision is made. A present engine
-# that already satisfies the minimum is kept whenever the offered version is not
-# strictly newer: nothing that is not newer is ever installed over it.
+# The engine already in place is read first, then the available version, without
+# installing anything; the present engine is never touched until that decision
+# is made. A present engine that already satisfies the minimum is kept whenever
+# the offered version is not strictly newer: nothing that is not newer is ever
+# installed over it.
 install_engine() {
     if ! ENGINE_MINIMUM=$(engine_minimum) || [ -z "$ENGINE_MINIMUM" ]; then
         echo "install.sh: the installed client declares no minimum supported engine version" >&2
         return 1
     fi
-    if ! engine_obtain_installer; then
-        return 1
-    fi
     ENGINE_PRESENT=
     if present=$(engine_present_version); then
         ENGINE_PRESENT=$present
+    fi
+    if ! engine_obtain_installer; then
+        return 1
     fi
     if ! ENGINE_AVAILABLE=$(engine_available_version); then
         ENGINE_AVAILABLE=

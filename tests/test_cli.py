@@ -59,15 +59,8 @@ STUB_ENGINE = textwrap.dedent(
 
 
     if argv[:1] == ["version"]:
-        emit(
-            {
-                "ok": True,
-                "engine": {
-                    "name": "forgel-stub",
-                    "version": os.environ.get("FORGEL_STUB_VERSION", "0.9.0"),
-                },
-            }
-        )
+        version = os.environ.get("FORGEL_STUB_VERSION", "0.9.0")
+        emit({"ok": True, "kind": "version", "text": version, "version": version})
 
     if mode == "sleep":
         time.sleep(float(os.environ.get("FORGEL_STUB_SLEEP", "10")))

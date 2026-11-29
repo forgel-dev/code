@@ -1,0 +1,137 @@
+# Engine contract
+
+Forgel Code depends on the interfaces below and on no other. This file is their
+single record. It is derived from the engine side this project publishes — the
+documentation published with the engine source for installing the engine,
+confirming an installation and answering which version a target would install
+— not from the client's own assumptions. Every part of the client, and the
+stand-in engine used to exercise it without a real one, expresses only what is
+written here.
+
+The engine's published install documentation is the source of this record: its
+sections on installing the engine for one user, confirming the installation
+with `forgel version --json`, answering which version a target would install
+with `--resolve`, and removing the installation. The engine's own installer is
+the source for the modes, inputs and the forms it accepts while reading a
+version report.
+
+## 1. Obtaining the engine's own installation
+
+The engine publishes its installer as `install.sh` beside its source. A local
+engine source is used as it is. A remote engine source is read at the release
+it publishes: the source names its release at `/releases/latest`, and that
+release's source archive (`/archive/refs/tags/<tag>.tar.gz`) carries
+`install.sh`. The source's default branch is never read, so an unreleased
+engine is never offered or installed.
+
+Guaranteed by the engine side: the engine source and the release it publishes
+carry `install.sh`, and the released source declares the version its installer
+installs.
+
+Not part of the interface: where inside the unpacked tree the installer sits.
+The run locates it.
+
+## 2. The engine installer's modes and inputs
+
+`sh install.sh` installs the target its inputs select. `sh install.sh --resolve`
+answers which version the same inputs would install and changes nothing.
+`sh install.sh --uninstall` removes the installation. The client uses the first
+two and never the removal mode.
+
+Inputs are read from the environment and never prompted for:
+
+| Input | Default | Meaning |
+| --- | --- | --- |
+| `FORGEL_SOURCE` | the official distribution channel (PyPI) | the engine source tree, or a channel address |
+| `FORGEL_REF` | the latest stable release | a release version, or `latest` |
+| `FORGEL_PYTHON` | a supported interpreter already on `PATH` | the runtime interpreter |
+| `FORGEL_INSTALL_ROOT` | `~/.local/share/forgel` | the install location |
+| `FORGEL_BIN_DIR` | `~/.local/bin` | the directory that holds the `forgel` command |
+
+Guaranteed: both modes read the same inputs, so resolving a target and then
+installing with the same inputs installs exactly the resolved version.
+Standard output carries exactly one plain value — the engine version for a
+plain run and for `--resolve`, the outcome line for `--uninstall`. Progress
+and every failure message go to standard error. A failure exits non-zero,
+names the cause and the next action, and prints no version.
+
+Not guaranteed: the wording of progress and failure text; the client never
+reads it.
+
+## 3. Asking which version a target would install
+
+`sh install.sh --resolve`, with the same inputs a plain run would receive:
+
+- prints one line on standard output: the version the same inputs would
+  install;
+- installs nothing, edits no startup setting and leaves an installed engine at
+  its version;
+- exits non-zero, names the cause and the next action on standard error, and
+  prints no version at all when the target cannot be determined.
+
+The engine does not compare versions for the caller. The caller reads the
+resolved version, reads the version of the engine already in place, and
+applies the strictly-newer rule itself.
+
+## 4. The installed engine's version report
+
+`forgel version --json` is the supported way for another program to judge
+engine compatibility. It needs no project, no stored configuration, no
+credential and no network, and it writes nothing.
+
+Guaranteed form: exactly one JSON object on standard output, exit status 0,
+with `"ok": true` and the installed engine version as a string in the
+top-level `"version"` field:
+
+```json
+{"ok": true, "kind": "version", "text": "0.4.0", "error": "", "version": "0.4.0"}
+```
+
+The `version` value is `major.minor.patch`: three dot-separated numeric
+components with no leading marker. Other fields of the engine's envelope may
+accompany it; the client reads `ok` and `version` only.
+
+Permitted, not guaranteed — the client accepts these, the engine does not
+promise to produce them:
+
+- one leading `v` or `V` before the version (`v0.4.0`), as the engine's own
+  installer reads this report;
+- trailing zero components omitted or added (`0.4`, `0.4.0.0`), which the
+  project's numeric ordering treats as the same version;
+- the object preceded or followed by other lines of engine output, which the
+  engine's own installer tolerates while reading this report.
+
+Not permitted — an answer carrying any of these has no usable version:
+
+- the version nested inside another object, or in any field other than the
+  top-level `version`;
+- a value that is not a string, or is empty;
+- a value with a non-numeric component, such as `0.4.0rc1` or `banana`.
+
+A refused report is a failure: non-zero exit status, `"ok": false`, and no
+usable version in the answer.
+
+## 5. How the engine is identified when started
+
+The engine publishes one command name: `forgel`. The engine's installer places
+it in `FORGEL_BIN_DIR` (default `~/.local/bin`) and makes that directory
+reachable by name in newly started terminal sessions. When the name does not
+resolve in the session at hand, `$FORGEL_BIN_DIR/forgel` reaches the same
+engine.
+
+The client starts that entry point as one child process as
+`forgel <command> --json`; it never imports the engine and reads exactly one
+JSON object from standard output. It chooses the executable from its own
+documented configuration — `--engine`, then `$FORGEL_ENGINE`, then the
+`forgel` command the session resolves — and never invents an engine command
+the engine does not publish.
+
+For the engine already in place, the combined installation identifies it the
+same way. When the session running the installation does not resolve `forgel`
+by name yet, it reads the published entry point `$FORGEL_BIN_DIR/forgel`
+instead of mistaking the engine an earlier run placed for an absent one.
+
+## 6. Nothing else
+
+No other engine interface, mode, input, field or report form is used or
+assumed anywhere in the client or in the project's stand-ins for the engine.

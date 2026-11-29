@@ -137,6 +137,25 @@ class StubContractTest(unittest.TestCase):
         self.assertFalse(payload["ok"])
         self.assertEqual(payload["engine_error"]["code"], "task_closed")
 
+    def test_the_version_report_is_the_recorded_permitted_form(self) -> None:
+        completed = subprocess.run(
+            [str(self.launcher), "version", "--json"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            env=self.env,
+        )
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        payload = json.loads(completed.stdout)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(
+            payload["version"],
+            self.env.get("FORGEL_STUB_VERSION", "0.1.0"),
+        )
+        # No second location for the version is asserted.
+        self.assertNotIn("engine", payload)
+
     def test_unsupported_command_is_a_structured_signal(self) -> None:
         completed = subprocess.run(
             [str(self.launcher), "no-such-command", "--json"],

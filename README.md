@@ -59,7 +59,11 @@ was.
 
 ### The engine
 
-The same run settles the engine the client runs. It first learns which engine
+The engine interfaces this run and the client rely on are recorded once, from
+the engine side this project publishes, in
+[`docs/engine-contract.md`](docs/engine-contract.md).
+
+The same run settles the engine the client runs. It learns which engine
 version the configured engine source offers, without installing anything, and
 which version of an engine is already in place. Then it decides:
 
@@ -85,7 +89,8 @@ Running the same documented install again therefore replaces the client and
 compares the engine already in place with the engine that run would provide: the
 engine is installed when it is missing or strictly older, and an equal or newer
 engine is left exactly as it is, so an existing newer engine is never taken
-backwards.
+backwards. A run started in the same terminal before the engine's start-up
+setting is active still finds the engine where the engine's installer placed it.
 
 ### Engine version
 
@@ -103,7 +108,10 @@ what is wrong and what to run instead of a bare not-found error:
   found and the 0.1.0 minimum are both named, and it points at the upgrade:
   running the combined install above again.
 - **Unconfirmed.** An engine that answers without a usable version is refused
-  too, with a message that names the 0.1.0 minimum and the same upgrade.
+  too, with a message that names the 0.1.0 minimum, the value the engine
+  answered with when it named one, and the same upgrade.
+- **Unreadable.** An engine whose version answer cannot be read at all is
+  refused with a message that names the 0.1.0 minimum and the same upgrade.
 
 Asking the client about itself does not need an engine. Its version output,
 `forgel-code --version`, prints the client's version together with the minimum
@@ -120,7 +128,10 @@ The engine source is the tree the run asks about and installs the engine from. I
 carries the engine's own installer, so nothing has to be in place beforehand: the
 run takes that installer from the same configured source, asks it which version
 the source offers, and has it install that version when the decision calls for
-one. The source is configuration with a default, and the variable below points it
+one. A remote source is read at the release it publishes, so both the version the
+run learns and the engine it installs are that released engine and never the
+source's default branch; a local copy of the engine source is used as it is. The
+source is configuration with a default, and the variable below points it
 elsewhere.
 
 | Variable | Effect |

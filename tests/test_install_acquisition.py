@@ -2,9 +2,12 @@
 
 Every scenario here runs the real ``install.sh`` and points it at an engine
 source served by an HTTP server started inside the test on the loopback
-interface. Nothing about the acquisition is substituted: the run fetches the
-archive that source publishes over the open connection, unpacks it, and locates
-the engine installer inside the unpacked tree. The installer it finds is the
+interface. Nothing about the acquisition is substituted: the run asks that
+source which release it publishes, fetches the source archive of that release
+over the open connection, unpacks it, and locates the engine installer inside
+the unpacked tree. The served source answers the release it publishes and that
+release's archive only, so a run that reached for a default-branch tree instead
+of the release would fetch nothing. The installer the run finds is the
 deterministic stand-in for the engine's own installer, which mirrors the
 interface the engine publishes with its source: ``--resolve`` prints the version
 the source provides without installing anything, a plain run installs it, and the
@@ -38,9 +41,13 @@ from tests.test_install import (
     _run,
 )
 
-# The path the engine's source archive occupies on the served source. The run
-# derives it from the configured source; the server answers it and nothing else.
-ARCHIVE_PATH = "/archive/HEAD.tar.gz"
+# The release the served engine source publishes. The run learns it from the
+# source itself, then reads the source archive of exactly that release; the
+# server answers those two addresses and nothing else.
+RELEASE_TAG = "v0.4.0"
+RELEASE_PATH = "/releases/latest"
+RELEASE_TAG_PATH = "/releases/tag/%s" % RELEASE_TAG
+ARCHIVE_PATH = "/archive/refs/tags/%s.tar.gz" % RELEASE_TAG
 
 # The top-level directory the served archive carries. It is deliberately a name
 # no run could expect: the installer lives below it, not at a fixed place.
@@ -59,17 +66,50 @@ PROXY_NAMES = (
     "NO_PROXY",
 )
 
+# What the served source says when a scenario takes its release away: nothing,
+# or an answer that names no release at all.
+NO_RELEASE = "none"
+MISSING_RELEASE = "missing"
 
-def _serve(payload: bytes, status: int = 200):
+
+def _serve(payload: bytes, status: int = 200, release: str = "redirect"):
     """Serve ``payload`` on the loopback interface; ``status`` forces an error."""
+
+    requests = []
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:  # noqa: N802 - the HTTP method name
-            if self.path != ARCHIVE_PATH:
-                self.send_error(404)
-                return
+            requests.append(self.path)
             if status != 200:
                 self.send_error(status)
+                return
+            if self.path == RELEASE_PATH:
+                if release == MISSING_RELEASE:
+                    self.send_error(404)
+                    return
+                if release == NO_RELEASE:
+                    body = b"<html><body>this source publishes no release</body></html>"
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                self.send_response(302)
+                self.send_header("Location", RELEASE_TAG_PATH)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if self.path == RELEASE_TAG_PATH:
+                body = b"<html><body>the release this source publishes</body></html>"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if self.path != ARCHIVE_PATH:
+                self.send_error(404)
                 return
             self.send_response(200)
             self.send_header("Content-Type", "application/gzip")
@@ -82,7 +122,7 @@ def _serve(payload: bytes, status: int = 200):
 
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    return httpd, "http://127.0.0.1:%d" % httpd.server_address[1]
+    return httpd, "http://127.0.0.1:%d" % httpd.server_address[1], requests
 
 
 def _closed_port() -> int:
@@ -182,27 +222,29 @@ class AcquisitionCase(InstallerCase):
         super().setUp()
         self.inputs_log = Path(self.tmp) / "installer-inputs.log"
         self.engine_path = Path(self.env["FORGEL_ENGINE"])
+        self.requests = []
         self.env["FORGEL_STUB_ENGINE_AVAILABLE"] = _declared_minimum()
         for name in PROXY_NAMES:
             self.env.pop(name, None)
 
-    def publish(self, payload: bytes, status: int = 200) -> str:
+    def publish(self, payload: bytes, status: int = 200, release: str = "redirect") -> str:
         """Serve ``payload`` and point the run at that source."""
-        httpd, url = _serve(payload, status)
+        httpd, url, requests = _serve(payload, status, release)
         self.addCleanup(httpd.server_close)
         self.addCleanup(httpd.shutdown)
         self.env["FORGEL_ENGINE_SOURCE"] = url
+        self.requests = requests
         return url
 
     def publish_tree(
-        self, top: str = SERVED_TOP, installer=True, decoys=()
+        self, top: str = SERVED_TOP, installer=True, decoys=(), release="redirect"
     ) -> str:
         """Serve a source tree, with the published installer when asked for it."""
         if installer is True:
             installer = _published_installer(self.inputs_log)
         elif installer is False:
             installer = None
-        return self.publish(_archive(top, installer, decoys))
+        return self.publish(_archive(top, installer, decoys), release=release)
 
     def calls(self):
         """Every call the obtained installer received."""
@@ -311,6 +353,41 @@ class ServedSourceTest(AcquisitionCase):
         self.assertEqual(self.engine_version(), "0.4.0")
         self.assertIn("Engine: forgel 0.4.0 installed", result.stdout)
         self.assertEqual(self.calls()[-1]["ref"], "0.4.0")
+
+    def test_the_engine_comes_from_the_release_the_source_publishes(self) -> None:
+        """The run reads the release source, never the default-branch archive."""
+        self.publish_tree()
+        result = self.install()
+        self.assertEqual(result.returncode, 0, self.output(result))
+        self.assertIn(RELEASE_PATH, self.requests)
+        self.assertEqual(
+            [path for path in self.requests if path.startswith("/archive/")],
+            [ARCHIVE_PATH],
+        )
+        self.assertEqual(
+            Path(self.calls()[0]["installer"]).parent.name, SERVED_TOP
+        )
+
+
+class ServedSourceWithoutReleaseTest(AcquisitionCase):
+    """A source that names no release supplies no engine."""
+
+    def test_a_source_that_names_no_release_fails_the_run(self) -> None:
+        self.publish_tree(release=NO_RELEASE)
+        result = self.install()
+        self.assert_engine_failure(result)
+        self.assertIn("names no published release", result.stderr)
+        self.assertNotIn(ARCHIVE_PATH, self.requests)
+        self.assertEqual(self.calls(), [])
+
+    def test_a_release_the_source_does_not_serve_fails_the_run(self) -> None:
+        self.publish_tree(release=MISSING_RELEASE)
+        result = self.install()
+        self.assert_engine_failure(result)
+        self.assertIn("names no published release", result.stderr)
+        self.assertIn(RELEASE_PATH, self.requests)
+        self.assertNotIn(ARCHIVE_PATH, self.requests)
+        self.assertEqual(self.calls(), [])
 
 
 class ServedSourceWithoutInstallerTest(AcquisitionCase):
