@@ -209,6 +209,14 @@ def fail(message):
 def carries_installer(directory):
     return (directory / "install.sh").is_file()
 
+def locate(root):
+    if carries_installer(root):
+        return root
+    for candidate in sorted(root.rglob("install.sh"), key=str):
+        if candidate.is_file():
+            return candidate.parent
+    return None
+
 source, destination = sys.argv[1], sys.argv[2]
 tree = Path(source).expanduser()
 if tree.is_dir():
@@ -243,11 +251,7 @@ try:
         bundle.extractall(target, members=members, **options)
 except (tarfile.TarError, OSError) as exc:
     fail("the engine source %s answered with an unreadable archive: %s" % (source, exc))
-found = None
-for candidate in [target] + sorted(p for p in target.iterdir() if p.is_dir()):
-    if carries_installer(candidate):
-        found = candidate
-        break
+found = locate(target)
 if found is None:
     fail("the engine source %s carries no install.sh" % source)
 print(found)
@@ -1162,7 +1166,7 @@ engine_obtain_installer() {
         ENGINE_SOURCE_DIR=
         ENGINE_INSTALLER=
         cause=$(cat "$ENGINE_TMP/error" 2>/dev/null) || cause=
-        engine_failure "${cause:-the engine source $ENGINE_SOURCE supplies no engine installer}"
+        engine_failure "cannot determine the engine version that $ENGINE_SOURCE provides: ${cause:-the engine source supplies no engine installer}"
         return 1
     fi
     ENGINE_INSTALLER=$ENGINE_SOURCE_DIR/install.sh
