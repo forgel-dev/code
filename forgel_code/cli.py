@@ -377,7 +377,12 @@ def report_version(as_json: bool) -> int:
     if as_json:
         print(json.dumps(version_report(), ensure_ascii=False))
     else:
-        print("forgel-code %s" % __version__)
+        report = version_report()
+        print("forgel-code %s" % report["forgel_code_version"])
+        print(
+            "minimum supported engine version: %s"
+            % report["minimum_engine_version"]
+        )
     return 0
 
 

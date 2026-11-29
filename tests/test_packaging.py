@@ -223,10 +223,11 @@ class VersionSourceTest(TempProjectTest):
         self.assertNotIn('version = "%s"' % VERSION, text)
 
     def test_version_option_prints_the_single_source(self) -> None:
-        self.assertEqual(self.version_output(), "forgel-code %s" % VERSION)
+        printed = self.version_output().strip().splitlines()[0]
+        self.assertEqual(printed, "forgel-code %s" % VERSION)
 
     def test_version_option_matches_built_metadata(self) -> None:
-        printed = self.version_output()
+        printed = self.version_output().strip().splitlines()[0]
         self.assertEqual(printed, "forgel-code %s" % VERSION)
         self.assertIn("Version: %s" % printed.split()[-1], self.backend._metadata())
 
@@ -236,7 +237,7 @@ class VersionSourceTest(TempProjectTest):
             metadata = archive.read("%s/METADATA" % self.backend.DIST_INFO)
         self.assertIn("Version: %s" % VERSION, metadata.decode("utf-8"))
 
-        printed = self.version_output()
+        printed = self.version_output().strip().splitlines()[0]
         self.assertEqual(printed.split()[-1], VERSION)
 
 

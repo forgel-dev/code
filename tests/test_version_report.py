@@ -109,10 +109,12 @@ class VersionReportTest(unittest.TestCase):
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertFalse(os.path.exists(log), "the report ran an engine")
 
-    def test_the_human_readable_version_output_is_unchanged(self) -> None:
+    def test_the_human_readable_version_output_carries_both_versions(self) -> None:
         completed = self.run_client("--version")
         self.assertEqual(completed.returncode, 0, completed.stderr)
-        self.assertEqual(completed.stdout.strip(), "forgel-code %s" % __version__)
+        lines = completed.stdout.strip().splitlines()
+        self.assertEqual(lines[0], "forgel-code %s" % __version__)
+        self.assertIn(MIN_ENGINE_VERSION, "\n".join(lines[1:]))
         with self.assertRaises(ValueError):
             json.loads(completed.stdout)
 

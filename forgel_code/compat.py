@@ -83,8 +83,9 @@ def upgrade_instruction() -> str:
 def missing_message(detail: str) -> str:
     """The failure for an engine that cannot be found or cannot be started."""
     return (
-        "forgel-code requires the `forgel` engine, and it could not be started: "
-        "%s\nInstall the engine by running:\n  %s" % (detail, INSTALL_INSTRUCTION)
+        "forgel-code requires the `forgel` engine at version %s or newer, and it "
+        "could not be started: %s\nInstall the engine by running:\n  %s"
+        % (MIN_ENGINE_VERSION, detail, INSTALL_INSTRUCTION)
     )
 
 

@@ -102,12 +102,15 @@ what is wrong and what to run instead of a bare not-found error:
   newer while the engine it found reports its own lower version, so the version
   found and the 0.1.0 minimum are both named, and it points at the upgrade:
   running the combined install above again.
+- **Unconfirmed.** An engine that answers without a usable version is refused
+  too, with a message that names the 0.1.0 minimum and the same upgrade.
 
 Asking the client about itself does not need an engine. Its version output,
-`forgel-code --version`, and its machine-readable form,
-`forgel-code --version --json`, which carries the client's version next to the
-minimum supported engine version, answer with no engine installed and without
-contacting the network; so does the diagnostic answer, `forgel-code --help`.
+`forgel-code --version`, prints the client's version together with the minimum
+supported engine version, and its machine-readable form,
+`forgel-code --version --json`, carries both under distinct names. Both answer
+with no engine installed and without contacting the network; so does the
+diagnostic answer, `forgel-code --help`.
 Every command that needs the engine fails with the message above while no engine
 at 0.1.0 or newer is present.
 
@@ -170,7 +173,8 @@ FORGEL_CODE_SOURCE=/path/to/code sh install.sh
 
 The client runs the `forgel` engine the default installation leaves on `PATH`;
 use `--engine PATH` or `$FORGEL_ENGINE` to point the client at a specific
-binary. `forgel-code --version` prints the installed version.
+binary. `forgel-code --version` prints the installed version together with the
+minimum supported engine version.
 
 ### Update
 
