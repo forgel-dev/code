@@ -926,13 +926,22 @@ class NoEngineImportTest(unittest.TestCase):
     ALLOWED_STDLIB = {
         "__future__",
         "argparse",
+        "codecs",
+        "difflib",
+        "hashlib",
         "json",
         "os",
         "pathlib",
+        "select",
+        "shutil",
         "subprocess",
         "sys",
+        "termios",
         "threading",
+        "time",
+        "tty",
         "typing",
+        "unicodedata",
     }
 
     def test_client_sources_import_only_stdlib(self) -> None:

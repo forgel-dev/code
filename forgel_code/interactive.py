@@ -17,12 +17,31 @@ from __future__ import annotations
 import os
 import sys
 import threading
+import time
 from typing import Any, Dict, List, Optional, Sequence, TextIO, Tuple
 
-from . import commands, compat
+from . import commands, compat, stream
+from .dialog import Dialog
+from .editor import Composer
 from .engine import DEFAULT_TIMEOUT, Engine, EngineError
+from .keys import Key, KeyDecoder
 from .render import render_human
+from .screen import (
+    ACTION,
+    CHANGE,
+    DECISION,
+    DONE,
+    FAILED,
+    INTERRUPTED,
+    LIVE,
+    NOTICE,
+    TEXT,
+    Composition,
+    Item,
+    LogPainter,
+)
 from .session import Session
+from .terminal import READ_TIMEOUT, Terminal
 
 # What the session prints while it waits for the owner.
 PROMPT = "forgel> "
@@ -30,6 +49,10 @@ PROMPT = "forgel> "
 # How long the session waits for the owner before it re-reads the task and
 # release state from the engine on its own.
 IDLE_REFRESH_SECONDS = 0.5
+
+# The width a captured stream is written at: not a screen, so a line of the
+# session is one line of the output.
+LOG_WIDTH = 100000
 
 # Keys of an engine answer that are envelope, never part of the agent's reply.
 META_KEYS = frozenset(["ok", "engine", "command", "args", "project"])
@@ -1601,6 +1624,138 @@ MESSAGES = {
         "fr": "(le moteur n'a pas envoyé de réponse)",
         "es": "(el motor no envió ninguna respuesta)",
     },
+    "dialog": {
+        "en": "dialog",
+        "ru": "диалог",
+        "fr": "dialogue",
+        "es": "diálogo",
+    },
+    "answer": {
+        "en": "answer",
+        "ru": "ответ",
+        "fr": "réponse",
+        "es": "respuesta",
+    },
+    "state": {
+        "en": "state",
+        "ru": "состояние",
+        "fr": "état",
+        "es": "estado",
+    },
+    "you": {
+        "en": "you",
+        "ru": "вы",
+        "fr": "vous",
+        "es": "usted",
+    },
+    "result": {
+        "en": "result:",
+        "ru": "результат:",
+        "fr": "résultat :",
+        "es": "resultado:",
+    },
+    "interrupted": {
+        "en": "(interrupted, the shown part stays)",
+        "ru": "(прервано, показанная часть остаётся)",
+        "fr": "(interrompu, la partie affichée reste)",
+        "es": "(interrumpido, la parte mostrada permanece)",
+    },
+    "decision": {
+        "en": "decision",
+        "ru": "решение",
+        "fr": "décision",
+        "es": "decisión",
+    },
+    "decision_hint": {
+        "en": "y confirms, n rejects",
+        "ru": "y — подтвердить, n — отклонить",
+        "fr": "y confirme, n refuse",
+        "es": "y confirma, n rechaza",
+    },
+    "decision_outcome": {
+        "en": "decision: %s",
+        "ru": "решение: %s",
+        "fr": "décision : %s",
+        "es": "decisión: %s",
+    },
+    "accepted": {
+        "en": "accepted",
+        "ru": "подтверждено",
+        "fr": "acceptée",
+        "es": "aceptada",
+    },
+    "rejected": {
+        "en": "rejected",
+        "ru": "отклонено",
+        "fr": "refusée",
+        "es": "rechazada",
+    },
+    "decision_gone": {
+        "en": (
+            "the answer that asked for this decision has ended, so nothing was "
+            "applied. Send the request again to decide it."
+        ),
+        "ru": (
+            "ответ, который запросил это решение, уже завершился, поэтому ничего "
+            "не применено. Повторите запрос, чтобы принять решение."
+        ),
+        "fr": (
+            "la réponse qui demandait cette décision est terminée, donc rien n'a "
+            "été appliqué. Renvoyez la demande pour décider."
+        ),
+        "es": (
+            "la respuesta que pedía esta decisión ya terminó, así que no se aplicó "
+            "nada. Envíe la solicitud de nuevo para decidir."
+        ),
+    },
+    "state_idle": {
+        "en": "state: ready for the next message",
+        "ru": "состояние: готов к следующему запросу",
+        "fr": "état : prêt pour le message suivant",
+        "es": "estado: listo para el siguiente mensaje",
+    },
+    "state_working": {
+        "en": "state: the agent is working, the answer arrives as it is written",
+        "ru": "состояние: агент работает, ответ появляется по мере написания",
+        "fr": "état : l'agent travaille, la réponse arrive au fil de l'écriture",
+        "es": "estado: el agente trabaja, la respuesta llega mientras se escribe",
+    },
+    "state_deciding": {
+        "en": "state: waiting for your decision — y confirms, n rejects",
+        "ru": "состояние: ждёт вашего решения — y подтвердит, n отклонит",
+        "fr": "état : en attente de votre décision — y confirme, n refuse",
+        "es": "estado: esperando su decisión — y confirma, n rechaza",
+    },
+    "state_queued": {
+        "en": "state: %d more message(s) accepted, waiting for the engine",
+        "ru": "состояние: принято ещё запросов: %d, ждём движок",
+        "fr": "état : %d message(s) de plus accepté(s), en attente du moteur",
+        "es": "estado: %d mensaje(s) más aceptado(s), esperando al motor",
+    },
+    "accepted_message": {
+        "en": "accepted: %s",
+        "ru": "принято: %s",
+        "fr": "accepté : %s",
+        "es": "aceptado: %s",
+    },
+    "above": {
+        "en": "… %d earlier lines (End returns to the newest)",
+        "ru": "… выше строк: %d (End возвращает к новому)",
+        "fr": "… %d lignes plus haut (Fin revient au plus récent)",
+        "es": "… %d líneas antes (Fin vuelve a lo más reciente)",
+    },
+    "failed": {
+        "en": "(the answer failed)",
+        "ru": "(ответ не удался)",
+        "fr": "(la réponse a échoué)",
+        "es": "(la respuesta falló)",
+    },
+    "decision_expected": {
+        "en": "that change waits for your decision: y confirms it, n rejects it.",
+        "ru": "это изменение ждёт вашего решения: y подтвердит, n отклонит.",
+        "fr": "ce changement attend votre décision : y le confirme, n le refuse.",
+        "es": "ese cambio espera su decisión: y lo confirma, n lo rechaza.",
+    },
 }
 
 
@@ -2179,6 +2334,59 @@ def _message(key: str, lang: str) -> str:
     return MESSAGES[key][lang]
 
 
+# The words the composed screen draws with, in the owner's language.
+SCREEN_WORDS = (
+    "dialog",
+    "answer",
+    "state",
+    "you",
+    "interrupted",
+    "result",
+    "decision",
+    "decision_hint",
+    "decision_outcome",
+    "accepted",
+    "rejected",
+    "above",
+    "failed",
+)
+
+
+def _screen_labels(lang: str) -> Dict[str, str]:
+    """The session's own wording for the screen, in one language."""
+    return {key: _message(key, lang) for key in SCREEN_WORDS}
+
+
+# The words that answer a decision the engine is waiting for, in every language
+# the session speaks. A word outside both sets is not an answer to it.
+CONFIRM_WORDS = frozenset(
+    ["y", "yes", "yeah", "ok", "okay", "accept", "accepted", "confirm",
+     "да", "ага", "принять", "подтверждаю", "подтвердить",
+     "oui", "ouais", "accepter", "confirmer",
+     "si", "sí", "aceptar", "confirmar"]
+)
+REJECT_WORDS = frozenset(
+    ["n", "no", "nope", "reject", "rejected", "cancel", "deny",
+     "нет", "не", "отклонить", "отменить", "отклони",
+     "non", "refuser", "annuler",
+     "no", "rechazar", "cancelar"]
+)
+
+
+def decision_of(text: str) -> Optional[bool]:
+    """Whether the owner's line confirms or rejects a pending decision.
+
+    ``None`` means the line is a message for the agent, not an answer to the
+    engine's question, so the session keeps the question open.
+    """
+    word = _normalise(text).strip(" !.?,:;")
+    if word in CONFIRM_WORDS:
+        return True
+    if word in REJECT_WORDS:
+        return False
+    return None
+
+
 def _is_identifier(token: str) -> bool:
     bare = token.lstrip("#")
     if not bare:
@@ -2287,7 +2495,9 @@ def resolve(text: str) -> Dict[str, Any]:
         if _task_id(tokens) is not None:
             # The owner names a task but no action the session can carry out.
             return {"kind": "clarify", "reason": "clarify_action"}
-        return {"kind": "say", "text": stripped}
+        # The request reaches the engine as the owner wrote it, whitespace and
+        # line breaks included; only the reading of the sentence is folded.
+        return {"kind": "say", "text": text}
 
     name = matched[0]
     if name in ("pause", "resume"):
@@ -2419,7 +2629,14 @@ def reply_text(payload: Any) -> Optional[str]:
 
 
 class InteractiveSession:
-    """One conversation with the engine's project agent."""
+    """One continuous conversation with the engine's project agent.
+
+    The session opens in the project workspace and stays open across requests.
+    The answer appears while it is being written, the owner can compose, submit
+    and interrupt meanwhile, the dialog can be moved through, and every action
+    and file change the agent performs is shown as it happens. The dialog is
+    saved, so a restart shows it again and continues the same conversation.
+    """
 
     def __init__(
         self,
@@ -2427,25 +2644,95 @@ class InteractiveSession:
         store: Session,
         out: TextIO,
         inp: TextIO,
+        dialog: Optional[Dialog] = None,
+        terminal: Optional[Terminal] = None,
+        size: Optional[Tuple[int, int]] = None,
     ) -> None:
         self.engine = engine
         self.store = store
         self.out = out
         self.input = inp
+        self.terminal = (
+            terminal if terminal is not None else Terminal(out, inp, size)
+        )
+        self.dialog = dialog if dialog is not None else Dialog()
         self.stopped = False
         self.project: Optional[str] = store.project() if store.selected() else None
         self.lang = "en"
+        # The language of the last accepted message: a message without a
+        # signal of its own keeps it even while an earlier answer still runs.
+        self.next_lang = "en"
         self.last_state: Optional[str] = None
         # The failure an idle refresh reported last, so one outage is stated
         # once instead of on every cycle.
         self.idle_failure: Optional[str] = None
+        # The four regions, the composed input and the saved dialog.
+        self.composition = Composition(_screen_labels(self.lang))
+        self.composer = Composer()
+        # Output that is not a terminal is a captured stream: each line is
+        # written as it is, without being re-wrapped for a screen width.
+        self.log_painter = LogPainter(self._log_write, LOG_WIDTH)
+        self.decoder = KeyDecoder()
+        self.paint_lock = threading.RLock()
+        self.queue_lock = threading.Lock()
+        # The answer that is arriving, the messages accepted behind it, and the
+        # decision the engine is waiting for.
+        self.worker: Optional[stream.Runner] = None
+        self.worker_thread: Optional[threading.Thread] = None
+        self.result: Optional[stream.Result] = None
+        # Whether a request is being carried out, from its first moment until
+        # its answer has ended. A request that starts before its engine process
+        # exists still reads as running, not as idle.
+        self.active = False
+        self.queued: List[Dict[str, Any]] = []
+        self.decision: Optional[Dict[str, Any]] = None
+        self.leave_requested = False
+        self.last_idle = 0.0
+        self.restored = False
 
     # -- output ---------------------------------------------------------
 
+    def _log_write(self, text: str) -> None:
+        """Write the composition to output that is not a terminal."""
+        with self.paint_lock:
+            self.out.write(text)
+            self.out.flush()
+
+    def _set_language(self) -> None:
+        self.composition.set_labels(_screen_labels(self.lang))
+
+    def _use_language(self, lang: str, fresh: bool = False) -> None:
+        """Speak ``lang`` from now on.
+
+        ``fresh`` drops the retained engine state, which was composed in the
+        previous language; the next refresh reads it again in this one. A
+        language that arrives only with a queued message is applied when that
+        message starts, so the answer already running keeps its own language.
+        """
+        if lang == self.lang:
+            return
+        self.lang = lang
+        self._set_language()
+        if fresh:
+            self.last_state = None
+            self.sync_work()
+
     def write(self, text: str = "", end: str = "\n", masked: bool = True) -> None:
         """Show text to the owner, masking key material unless it is our own."""
-        self.out.write((redact(text) if masked else text) + end)
-        self.out.flush()
+        self.notice(text, masked=masked)
+
+    def notice(
+        self, text: str, state: str = DONE, masked: bool = True
+    ) -> None:
+        """Add one line of the session's own wording to the dialog."""
+        if not text:
+            return
+        shown = redact(text) if masked else text
+        created = self.composition.live() is None
+        self.composition.add(Item(NOTICE, {"text": shown}))
+        if created:
+            self.composition.finish(state)
+        self.paint()
 
     def project_line(self) -> str:
         if self.project:
@@ -2454,9 +2741,69 @@ class InteractiveSession:
 
     def show_failure(self, exc: EngineError) -> None:
         """State the failure in the owner's language, quoting the engine."""
-        self.write(_message("failure", self.lang))
-        self.write(_message("engine_quote", self.lang) % exc.message)
-        self.write(_message("next_step", self.lang))
+        self.notice(
+            "\n".join(
+                [
+                    _message("failure", self.lang),
+                    _message("engine_quote", self.lang) % exc.message,
+                    _message("next_step", self.lang),
+                ]
+            ),
+            state=FAILED,
+        )
+
+    # -- drawing ---------------------------------------------------------
+
+    def paint(self) -> None:
+        """Draw the composition on whichever surface the session writes to."""
+        with self.paint_lock:
+            if self.terminal.is_tty():
+                width, height = self.terminal.size()
+                lines, cursor = self.composition.frame(
+                    width,
+                    height,
+                    self.terminal.styled(),
+                    self.composer.text(),
+                    PROMPT,
+                    self.composer.caret(),
+                )
+                self.terminal.paint(lines, cursor)
+            else:
+                self.log_painter.paint(self.composition)
+
+    def status_line(self) -> str:
+        """What the session is doing, in the owner's language."""
+        if self.decision is not None:
+            return _message("state_deciding", self.lang)
+        if self.active or (self.worker is not None and self.worker.running()):
+            return _message("state_working", self.lang)
+        if self.queued:
+            return _message("state_queued", self.lang) % len(self.queued)
+        return _message("state_idle", self.lang)
+
+    def sync_work(self) -> None:
+        """Redraw the work state from the engine state and the current work.
+
+        The composed screen carries the state of the work as its own region: a
+        captured stream shows the engine state alone, so a run that is read as
+        text has the same sentences it always had.
+        """
+        base = (
+            self.last_state.split("\n")
+            if self.last_state
+            else [self.project_line()]
+        )
+        lines = list(base)
+        lines.append(self.status_line())
+        with self.queue_lock:
+            accepted = [str(intent.get("owner") or "") for intent in self.queued]
+        for message in accepted:
+            if message:
+                lines.append(
+                    _message("accepted_message", self.lang)
+                    % " ".join(message.split())[:200]
+                )
+        self.composition.set_work(lines)
 
     # -- engine ---------------------------------------------------------
 
@@ -2510,28 +2857,23 @@ class InteractiveSession:
             return None
 
     def show_state(self, lines: Sequence[str]) -> None:
-        """Show the state only when it differs from what was shown last.
+        """Keep the state masked and show it in the work state region.
 
         The text is masked before it is kept, so the copy the session holds is
         exactly what the screen showed and a later repeat stays masked.
         """
-        text = redact("\n".join(lines))
-        if text != self.last_state:
-            self.last_state = text
-            self.write(text)
+        self.last_state = redact("\n".join(lines))
+        self.sync_work()
+        self.paint()
 
     def refresh(self, force: bool = False, quiet: bool = False) -> None:
-        """Re-read the state and show it when it changed, without being asked."""
+        """Re-read the state and show it, without being asked."""
         if self.stopped:
             return
         lines = self.state_lines(quiet=quiet)
         if lines is None:
             return
-        if force:
-            self.last_state = redact("\n".join(lines))
-            self.write(self.last_state)
-        else:
-            self.show_state(lines)
+        self.show_state(lines)
 
     def idle_refresh(self) -> None:
         """Re-read the state while the owner waits and show a change.
@@ -2542,6 +2884,10 @@ class InteractiveSession:
         screen showed.
         """
         if self.stopped:
+            return
+        if self.active or (
+            self.worker_thread is not None and self.worker_thread.is_alive()
+        ):
             return
         try:
             lines = self.read_state()
@@ -2554,30 +2900,166 @@ class InteractiveSession:
         self.idle_failure = None
         self.show_state(lines)
 
-    def wait_for_line(self) -> str:
-        """One line of owner input, re-reading the state while the owner waits.
+    # -- input ----------------------------------------------------------
 
-        The read itself runs in a background thread, so the session can look at
-        the engine between polls while the owner has submitted nothing. The
-        line is never touched: what was typed reaches the engine as typed, and
-        the end of input is still an empty line.
+    def read_keys(self, timeout: float = READ_TIMEOUT) -> List[Key]:
+        """The keys that arrived, or none when the owner has not typed."""
+        data = self.terminal.read(timeout)
+        if not data:
+            return []
+        return self.decoder.feed(data)
+
+    def dispatch(self, key: Key) -> None:
+        """Act on one key: move through the dialog, edit, decide or submit."""
+        name = key.name
+        if name == "newline" and not self.terminal.is_tty():
+            # A stream that is not a terminal supplies lines, not keystrokes:
+            # the line break of such a stream is the end of the message.
+            name = "enter"
+        if name == "interrupt":
+            self.interrupt()
+            return
+        if name == "escape":
+            if self.worker is not None and self.worker.running():
+                self.interrupt()
+            return
+        if name == "page-up":
+            self.composition.scroll_by(5)
+            self.paint()
+            return
+        if name == "page-down":
+            self.composition.scroll_by(-5)
+            self.paint()
+            return
+        if name == "dialog-top":
+            self.composition.scroll_by(10 ** 6)
+            self.paint()
+            return
+        if name == "dialog-bottom":
+            self.composition.to_live()
+            self.paint()
+            return
+        if name == "redraw":
+            self.paint()
+            return
+        if name == "enter":
+            text = self.composer.text()
+            if self.decision is not None and decision_of(text) is not None:
+                self.composer.clear()
+                self.decide(text)
+                self.paint()
+                return
+            if text.strip():
+                self.submit(text)
+            return
+        if self.composer.handle(key) == "leave":
+            self.leave_requested = True
+        self.paint()
+
+    def submit(self, text: str) -> None:
+        """Accept one message now, without waiting for the answer in progress."""
+        if not text.strip():
+            return
+        self.composer.clear()
+        self.accept(text)
+        self.paint()
+
+    def accept(self, text: str) -> str:
+        """Record one message and queue the request it asks for.
+
+        A message is accepted whether or not an answer is arriving: what the
+        owner sends is shown at once and runs as soon as the engine is free.
         """
-        box: List[str] = []
+        lang = language_of(text, self.next_lang)
+        self.next_lang = lang
+        # Whether the session is free to speak the new language at once. While
+        # an answer runs, the queued message takes its language when it starts.
+        idle = (
+            not self.active
+            and self.worker is None
+            and not self.queued
+            and (self.worker_thread is None or not self.worker_thread.is_alive())
+        )
+        self.composer.remember(text)
+        intent = resolve(text)
+        kind = intent["kind"]
 
-        def collect() -> None:
-            try:
-                box.append(self.input.readline())
-            except (OSError, ValueError):  # pragma: no cover - closed input
-                box.append("")
+        if kind == "leave":
+            self._use_language(lang, fresh=idle)
+            self.leave_requested = True
+            return "leave"
+        if kind in ("sensitive", "clarify"):
+            self._use_language(lang, fresh=idle)
+            self.composition.add_owner(redact(text))
+            self._save_owner(text)
+            self.composition.to_live()
+            if kind == "sensitive":
+                # The refusal is the session's own wording, so it is shown as
+                # it is written; the masking pass is for text that may carry a
+                # secret.
+                self.notice(_message("sensitive", self.lang), masked=False)
+            else:
+                self.notice(_message(intent["reason"], self.lang))
+            return "continue"
 
-        reader = threading.Thread(target=collect, daemon=True)
-        reader.start()
-        while not box and not self.stopped:
-            reader.join(IDLE_REFRESH_SECONDS)
-            if box or self.stopped:
-                break
-            self.idle_refresh()
-        return box[0] if box else ""
+        intent["lang"] = lang
+        intent["owner"] = text
+        if idle:
+            self._use_language(lang, fresh=True)
+        with self.queue_lock:
+            self.queued.append(intent)
+        self.composition.to_live()
+        self.sync_work()
+        self.paint()
+        self.start_worker()
+        return "continue"
+
+    def decide(self, text: str) -> None:
+        """Hand the owner's answer to the engine that is waiting for it."""
+        answer = decision_of(text)
+        if answer is None:
+            return
+        runner = self.worker
+        identity = str((self.decision or {}).get("id") or "")
+        self.decision = None
+        if runner is None or not runner.decide(identity, answer):
+            self.notice(_message("decision_gone", self.lang))
+            return
+        outcome = _message("accepted" if answer else "rejected", self.lang)
+        self.notice(_message("decision_outcome", self.lang) % outcome)
+        self.sync_work()
+
+    def interrupt(self) -> None:
+        """Stop the answer that is arriving; the session stays open."""
+        runner = self.worker
+        if runner is not None and runner.running():
+            runner.interrupt()
+            self.sync_work()
+            self.paint()
+
+    def idle_tick(self) -> None:
+        """Re-read the state on its own while the owner has not typed."""
+        now = time.monotonic()
+        if now - self.last_idle < IDLE_REFRESH_SECONDS:
+            return
+        self.last_idle = now
+        self.idle_refresh()
+
+    def wait_for_idle(self, timeout: float = 30.0) -> bool:
+        """Wait until nothing is running and nothing is queued."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            with self.queue_lock:
+                thread = self.worker_thread
+                busy = (
+                    self.active
+                    or (thread is not None and thread.is_alive())
+                    or bool(self.queued)
+                )
+            if not busy:
+                return True
+            time.sleep(0.01)
+        return False
 
     # -- requests -------------------------------------------------------
 
@@ -2597,16 +3079,72 @@ class InteractiveSession:
             )
 
     def speak(self, text: str) -> None:
-        payload = self.call(self.command("say", text=text))
-        if payload is None:
-            return
-        self.write(reply_text(payload) or _message("no_reply", self.lang))
+        """Send one free-form request; the answer is shown as it arrives."""
+        self.active = True
+        self.composition.add_answer(LIVE)
+        state = self.settle(self.answer(text))
+        self.composition.finish(state)
+        self.active = False
+        self.worker = None
+        self.paint()
 
-    def ask_plan(self, goal: str) -> None:
+    def answer(self, text: str) -> Optional[stream.Result]:
+        """Read one agent answer event by event, until it ends."""
+        runner = stream.Runner(
+            self.engine,
+            self.command("say", text=text),
+            self.on_event,
+            self.on_finish,
+        )
+        self.result = None
+        self.worker = runner
+        self.sync_work()
+        self.paint()
+        runner.start()
+        runner.join()
+        return self.result
+
+    def on_event(self, event: stream.Event) -> None:
+        """Show one thing the engine reported while it worked."""
+        if event.kind == stream.TEXT:
+            self.composition.append_text(redact(str(event.data.get("text") or "")))
+        elif event.kind == stream.ACTION:
+            self.composition.add(Item(ACTION, self._masked(event.data)))
+        elif event.kind == stream.CHANGE:
+            self.composition.add(Item(CHANGE, self._masked(event.data)))
+        elif event.kind == stream.DECISION:
+            data = self._masked(event.data)
+            self.composition.add(Item(DECISION, data))
+            self.decision = {"id": str(data.get("id") or "")}
+            self.sync_work()
+        self.paint()
+
+    def on_finish(self, result: stream.Result) -> None:
+        """Keep how the answer ended; the worker thread settles it."""
+        self.result = result
+
+    def settle(self, result: Optional[stream.Result]) -> str:
+        """The state of one finished answer: done, failed or interrupted."""
+        if result is None:
+            return FAILED
+        if result.interrupted:
+            return INTERRUPTED
+        if result.failed():
+            self.show_failure(
+                EngineError(result.error, result.returncode, result.fields)
+            )
+            return FAILED
+        if not result.streamed:
+            text = reply_text(result.payload or {}) or _message("no_reply", self.lang)
+            self.composition.append_text(redact(text))
+        return DONE
+
+    def ask_plan(self, goal: str) -> bool:
         payload = self.call(self.command("plan", goal=goal))
         if payload is None:
-            return
+            return False
         self.show_plan(payload)
+        return True
 
     def switch_project(self, key: str) -> None:
         payload = self.call(commands.build("use", key=key))
@@ -2616,7 +3154,8 @@ class InteractiveSession:
         self.store.save_project(key)
         self.project = key
         self.last_state = None
-        self.write(self.project_line())
+        self.sync_work()
+        self.notice(self.project_line())
 
     def perform(self, action: str, task: Optional[str], remarks: str) -> None:
         if action in ("pause", "resume"):
@@ -2629,64 +3168,163 @@ class InteractiveSession:
         if text:
             self.write(text)
 
-    def handle(self, text: str) -> str:
-        """Carry out one sentence; ``leave`` ends the session."""
-        # The reply follows the owner's language before any of it is composed.
-        self.lang = language_of(text, self.lang)
-        intent = resolve(text)
-        kind = intent["kind"]
+    # -- requests -------------------------------------------------------
 
-        if kind == "leave":
-            return "leave"
-        if kind == "sensitive":
-            # The refusal is the session's own wording, so it is shown as it is
-            # written; the masking pass is for text that may carry a secret.
-            self.write(_message("sensitive", self.lang), masked=False)
-            return "continue"
-        if kind == "clarify":
-            self.write(_message(intent["reason"], self.lang))
-            return "continue"
+    def start_worker(self) -> None:
+        """Start the next accepted request when the engine is free."""
+        with self.queue_lock:
+            if self.worker_thread is not None and self.worker_thread.is_alive():
+                return
+            if not self.queued:
+                return
+            intent = self.queued.pop(0)
+            # The request is running from this moment, even before its thread
+            # has begun, so no observer mistakes the session for idle.
+            self.active = True
+            self.worker_thread = threading.Thread(
+                target=self.work, args=(intent,), daemon=True
+            )
+            self.worker_thread.start()
 
+    def work(self, intent: Dict[str, Any]) -> None:
+        """Run one accepted request to its end, keeping the screen live."""
+        self._use_language(str(intent.get("lang") or self.lang))
+        self.active = True
+        owner = str(intent.get("owner") or "")
+        if owner:
+            self.composition.add_owner(redact(owner))
+            self._save_owner(owner)
+            self.composition.to_live()
+        self.composition.add_answer(LIVE)
+        self.sync_work()
+        self.paint()
+        state = DONE
         try:
-            if kind == "switch":
-                self.switch_project(intent["key"])
+            kind = intent.get("kind")
+            if kind == "say":
+                state = self.settle(self.answer(str(intent.get("text") or "")))
+            elif kind == "switch":
+                self.switch_project(str(intent.get("key") or ""))
             elif kind == "plan":
-                self.ask_plan(intent["goal"])
+                if not self.ask_plan(str(intent.get("goal") or "")):
+                    state = FAILED
             elif kind == "action":
                 self.perform(
-                    intent["action"], intent.get("task"), intent.get("remarks", "")
+                    str(intent.get("action") or ""),
+                    intent.get("task"),
+                    str(intent.get("remarks") or ""),
                 )
-            else:
-                self.speak(intent["text"])
         except EngineError as exc:
             # The intent itself was refused; the session stays usable.
             self.show_failure(exc)
-        self.refresh(force=True)
-        return "continue"
+            state = FAILED
+        self.composition.finish(state)
+        self.active = False
+        self.worker = None
+        self.decision = None
+        self.refresh(force=True, quiet=True)
+        self._save_last()
+        with self.queue_lock:
+            self.worker_thread = None
+        self.sync_work()
+        self.paint()
+        self.start_worker()
+
+    def handle(self, text: str) -> str:
+        """Carry out one sentence; ``leave`` ends the session."""
+        return self.accept(text)
+
+    # -- saved dialog ---------------------------------------------------
+
+    def _masked(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Reported data with every piece of key material masked."""
+        masked: Dict[str, Any] = {}
+        for key, value in data.items():
+            masked[key] = redact(value) if isinstance(value, str) else value
+        return masked
+
+    def _save_owner(self, text: str) -> None:
+        self.dialog.append({"kind": "owner", "text": redact(text)})
+
+    def _save_last(self) -> None:
+        """Save the answer that just ended, so a restart shows it again."""
+        if not self.composition.blocks:
+            return
+        block = self.composition.blocks[-1]
+        if block.role != "agent" or not block.items:
+            return
+        self.dialog.append(
+            {
+                "kind": "answer",
+                "state": block.state,
+                "items": [
+                    {"kind": item.kind, "data": self._masked(item.data)}
+                    for item in block.items
+                ],
+            }
+        )
+
+    def restore_dialog(self) -> None:
+        """Show the dialog saved by the earlier run of this workspace."""
+        if self.restored:
+            return
+        self.restored = True
+        entries = self.dialog.load()
+        if not entries:
+            return
+        self.composition.restore(entries)
+        self.composer.history = [
+            str(entry.get("text") or "")
+            for entry in entries
+            if entry.get("kind") == "owner" and entry.get("text")
+        ]
 
     # -- lifecycle ------------------------------------------------------
 
     def run(self) -> int:
-        self.write(self.project_line())
+        """Open the interactive session and keep it open until the owner leaves."""
+        self.terminal.enter()
+        self.restore_dialog()
         self.refresh(force=True, quiet=True)
+        self.paint()
+        if not self.terminal.is_tty():
+            self._log_write(PROMPT)
+        last_size = self.terminal.size()
         try:
-            while True:
-                # Keep the state current between requests, without being asked.
-                self.refresh(quiet=True)
-                self.write(PROMPT, end="")
-                # Re-read the state on its own while the owner has not typed.
-                line = self.wait_for_line()
-                if not line:
-                    break
-                if not line.strip():
+            while not self.leave_requested and not self.stopped:
+                keys = self.read_keys()
+                if keys:
+                    for key in keys:
+                        self.dispatch(key)
                     continue
-                if self.handle(line.rstrip("\n")) == "leave":
+                if self.terminal.eof:
                     break
+                size = self.terminal.size()
+                if size != last_size:
+                    # The display changed size: compose the whole screen again
+                    # from the text being edited, which is never lost.
+                    last_size = size
+                    self.paint()
+                self.idle_tick()
         except KeyboardInterrupt:  # pragma: no cover - interactive convenience
             pass
         finally:
+            if self.leave_requested:
+                # Leaving ends the session at once: nothing further is sent.
+                with self.queue_lock:
+                    self.queued.clear()
+                runner = self.worker
+                if runner is not None and runner.running():
+                    runner.interrupt()
+            # A message already accepted is answered before the input closes.
+            self.wait_for_idle(60)
             self.stopped = True
-            self.write(_message("left", self.lang))
+            runner = self.worker
+            if runner is not None and runner.running():
+                runner.interrupt()
+            self.paint()
+            self.terminal.leave()
+            self._log_write(_message("left", self.lang) + "\n")
         return 0
 
 

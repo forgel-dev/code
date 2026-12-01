@@ -314,6 +314,25 @@ class SecretTest(InteractiveCase):
         self.assertEqual(interactive.redact("password: hunter2"), "password: [redacted]")
         self.assertEqual(interactive.redact("token abc"), "token [redacted]")
 
+    def test_an_identifier_is_not_mistaken_for_key_material(self) -> None:
+        line = (
+            'the engine said: "engine /opt/forgel: reported code=unknown_project, '
+            'message=no such project"'
+        )
+        self.assertEqual(interactive.redact(line), line)
+
+    def test_a_whole_failure_notice_keeps_its_identifier(self) -> None:
+        notice = "\n".join(
+            [
+                "failed: the engine did not complete the request.",
+                'the engine said: "engine /tmp/tmp7z7nqnym/bin/forgel: engine '
+                'reported code=unknown_project, message=no such project"',
+                "next step: the session is still open. Check the engine with "
+                "`forgel-code status` and send the request again.",
+            ]
+        )
+        self.assertIn("unknown_project", interactive.redact(notice))
+
     def test_a_secret_never_reaches_the_screen(self) -> None:
         _, text = self.run_session(["my token is abc123"])
         self.assertNotIn("abc123", text)

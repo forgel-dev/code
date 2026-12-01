@@ -212,10 +212,20 @@ Windows is not the main installation method; the fallback there is `python -m pi
 
 ## Interactive session
 
-Starting `forgel-code` with no arguments opens an interactive session instead of
-printing usage text. It shows a prompt and stays open until you leave, so you
-work by writing sentences rather than by translating every intent into a
-command.
+Starting `forgel-code` with no arguments opens one continuous interactive
+session instead of printing usage text. It stays open across many messages
+until you leave, so you work by writing sentences rather than by translating
+every intent into a command.
+
+The prompt is a normal line editor: the arrow keys move the caret and recall
+earlier messages, editing works anywhere in the line or word, a message may
+span several lines, and a pasted block keeps its text without a practical
+length limit. The answer appears in the scrollback area while it is being
+written, so the prompt stays live: you can keep reading, scroll, type the next
+message or interrupt the run from the keyboard. A message submitted while an
+answer runs is shown as pending and delivered in order once that answer ends.
+The work state shows whether the session is ready, working or holding pending
+messages, and the screen reflows when the display changes size.
 
 Each sentence is handed to the engine's project agent as one free-form request
 and the agent's answer is shown in the session. The session also shows the
@@ -249,8 +259,8 @@ changing configuration are not part of the conversation. A sentence never
 carries them out; the session only points you to the explicit command for them.
 
 Leaving ends the session at once: the client sends nothing further to the
-engine and keeps no transcript. Key material never reaches the screen, because
-a value that names a secret is replaced before it is shown.
+engine. Key material never reaches the screen, because a value that names a
+secret is replaced before it is shown.
 
 The interactive session adds no capability of its own: every answer and every
 piece of state comes from the engine, and the client still calls no model, reads
