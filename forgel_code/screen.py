@@ -6,13 +6,17 @@ region and the composition draws them without one overwriting another: the
 answer grows while the owner types, the state is redrawn in place and the input
 line stays at the bottom, reachable and legible. Moving through the dialog
 shifts the conversation window and returning to the live tail shows the newest
-content again.
+content again. An agent's answer is drawn from the text it was written as, so the
+same answer reads the same way while it arrives, in scrollback and after the
+conversation is restored.
 """
 
 from __future__ import annotations
 
 import unicodedata
 from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+from . import markup
 
 # The kinds of content the session shows.
 TEXT = "text"
@@ -115,6 +119,319 @@ def shorten(text: str, room: int) -> str:
     return "".join(kept) + "…"
 
 
+# -- presentation of a reply --------------------------------------------
+
+# The styling that carries each kind of content where the terminal shows it.
+SPAN_CODES = {
+    markup.STRONG: "1",
+    markup.EM: "3",
+    markup.CODE: "36",
+    markup.LINK: "4",
+    markup.KEYWORD: "1;35",
+    markup.STRING: "32",
+    markup.COMMENT: "2;37",
+    markup.NUMBER: "36",
+}
+
+# What carries a construct where no styling is available: the structure of a
+# formatted reply stays readable from characters alone.
+BULLET = "• "
+HEADING_MARK = "▌ "
+QUOTE_MARK = "│"
+RULE = "─"
+FENCE_OPEN = "┌"
+FENCE_CLOSE = "└"
+TABLE_BAR = "│"
+TABLE_CROSS = "┼"
+TABLE_JOIN = " " + TABLE_BAR + " "
+TABLE_SEPARATOR = RULE + TABLE_CROSS + RULE
+
+# The narrowest a reply is drawn in, so a narrow window still reads as structure.
+MIN_ROOM = 8
+
+# The indent a code line of a fenced block is drawn under.
+CODE_INDENT = "  "
+
+
+def styled(text: str, code: str, style: str) -> str:
+    """``text`` carried by the styling of ``code``, where styling is available."""
+    if style != markup.COLOUR or not text or not code:
+        return text
+    return "\x1b[%sm%s\x1b[0m" % (code, text)
+
+
+def reply_lines(text: str, width: int, style: str = markup.RAW) -> List[str]:
+    """An agent's reply as the rows the owner reads it in.
+
+    ``markup.RAW`` keeps the reply as it was written, which is what output that
+    is not a terminal shows. Otherwise the reply is read as its constructs: a
+    heading, a list, emphasis, inline code, a quote, a rule, a table and fenced
+    code are drawn as structure, and the markup that marked them is not shown.
+    """
+    if style == markup.RAW:
+        return plain_lines(text, width)
+    width = max(MIN_ROOM, width)
+    out: List[str] = []
+    for block in markup.parse(text):
+        lines = block_lines(block, width, style)
+        if not lines:
+            continue
+        # Two constructs are kept apart, so a table or a code block never
+        # merges into the prose around it.
+        if out and out[-1]:
+            out.append("")
+        out.extend(lines)
+    return out
+
+
+def block_lines(block: "markup.Block", width: int, style: str) -> List[str]:
+    """One construct of a reply as the rows it takes."""
+    if block.kind == markup.HEADING:
+        return heading_lines(block, width, style)
+    if block.kind == markup.PARAGRAPH:
+        lines: List[str] = []
+        for line in block.lines:
+            lines.extend(span_lines(line, width, style))
+        return lines
+    if block.kind == markup.LIST:
+        return list_lines(block, width, style)
+    if block.kind == markup.QUOTE:
+        return quote_lines(block, width, style)
+    if block.kind == markup.RULE:
+        return [styled(RULE * width, "2", style)]
+    if block.kind == markup.TABLE:
+        return table_lines(block, width, style)
+    if block.kind == markup.FENCE:
+        return fence_lines(block, width, style)
+    return []
+
+
+def heading_lines(block: "markup.Block", width: int, style: str) -> List[str]:
+    """A heading as its own line, marked as a heading and never as markup."""
+    mark = "  " * max(0, block.level - 1) + HEADING_MARK
+    room = max(1, width - cell_width(mark))
+    rows = [
+        _render(row, style) for row in _rows_of(_characters(block.spans, "1"), room)
+    ]
+    if not rows:
+        return [mark]
+    lines = [mark + rows[0]]
+    for row in rows[1:]:
+        lines.append(" " * cell_width(mark) + row)
+    return lines
+
+
+def list_lines(block: "markup.Block", width: int, style: str) -> List[str]:
+    """A list as bullets and numbers, a nested entry indented under its parent."""
+    lines: List[str] = []
+    for item in block.items:
+        head = "  " * min(item.depth, markup.MAX_DEPTH)
+        head += "%d. " % item.number if item.ordered else BULLET
+        for spans in item.lines:
+            lines.extend(span_lines(spans, width, style, head))
+            head = " " * cell_width(head)
+    return lines
+
+
+def quote_lines(block: "markup.Block", width: int, style: str) -> List[str]:
+    """A quoted region, its content read as the blocks it quotes."""
+    mark = styled(QUOTE_MARK, "2", style)
+    room = max(1, width - cell_width(QUOTE_MARK) - 1)
+    drawn: List[str] = []
+    for inner in block.blocks:
+        lines = block_lines(inner, room, style)
+        if not lines:
+            continue
+        if drawn:
+            drawn.append("")
+        drawn.extend(lines)
+    return [mark + " " + line if line else mark for line in drawn]
+
+
+def table_lines(block: "markup.Block", width: int, style: str) -> List[str]:
+    """A table as rows of cells under their columns, or as labelled cells.
+
+    A table that fits the window is drawn as a grid with its header row marked
+    apart from its body. A table wider than the window is drawn one source row
+    at a time, every cell under the name of its column, so a cell is still
+    identifiable against the column it belongs to.
+    """
+    header = [plain_spans(cell) for cell in block.header]
+    rows = [[plain_spans(cell) for cell in row] for row in block.rows]
+    columns = max([len(header)] + [len(row) for row in rows])
+    header += [""] * (columns - len(header))
+    for row in rows:
+        row += [""] * (columns - len(row))
+    if not columns:
+        return []
+    widths = [
+        max(cell_width(row[index]) for row in [header] + rows)
+        for index in range(columns)
+    ]
+    grid = sum(widths) + len(TABLE_JOIN) * max(0, columns - 1)
+    if grid <= width:
+        lines = [styled(_row_text(header, widths, block.align), "1", style)]
+        lines.append(TABLE_SEPARATOR.join(RULE * size for size in widths))
+        for row in rows:
+            lines.append(_row_text(row, widths, block.align))
+        return lines
+    return _labelled_rows(header, rows, max(MIN_ROOM, width), style)
+
+
+def _row_text(cells: Sequence[str], widths: Sequence[int], align: Sequence[str]) -> str:
+    """One row of a table, each cell placed in its column."""
+    out: List[str] = []
+    for index, cell in enumerate(cells):
+        room = max(0, widths[index] - cell_width(cell))
+        how = align[index] if index < len(align) else "left"
+        if how == "right":
+            out.append(" " * room + cell)
+        elif how == "center":
+            left = room // 2
+            out.append(" " * left + cell + " " * (room - left))
+        else:
+            out.append(cell + " " * room)
+    return TABLE_JOIN.join(out)
+
+
+def _labelled_rows(
+    header: Sequence[str], rows: Sequence[Sequence[str]], width: int, style: str
+) -> List[str]:
+    """The rows of a table too wide for the window, every cell labelled."""
+    label_width = max((cell_width(label) for label in header), default=0)
+    lines: List[str] = []
+    for position, row in enumerate(rows):
+        if position:
+            lines.append(RULE * width)
+        for index, cell in enumerate(row):
+            label = header[index] if index < len(header) else ""
+            if label:
+                pad = max(1, label_width + 1 - cell_width(label))
+                prefix = styled(label + ":", "1", style) + " " * pad
+                used = cell_width(label) + 1 + pad
+            else:
+                prefix, used = "", 0
+            wrapped = plain_lines(cell, max(1, width - used))
+            lines.append((prefix + wrapped[0]).rstrip())
+            for extra in wrapped[1:]:
+                lines.append(" " * used + extra)
+    return lines
+
+
+def fence_lines(block: "markup.Block", width: int, style: str) -> List[str]:
+    """A fenced block, delimited from the prose and read as its language's code.
+
+    The block is its own region: a border above and below, the declared
+    language named in it, and its code lines wrapped so no character of a line
+    wider than the window is lost.
+    """
+    head = FENCE_OPEN
+    if block.language:
+        head += " " + block.language + " "
+    head += RULE * max(0, width - cell_width(head))
+    bottom = FENCE_CLOSE + RULE * max(0, width - 1)
+    room = max(1, width - cell_width(CODE_INDENT))
+    lines = [styled(head, "2", style)]
+    for tokens in markup.highlight(block.code, block.language):
+        characters = [
+            (character, SPAN_CODES.get(token.kind, ""))
+            for token in tokens
+            for character in token.text
+        ]
+        rows = _rows_of(characters, room, words=False)
+        # A blank line of the code keeps its place instead of disappearing.
+        for row in rows or [[]]:
+            lines.append(CODE_INDENT + _render(row, style))
+    lines.append(styled(bottom, "2", style))
+    return lines
+
+
+def plain_spans(spans: Sequence["markup.Span"]) -> str:
+    """The text a reader sees for inline content, without the markup around it."""
+    return "".join(character for character, _code in _characters(spans))
+
+
+def span_lines(
+    spans: Sequence["markup.Span"], width: int, style: str, indent: str = ""
+) -> List[str]:
+    """One line of a reply as the rows it takes, its content styled per span."""
+    room = max(1, width - cell_width(indent))
+    characters = _characters(spans)
+    if not characters:
+        return [indent]
+    lines: List[str] = []
+    for index, row in enumerate(_rows_of(characters, room)):
+        head = indent if index == 0 else " " * cell_width(indent)
+        lines.append(head + _render(row, style))
+    return lines
+
+
+def _characters(
+    spans: Sequence["markup.Span"], base: str = ""
+) -> List[Tuple[str, str]]:
+    """Every character of a line with the styling that carries it."""
+    out: List[Tuple[str, str]] = []
+    for span in spans:
+        code = SPAN_CODES.get(span.kind) or base
+        out.extend((character, code) for character in span.text)
+        if span.kind == markup.LINK and span.target and span.target != span.text:
+            # The target is shown beside the text, so the reader sees where the
+            # link goes without the markup that marked it.
+            for character in " (" + span.target + ")":
+                out.append((character, "" if character in "() " else code))
+    return out
+
+
+def _cut(characters: Sequence[Tuple[str, str]], room: int, words: bool = True) -> int:
+    """How many characters of ``characters`` fit a row of ``room`` cells."""
+    used = 0
+    for index, (character, _code) in enumerate(characters):
+        size = cell_width(character)
+        if used + size > room:
+            if not index:
+                # A character wider than the room still needs a row of its own.
+                return 1
+            if words:
+                for stop in range(index, 0, -1):
+                    if characters[stop - 1][0] == " ":
+                        return stop
+            return index
+        used += size
+    return len(characters)
+
+
+def _rows_of(
+    characters: Sequence[Tuple[str, str]], room: int, words: bool = True
+) -> List[List[Tuple[str, str]]]:
+    """``characters`` split into rows of at most ``room`` cells each."""
+    rows: List[List[Tuple[str, str]]] = []
+    kept = list(characters)
+    while kept:
+        cut = _cut(kept, room, words)
+        rows.append(kept[:cut])
+        kept = kept[cut:]
+        if words:
+            # The space a row was wrapped at is not shown twice.
+            while kept and kept[0][0] == " ":
+                kept = kept[1:]
+    return rows
+
+
+def _render(characters: Sequence[Tuple[str, str]], style: str) -> str:
+    """One row of characters, each run carried by its own styling."""
+    out: List[str] = []
+    run: List[str] = []
+    code = ""
+    for character, kind in characters:
+        if kind != code:
+            out.append(styled("".join(run), code, style))
+            run = []
+            code = kind
+        run.append(character)
+    out.append(styled("".join(run), code, style))
+    return "".join(out)
+
+
 class Item:
     """One piece of an answer."""
 
@@ -142,8 +459,13 @@ class Block:
 class Composition:
     """What the four regions show, independent of how they are drawn."""
 
-    def __init__(self, labels: Dict[str, str]) -> None:
+    def __init__(
+        self, labels: Dict[str, str], style: str = markup.RAW
+    ) -> None:
         self.labels = labels
+        # How the agent's replies are presented: as they were written, or read
+        # as their constructs, which the surface the owner reads decides.
+        self.style = style
         self.blocks: List[Block] = []
         self.work: List[str] = []
         # How many conversation lines the owner has moved back from the tail.
@@ -308,14 +630,16 @@ class Composition:
     def item_lines(self, item: Item, width: int) -> List[str]:
         """The drawn form of one piece of an answer.
 
-        The agent's text is shown as it was written, the session's own wording
-        as it is worded and an action as the entry naming it; none of them is
-        reinterpreted.
+        The agent's text is read as the constructs it is written with unless the
+        surface shows text alone, the session's own wording is shown as it is
+        worded and an action as the entry naming it.
         """
         if item.kind == ACTION:
             return self.action_lines(item, width)
         if item.kind == PROPOSAL:
             return self.proposal_lines(item, width)
+        if item.kind == TEXT:
+            return reply_lines(item.data.get("text", ""), width, self.style)
         return plain_lines(item.data.get("text", ""), width)
 
     def action_outcome(self, data: Dict[str, Any]) -> str:

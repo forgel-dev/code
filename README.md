@@ -233,6 +233,23 @@ project it is working on, and re-reads the task and release state from the
 engine on its own, so progress becomes visible without asking for a status
 again.
 
+An answer is read as the plain-text markup it is written in. Headings,
+unordered and ordered lists including nested ones, bold and italic emphasis,
+inline code, block quotes, horizontal rules, links and tables appear as
+structure — indented, bulleted, numbered, emphasised and aligned — instead of as
+punctuation, and every one of them stays recognisable from its characters alone
+in a terminal that shows no colour. Fenced code is its own delimited region,
+named by the language it declares, with keywords, strings, comments and numbers
+told apart while the code's own text stays as it was written; an undeclared or
+unfamiliar language keeps the delimited region without token colouring. A code
+line wider than the window continues on the next row rather than losing
+characters, and a table wider than the window shows one source row at a time
+with every cell under the name of its column. An answer keeps that appearance
+while it is being written and when you scroll back to it, a construct is shown
+formatted as soon as it is complete, and markup that does not form a construct
+is shown as the text it was written as. The output of the parameterised
+commands and of scripted usage stays plain text.
+
 While the agent works, the session lists what it does. Every action the agent
 performs appears as its own entry while the request is still running, in the
 order the actions happen: the entry names the action, what it acted on and how

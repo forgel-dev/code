@@ -932,6 +932,7 @@ class NoEngineImportTest(unittest.TestCase):
         "json",
         "os",
         "pathlib",
+        "re",
         "select",
         "shutil",
         "subprocess",

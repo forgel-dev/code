@@ -20,7 +20,7 @@ import threading
 import time
 from typing import Any, Dict, List, Optional, Sequence, TextIO, Tuple
 
-from . import commands, compat, stream
+from . import commands, compat, markup, stream
 from .editor import Composer
 from .engine import DEFAULT_TIMEOUT, Engine, EngineError
 from .keys import Key, KeyDecoder
@@ -2828,7 +2828,7 @@ class InteractiveSession:
         # once instead of on every cycle.
         self.idle_failure: Optional[str] = None
         # The four regions and the composed input.
-        self.composition = Composition(_screen_labels(self.lang))
+        self.composition = Composition(_screen_labels(self.lang), self.reply_style())
         self.composer = Composer()
         # Output that is not a terminal is a captured stream: each line is
         # written as it is, without being re-wrapped for a screen width.
@@ -2854,6 +2854,17 @@ class InteractiveSession:
         self.decided = False
 
     # -- output ---------------------------------------------------------
+
+    def reply_style(self) -> str:
+        """How the agent's replies are presented on the surface in use.
+
+        Only a terminal the owner reads shows a reply as its constructs; text
+        captured from the session, like the parameterised and scripted output,
+        stays exactly as it was written.
+        """
+        if not self.terminal.is_tty():
+            return markup.RAW
+        return markup.COLOUR if self.terminal.colour() else markup.MARKUP
 
     def _log_write(self, text: str) -> None:
         """Write the composition to output that is not a terminal."""

@@ -66,6 +66,18 @@ class Terminal:
         columns, lines = shutil.get_terminal_size(FALLBACK_SIZE)
         return max(20, columns), max(6, lines)
 
+    def colour(self) -> bool:
+        """Whether the terminal can be relied on to show colour and attributes.
+
+        A terminal the owner asked not to colour, and one that states it cannot,
+        still reads: what is presented there is carried by characters alone.
+        """
+        if not self.is_tty():
+            return False
+        if os.environ.get("NO_COLOR"):
+            return False
+        return os.environ.get("TERM", "").strip().lower() != "dumb"
+
     # -- controlling the screen -----------------------------------------
 
     def write(self, text: str) -> None:
