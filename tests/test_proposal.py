@@ -500,7 +500,10 @@ class UndecidedProposalTest(StreamCase):
         session.submit("try something else")
         self.assertTrue(session.wait_for_idle(20))
         self.assertIn("the next answer", self.screen(session))
-        self.assertEqual(self.said(), ["change those two files", "try something else"])
+        first, second = self.said()
+        self.assertEqual(first, "change those two files")
+        self.assertTrue(second.startswith("try something else\n\n"))
+        self.assertIn("you: change those two files", second)
 
     def test_interrupting_the_prompt_applies_nothing(self) -> None:
         self.propose()

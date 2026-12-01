@@ -198,7 +198,13 @@ class NonSerialTest(StreamCase):
         self.assertIn("the second request", session.composer.history)
 
         self.assertTrue(session.wait_for_idle(30))
-        self.assertEqual(self.said(), ["the first request", "the second request"])
+        first, second = self.said()
+        # The owner's second message reaches the engine unaltered, followed by
+        # the exchange the session already had.
+        self.assertEqual(first, "the first request")
+        self.assertTrue(second.startswith("the second request\n\n"))
+        self.assertIn("you: the first request", second)
+        self.assertIn("agent: working on the first answer", second)
         self.assertIn("working on the first answer", self.output())
         self.assertTrue(
             any(
@@ -262,7 +268,12 @@ class InterruptTest(StreamCase):
         session.submit("again")
         self.assertTrue(session.wait_for_idle(20))
         self.assertIn("the next answer", self.output())
-        self.assertEqual(self.said(), ["write it", "again"])
+        first, second = self.said()
+        self.assertEqual(first, "write it")
+        self.assertTrue(second.startswith("again\n\n"))
+        # The reply that was cut short stays part of what the agent receives.
+        self.assertIn("agent: the shown part", second)
+        self.assertIn("(interrupted", second)
 
     def test_the_keyboard_interrupts_and_the_prompt_takes_the_next_message(self) -> None:
         self.script(
@@ -288,7 +299,11 @@ class InterruptTest(StreamCase):
         session.dispatch(Key("enter"))
         self.assertTrue(session.wait_for_idle(20))
         self.assertIn("the next answer", self.output())
-        self.assertEqual(self.said(), ["write it", "again"])
+        first, second = self.said()
+        self.assertEqual(first, "write it")
+        self.assertTrue(second.startswith("again\n\n"))
+        self.assertIn("agent: the shown part", second)
+        self.assertIn("(interrupted", second)
 
 
 class LargeRequestTest(StreamCase):

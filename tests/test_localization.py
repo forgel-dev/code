@@ -350,7 +350,12 @@ class SensitiveRefusalTest(LocalizationCase):
                 self.log.unlink(missing_ok=True)
                 _, text = self.run_session([phrase])
                 self.assertIn("echo: " + phrase, text)
-                self.assertIn(["say", "--text", phrase, "--json"], self.calls())
+                said = [call for call in self.calls() if call and call[0] == "say"]
+                self.assertTrue(said)
+                request = said[-1][said[-1].index("--text") + 1]
+                # The owner's sentence is what the engine receives first, as
+                # written, even when the session already holds a conversation.
+                self.assertTrue(request.startswith(phrase), request)
 
 
 class SensitiveWordingTest(unittest.TestCase):

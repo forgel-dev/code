@@ -478,7 +478,10 @@ class LiveActionTest(StreamCase):
         session.submit("try something else")
         self.assertTrue(session.wait_for_idle(20))
         self.assertIn("the next answer", self.screen(session))
-        self.assertEqual(self.said(), ["do the work", "try something else"])
+        first, second = self.said()
+        self.assertEqual(first, "do the work")
+        self.assertTrue(second.startswith("try something else\n\n"))
+        self.assertIn("you: do the work", second)
 
     def test_the_entries_stay_with_their_turn(self) -> None:
         self.script(

@@ -1,0 +1,524 @@
+"""The conversation survives the session and continues in the same context.
+
+The client is opened twice in the same working place against the same stand-in
+engine: what the first run held must be there in the second, in its order and
+appearance, must reach the agent with the next message, and must never carry a
+turn of another working place.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import shlex
+import stat
+import sys
+import tempfile
+import textwrap
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from forgel_code import interactive, markup  # noqa: E402
+from forgel_code.engine import Engine  # noqa: E402
+from forgel_code.screen import (  # noqa: E402
+    DONE,
+    INTERRUPTED,
+    TEXT,
+    Block,
+    Composition,
+    Item,
+)
+from forgel_code.session import Session  # noqa: E402
+from forgel_code.transcript import Transcript  # noqa: E402
+
+# The stand-in answers like the engine's machine-readable form. ``say`` answers
+# with the scripted reply of that position and reports the text as it arrives;
+# every command and every request text is appended to ``CONVERSATION_LOG``.
+STUB_ENGINE = textwrap.dedent(
+    """\
+    import json
+    import os
+    import sys
+    import time
+
+    argv = sys.argv[1:]
+    command = argv[0] if argv else ""
+    log = os.environ.get("CONVERSATION_LOG")
+    if log:
+        record = {"command": command}
+        if command == "say":
+            record["text"] = argv[argv.index("--text") + 1]
+        with open(log, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, ensure_ascii=False) + chr(10))
+
+    def emit(payload):
+        sys.stdout.write(json.dumps(payload, ensure_ascii=False) + chr(10))
+        sys.stdout.flush()
+
+    def replies():
+        path = os.environ.get("CONVERSATION_REPLIES")
+        if not path:
+            return []
+        try:
+            with open(path, encoding="utf-8") as handle:
+                loaded = json.load(handle)
+        except (OSError, ValueError):
+            return []
+        return loaded if isinstance(loaded, list) else []
+
+    def said_so_far():
+        if not log:
+            return 0
+        with open(log, encoding="utf-8") as handle:
+            return sum(
+                1
+                for line in handle
+                if line.strip() and json.loads(line).get("command") == "say"
+            )
+
+    if command == "version":
+        emit({"ok": True, "kind": "version", "text": "0.1.1", "version": "0.1.1"})
+    elif command == "tasks":
+        emit({"ok": True, "tasks": [{"id": "t-1", "state": "ready", "title": "a task"}]})
+    elif command == "status":
+        emit({"ok": True, "release": {"version": "0.1.1", "state": "open"}})
+    elif command == "say":
+        scripted = replies()
+        position = said_so_far() - 1
+        answer = scripted[position] if position < len(scripted) else {}
+        for piece in answer.get("pieces") or [answer.get("reply", "the agent answered")]:
+            emit({"kind": "text", "text": piece})
+        if answer.get("sleep") is not None:
+            time.sleep(float(answer["sleep"]))
+        emit({"ok": True})
+    else:
+        emit({"ok": True, "reply": "done"})
+    """
+)
+
+
+def wait_for(predicate, timeout: float = 20.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+class ConversationCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = Path(self.tmp.name)
+        self.bin_dir = self.home / "bin"
+        self.bin_dir.mkdir()
+        stub = self.bin_dir / "conversation_stub.py"
+        stub.write_text(STUB_ENGINE, encoding="utf-8")
+        self.engine_path = self.bin_dir / "forgel"
+        self.engine_path.write_text(
+            '#!/bin/sh\nexec %s %s "$@"\n'
+            % (shlex.quote(sys.executable), shlex.quote(str(stub))),
+            encoding="utf-8",
+        )
+        self.engine_path.chmod(
+            self.engine_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
+        )
+        self.log = self.home / "argv.log"
+        self.replies_file = self.home / "replies.json"
+        self.write_replies([])
+        self.store = Session(self.home / "config" / "session.json")
+        self.env = dict(os.environ)
+        self.env.update(
+            {
+                "CONVERSATION_LOG": str(self.log),
+                "CONVERSATION_REPLIES": str(self.replies_file),
+                "FORGEL_CODE_HOME": str(self.home / "config"),
+                "FORGEL_ENGINE": str(self.engine_path),
+            }
+        )
+        self.previous = dict(os.environ)
+        os.environ.clear()
+        os.environ.update(self.env)
+        self.addCleanup(self.restore_environment)
+        self.out = io.StringIO()
+
+    def restore_environment(self) -> None:
+        os.environ.clear()
+        os.environ.update(self.previous)
+
+    def write_replies(self, replies) -> None:
+        self.replies_file.write_text(json.dumps(replies), encoding="utf-8")
+
+    def session(self, inp: str = ""):
+        return interactive.InteractiveSession(
+            Engine(str(self.engine_path), 30),
+            self.store,
+            self.out,
+            io.StringIO(inp),
+        )
+
+    def keep_turns(self, turns) -> Transcript:
+        """Seed the conversation of this place as an earlier run left it."""
+        transcript = Transcript(self.store.path.parent / "conversations")
+        transcript.sync(turns)
+        return transcript
+
+    def calls(self):
+        if not self.log.exists():
+            return []
+        return [
+            json.loads(line)
+            for line in self.log.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+
+    def requests(self):
+        return [call["text"] for call in self.calls() if call["command"] == "say"]
+
+    def restored_text(self, session, width: int = 80) -> str:
+        return "\n".join(
+            line
+            for line in session.composition.conversation(width)
+        )
+
+
+class RestoreTest(ConversationCase):
+    def test_the_earlier_exchanges_come_back_in_order_and_once(self) -> None:
+        self.write_replies(
+            [
+                {"reply": "the first answer"},
+                {"reply": "the second answer"},
+                {"reply": "the third answer"},
+            ]
+        )
+        first_run = self.session()
+        for message in ("the first question", "the second question", "the third question"):
+            first_run.submit(message)
+            self.assertTrue(first_run.wait_for_idle(30))
+
+        second_run = self.session()
+        shown = self.restored_text(second_run)
+        for turn in (
+            "the first question",
+            "the first answer",
+            "the second question",
+            "the second answer",
+            "the third question",
+            "the third answer",
+        ):
+            self.assertEqual(shown.count(turn), 1, turn)
+            self.assertIn(turn, shown)
+        self.assertLess(shown.index("the first answer"), shown.index("the second question"))
+        self.assertLess(shown.index("the second answer"), shown.index("the third question"))
+
+    def test_the_client_start_shows_the_conversation_without_being_asked(self) -> None:
+        self.write_replies([{"reply": "the first answer"}])
+        first_run = self.session()
+        first_run.submit("the first question")
+        self.assertTrue(first_run.wait_for_idle(30))
+
+        self.out.seek(0)
+        self.out.truncate(0)
+        second_run = self.session()
+        second_run.run()
+        shown = self.out.getvalue()
+        self.assertIn("the first question", shown)
+        self.assertIn("the first answer", shown)
+        self.assertLess(shown.index("the first question"), shown.index("the first answer"))
+
+    def test_an_abrupt_end_keeps_every_completed_exchange(self) -> None:
+        self.write_replies(
+            [
+                {"reply": "the first answer"},
+                {"reply": "the second answer"},
+                {"reply": "the third answer"},
+            ]
+        )
+        first_run = self.session()
+        first_run.submit("the first question")
+        self.assertTrue(first_run.wait_for_idle(30))
+        first_run.submit("the second question")
+        self.assertTrue(first_run.wait_for_idle(30))
+
+        # A turn that was still being written when the client ended: the line
+        # has no line break and no closing brace.
+        path = first_run.transcript.path
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write('{"role": "owner", "text": "a turn that was cut sh')
+
+        second_run = self.session()
+        blocks = second_run.composition.blocks
+        self.assertEqual(
+            [block.text for block in blocks if block.role == "owner"],
+            ["the first question", "the second question"],
+        )
+        self.assertIn("the first answer", self.restored_text(second_run))
+
+        # Continuing the restored conversation still keeps every exchange, and
+        # the turn that was cut short is not a completed turn of it.
+        second_run.submit("the third question")
+        self.assertTrue(second_run.wait_for_idle(30))
+        third_run = self.session()
+        self.assertEqual(
+            [block.text for block in third_run.composition.blocks if block.role == "owner"],
+            ["the first question", "the second question", "the third question"],
+        )
+        for turn in ("the first answer", "the second answer", "the third answer"):
+            self.assertEqual(self.restored_text(third_run).count(turn), 1, turn)
+
+    def test_keeping_the_conversation_never_duplicates_a_turn(self) -> None:
+        self.write_replies([{"reply": "the first answer"}])
+        session = self.session()
+        session.submit("the first question")
+        self.assertTrue(session.wait_for_idle(30))
+        for _ in range(5):
+            session.keep()
+        lines = session.transcript.path.read_text(encoding="utf-8").splitlines()
+        # The place, the owner's message and the answer, each once.
+        self.assertEqual(len(lines), 3)
+
+
+class ContinuityTest(ConversationCase):
+    def test_the_next_message_carries_the_earlier_dialogue_in_order(self) -> None:
+        self.write_replies([{"reply": "the first answer"}])
+        first_run = self.session()
+        first_run.submit("the first question")
+        self.assertTrue(first_run.wait_for_idle(30))
+
+        second_run = self.session()
+        second_run.submit("the follow-up")
+        self.assertTrue(second_run.wait_for_idle(30))
+        request = self.requests()[-1]
+        self.assertTrue(request.startswith("the follow-up"))
+        self.assertLess(request.index("you: the first question"), request.index("agent: the first answer"))
+        self.assertIn("the first question", request)
+        self.assertIn("the first answer", request)
+
+    def test_the_owner_text_is_carried_and_restored_unaltered(self) -> None:
+        message = "первая строка\nвторая строка\n" + ("очень длинное сообщение " * 300)
+        self.assertGreater(len(message), 5000)
+        self.write_replies([{"reply": "принято"}])
+        first_run = self.session()
+        first_run.submit(message)
+        self.assertTrue(first_run.wait_for_idle(30))
+
+        second_run = self.session()
+        owner = [block for block in second_run.composition.blocks if block.role == "owner"]
+        self.assertEqual([block.text for block in owner], [message])
+        second_run.submit("и что дальше")
+        self.assertTrue(second_run.wait_for_idle(30))
+        request = self.requests()[-1]
+        self.assertTrue(request.startswith("и что дальше"))
+        self.assertIn(message, request)
+
+    def test_turns_of_another_working_place_never_take_part(self) -> None:
+        elsewhere = Transcript(
+            self.store.path.parent / "conversations",
+            place=str(self.home / "another-place"),
+        )
+        elsewhere.sync(
+            [
+                Block("owner", text="a message of another place"),
+                Block(
+                    "agent",
+                    items=[Item(TEXT, {"text": "an answer of another place"})],
+                    state=DONE,
+                ),
+            ]
+        )
+
+        session = self.session()
+        self.assertEqual(session.composition.blocks, [])
+        session.submit("a message of this place")
+        self.assertTrue(session.wait_for_idle(30))
+        request = self.requests()[-1]
+        self.assertEqual(request, "a message of this place")
+        self.assertNotIn("another place", request)
+
+    def test_a_kept_conversation_carries_no_secret(self) -> None:
+        self.write_replies([{"reply": "noted"}])
+        session = self.session()
+        session.submit("my token is abc123")
+        self.assertTrue(session.wait_for_idle(30))
+        kept = session.transcript.path.read_text(encoding="utf-8")
+        self.assertNotIn("abc123", kept)
+
+        restored = self.session()
+        self.assertEqual(restored.composition.blocks[0].text, "my token is [redacted]")
+
+
+class InterruptionTest(ConversationCase):
+    def interrupted_run(self, replies=None):
+        self.write_replies(
+            replies or [{"reply": "the shown part", "sleep": 10.0}]
+        )
+        session = self.session()
+        session.submit("write it")
+        self.assertTrue(
+            wait_for(
+                lambda: any(
+                    item.kind == TEXT and "the shown part" in item.data.get("text", "")
+                    for block in session.composition.blocks
+                    for item in block.items
+                )
+            )
+        )
+        session.interrupt()
+        self.assertTrue(session.wait_for_idle(30))
+        return session
+
+    def test_an_interrupted_reply_is_kept_and_marked(self) -> None:
+        session = self.interrupted_run()
+        answer = session.composition.blocks[-1]
+        self.assertEqual(answer.state, INTERRUPTED)
+        self.assertIn("the shown part", self.restored_text(session))
+        self.assertIn("(interrupted", self.restored_text(session))
+
+    def test_the_interruption_survives_a_restart_and_the_conversation_goes_on(self) -> None:
+        session = self.interrupted_run(
+            [
+                {"reply": "the shown part", "sleep": 10.0},
+                {"reply": "the next answer"},
+            ]
+        )
+        restored = self.session()
+        answer = restored.composition.blocks[-1]
+        self.assertEqual(answer.state, INTERRUPTED)
+        shown = self.restored_text(restored)
+        self.assertIn("(interrupted", shown)
+        # A completed reply is not marked this way, and neither is a failed one.
+        self.assertNotIn(interactive._message("failure", "en"), shown)
+        self.assertIn("the shown part", shown)
+
+        restored.submit("again")
+        self.assertTrue(restored.wait_for_idle(30))
+        request = self.requests()[-1]
+        self.assertTrue(request.startswith("again"))
+        self.assertIn("agent: the shown part", request)
+        self.assertIn("(interrupted", request)
+        self.assertIn("the next answer", self.restored_text(restored))
+
+
+class AppearanceTest(ConversationCase):
+    MARKED = "\n".join(
+        [
+            "# a heading",
+            "",
+            "a list:",
+            "",
+            "- the first",
+            "- the second",
+            "",
+            "some *emphasis* and a `code span`.",
+            "",
+            "```",
+            "print('a fenced block')",
+            "```",
+            "",
+            "| one | two |",
+            "| --- | --- |",
+            "| a   | b   |",
+            "",
+            "> a quote",
+        ]
+    )
+
+    def restored_composition(self) -> Composition:
+        transcript = self.keep_turns(
+            [
+                Block("owner", text="show the constructs"),
+                Block(
+                    "agent",
+                    items=[Item(TEXT, {"text": self.MARKED})],
+                    state=DONE,
+                ),
+            ]
+        )
+        composition = Composition(interactive._screen_labels("en"), markup.MARKUP)
+        composition.blocks.extend(transcript.load())
+        return composition
+
+    def test_a_restored_reply_is_shown_as_it_was_live(self) -> None:
+        restored = self.restored_composition()
+        answer = restored.blocks[-1]
+        live = Composition(interactive._screen_labels("en"), markup.MARKUP)
+        live.blocks.append(Block("agent", items=list(answer.items), state=DONE))
+        self.assertEqual(
+            restored.answer_lines_of(answer, 80),
+            live.answer_lines_of(live.blocks[-1], 80),
+        )
+        shown = "\n".join(restored.answer_lines_of(answer, 80))
+        self.assertNotIn("# a heading", shown)
+        self.assertIn("a heading", shown)
+        self.assertIn("print('a fenced block')", shown)
+        self.assertNotIn("```", shown)
+        self.assertNotIn("**", shown)
+
+    def test_owner_and_agent_turns_stay_distinguishable(self) -> None:
+        restored = self.restored_composition()
+        owner, answer = restored.blocks[0], restored.blocks[1]
+        labels = restored.labels
+        self.assertTrue(restored.owner_lines(owner, 80)[0].startswith(labels["you"]))
+        self.assertFalse(
+            restored.answer_lines_of(answer, 80)[0].startswith(labels["you"])
+        )
+
+    def test_an_answer_that_arrived_in_pieces_comes_back_whole(self) -> None:
+        self.write_replies(
+            [
+                {
+                    "pieces": ["the first part, ", "the second part, ", "the last part"],
+                }
+            ]
+        )
+        session = self.session()
+        session.submit("write it")
+        self.assertTrue(session.wait_for_idle(30))
+
+        restored = self.session()
+        answer = restored.composition.blocks[-1]
+        texts = [item.data["text"] for item in answer.items if item.kind == TEXT]
+        self.assertEqual(texts, ["the first part, the second part, the last part"])
+        shown = self.restored_text(restored)
+        self.assertIn("the first part, the second part, the last part", shown)
+        self.assertEqual(shown.count("the last part"), 1)
+
+    def test_the_whole_history_scrolls_back_past_the_screen(self) -> None:
+        self.keep_turns(
+            [
+                turn
+                for index in range(40)
+                for turn in (
+                    Block("owner", text="question %02d" % index),
+                    Block(
+                        "agent",
+                        items=[Item(TEXT, {"text": "answer %02d" % index})],
+                        state=DONE,
+                    ),
+                )
+            ]
+        )
+        session = self.session()
+        lines = session.composition.conversation(80)
+        self.assertGreater(len(lines), 24)
+        frame, _ = session.composition.frame(80, 24, "", interactive.PROMPT, 0)
+        self.assertFalse(any("question 00" in line for line in frame))
+
+        session.composition.scroll_by(10 ** 6)
+        frame, _ = session.composition.frame(80, 24, "", interactive.PROMPT, 0)
+        self.assertTrue(any("question 00" in line for line in frame))
+        self.assertTrue(any("answer 00" in line or "question 01" in line for line in frame))
+
+        session.composition.to_live()
+        frame, _ = session.composition.frame(80, 24, "", interactive.PROMPT, 0)
+        self.assertTrue(any("answer 39" in line for line in frame))
+
+
+if __name__ == "__main__":
+    unittest.main()

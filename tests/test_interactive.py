@@ -337,8 +337,12 @@ class SecretTest(InteractiveCase):
         _, text = self.run_session(["my token is abc123"])
         self.assertNotIn("abc123", text)
 
-    def test_the_session_keeps_no_transcript(self) -> None:
+    def test_no_key_material_is_kept_in_the_conversation(self) -> None:
         self.run_session(["my token is abc123", "status"])
+        conversations = Path(self.env["FORGEL_CODE_HOME"]) / "conversations"
+        kept = [path for path in conversations.rglob("*") if path.is_file()]
+        self.assertTrue(kept)
+        self.assertIn("[redacted]", kept[0].read_text(encoding="utf-8"))
         for path in self.home.rglob("*"):
             if not path.is_file() or path in (self.log, self.engine_path):
                 continue

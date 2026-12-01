@@ -325,8 +325,25 @@ changing configuration are not part of the conversation. A sentence never
 carries them out; the session only points you to the explicit command for them.
 
 Leaving ends the session at once: the client sends nothing further to the
-engine and keeps no transcript. Key material never reaches the screen, because
-a value that names a secret is replaced before it is shown.
+engine. Key material never reaches the screen, because a value that names a
+secret is replaced before it is shown, and the conversation that is kept holds
+that same replaced text.
+
+The conversation belongs to the working place it was held in and outlives the
+session. Ending the client, closing the terminal or restarting the machine
+takes no completed exchange away: starting the client again in the same working
+place shows the earlier dialogue in the order it happened and in the appearance
+it had, with your messages and the agent's answers still told apart, and the
+whole of it can be scrolled back through. The next message you send continues
+that conversation rather than starting a fresh one, because it is handed to the
+agent together with the turns that came before it — so the answer relies on what
+was said before the restart, including something said only in an earlier turn.
+A reply you cut short stays in the conversation, is shown as interrupted rather
+than as a completed or a failed answer, and the conversation goes on after it
+with the interrupted reply still among the turns the agent receives. Each
+working place keeps its own conversation: the turns of another working place
+never appear here and never reach the agent. There is one conversation per
+working place, so there is nothing to pick, name, search or prune.
 
 The interactive session adds no capability of its own: every answer and every
 piece of state comes from the engine, and the client still calls no model, reads

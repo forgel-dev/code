@@ -32,15 +32,25 @@ from .screen import (
     LIVE,
     NOTICE,
     PROPOSAL,
+    TEXT,
+    Block,
     Composition,
     Item,
     LogPainter,
 )
 from .session import Session
 from .terminal import READ_TIMEOUT, Terminal
+from .transcript import Transcript
 
 # What the session prints while it waits for the owner.
 PROMPT = "forgel> "
+
+# How a request states the turns that came before the message being sent. The
+# message itself comes first and unaltered; the earlier turns follow it in
+# order, so an answer given after a restart relies on what was said before it.
+CONTEXT_OPENING = "Earlier turns of this conversation, in order:"
+CONTEXT_OWNER = "you: "
+CONTEXT_AGENT = "agent: "
 
 # How long the session waits for the owner before it re-reads the task and
 # release state from the engine on its own.
@@ -2830,6 +2840,11 @@ class InteractiveSession:
         # The four regions and the composed input.
         self.composition = Composition(_screen_labels(self.lang), self.reply_style())
         self.composer = Composer()
+        # The conversation this working place already had: it is shown again in
+        # its place and continued, as if the session had never ended.
+        self.transcript = Transcript(store.path.parent / "conversations")
+        self.composition.blocks.extend(self.transcript.load())
+        self.keep_lock = threading.Lock()
         # Output that is not a terminal is a captured stream: each line is
         # written as it is, without being re-wrapped for a screen width.
         self.log_painter = LogPainter(self._log_write, LOG_WIDTH)
@@ -2891,6 +2906,51 @@ class InteractiveSession:
             self.last_state = None
             self.sync_work()
 
+    # -- conversation ----------------------------------------------------
+
+    def keep(self) -> None:
+        """Keep the completed turns of the conversation durably.
+
+        Keeping never holds the dialogue back: a conversation that cannot be
+        written still shows and still takes the next message.
+        """
+        with self.keep_lock:
+            self.transcript.sync(self.composition.blocks)
+
+    def context_lines(self, block: Block) -> Optional[str]:
+        """One turn of the conversation as the agent reads it again.
+
+        An owner message is read as the conversation holds it, an answer as the
+        text the agent gave, with the fact that it was cut short stated when it
+        was.
+        """
+        if block.role == "owner":
+            return CONTEXT_OWNER + block.text if block.text.strip() else None
+        texts = [
+            str(item.data.get("text") or "")
+            for item in list(block.items)
+            if item.kind == TEXT and str(item.data.get("text") or "").strip()
+        ]
+        if block.state == INTERRUPTED:
+            texts.append(self.composition.labels["interrupted"])
+        return CONTEXT_AGENT + "\n".join(texts) if texts else None
+
+    def request_text(self, earlier: Sequence[Block], text: str) -> str:
+        """The request the agent receives for one message.
+
+        The owner's message comes first and unaltered. The turns that came
+        before it follow, in order, so an answer given after a restart relies
+        on the same dialogue the owner saw.
+        """
+        turns = [
+            line
+            for line in (self.context_lines(block) for block in earlier)
+            if line
+        ]
+        if not turns:
+            return text
+        return "\n".join([text, "", CONTEXT_OPENING] + turns)
+
     def write(self, text: str = "", end: str = "\n", masked: bool = True) -> None:
         """Show text to the owner, masking key material unless it is our own."""
         self.notice(text, masked=masked)
@@ -2906,6 +2966,7 @@ class InteractiveSession:
         self.composition.add(Item(NOTICE, {"text": shown}))
         if created:
             self.composition.finish(state)
+        self.keep()
         self.paint()
 
     def project_line(self) -> str:
@@ -3400,12 +3461,14 @@ class InteractiveSession:
     def speak(self, text: str) -> None:
         """Send one free-form request; the answer is shown as it arrives."""
         self.active = True
+        earlier = list(self.composition.blocks)
         self.composition.add_answer(LIVE)
-        state = self.settle(self.answer(text))
+        state = self.settle(self.answer(self.request_text(earlier, text)))
         self.finish_actions()
         self.composition.finish(state)
         self.active = False
         self.worker = None
+        self.keep()
         self.paint()
 
     def answer(self, text: str) -> Optional[stream.Result]:
@@ -3531,6 +3594,9 @@ class InteractiveSession:
         self.active = True
         self.forget_proposal()
         owner = str(intent.get("owner") or "")
+        # The turns of the conversation that came before this message, the
+        # restored ones included: the agent reads them with the message.
+        earlier = list(self.composition.blocks)
         if owner:
             self.composition.add_owner(redact(owner))
             self.composition.to_live()
@@ -3541,7 +3607,11 @@ class InteractiveSession:
         try:
             kind = intent.get("kind")
             if kind == "say":
-                state = self.settle(self.answer(str(intent.get("text") or "")))
+                state = self.settle(
+                    self.answer(
+                        self.request_text(earlier, str(intent.get("text") or ""))
+                    )
+                )
             elif kind == "switch":
                 self.switch_project(str(intent.get("key") or ""))
             elif kind == "plan":
@@ -3559,6 +3629,7 @@ class InteractiveSession:
             state = FAILED
         self.finish_actions()
         self.composition.finish(state)
+        self.keep()
         self.active = False
         self.forget_proposal()
         self.worker = None
