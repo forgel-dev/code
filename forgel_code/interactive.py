@@ -1691,6 +1691,64 @@ MESSAGES = {
         "fr": "(la réponse a échoué)",
         "es": "(la respuesta falló)",
     },
+    "action_outcome_started": {
+        "en": "running",
+        "ru": "выполняется",
+        "fr": "en cours",
+        "es": "en curso",
+    },
+    "action_outcome_done": {
+        "en": "done",
+        "ru": "готово",
+        "fr": "terminé",
+        "es": "terminado",
+    },
+    "action_outcome_failed": {
+        "en": "failed",
+        "ru": "ошибка",
+        "fr": "échec",
+        "es": "falló",
+    },
+    "action_outcome_not_completed": {
+        "en": "not completed",
+        "ru": "не завершено",
+        "fr": "non terminé",
+        "es": "sin terminar",
+    },
+    "action_unknown": {
+        "en": "(unnamed action)",
+        "ru": "(действие без названия)",
+        "fr": "(action sans nom)",
+        "es": "(acción sin nombre)",
+    },
+    "action_target": {
+        "en": "target:",
+        "ru": "цель:",
+        "fr": "cible :",
+        "es": "objetivo:",
+    },
+    "actions_unfinished": {
+        "en": (
+            "the actions above did not complete: the request ended before they "
+            "reported an outcome. The session is still open; send the request "
+            "again to continue."
+        ),
+        "ru": (
+            "действия выше не завершились: запрос закончился раньше, чем они "
+            "сообщили результат. Сеанс продолжается; отправьте запрос снова, "
+            "чтобы продолжить."
+        ),
+        "fr": (
+            "les actions ci-dessus ne sont pas terminées : la demande s'est "
+            "arrêtée avant qu'elles ne signalent un résultat. La session reste "
+            "ouverte ; renvoyez la demande pour continuer."
+        ),
+        "es": (
+            "las acciones anteriores no terminaron: la solicitud acabó antes de "
+            "que informaran de un resultado. La sesión sigue abierta; envíe la "
+            "solicitud de nuevo para continuar."
+        ),
+    },
 }
 
 
@@ -2278,6 +2336,13 @@ SCREEN_WORDS = (
     "interrupted",
     "above",
     "failed",
+    "result",
+    "action_unknown",
+    "action_target",
+    "action_outcome_started",
+    "action_outcome_done",
+    "action_outcome_failed",
+    "action_outcome_not_completed",
 )
 
 
@@ -2831,6 +2896,12 @@ class InteractiveSession:
         if name == "redraw":
             self.paint()
             return
+        if name == "action-details":
+            # The compact entries hide a long target; the whole of it stays
+            # one key away.
+            self.composition.toggle_action_details()
+            self.paint()
+            return
         if name == "enter":
             text = self.composer.text()
             if text.strip():
@@ -2951,6 +3022,7 @@ class InteractiveSession:
         self.active = True
         self.composition.add_answer(LIVE)
         state = self.settle(self.answer(text))
+        self.finish_actions()
         self.composition.finish(state)
         self.active = False
         self.worker = None
@@ -2976,7 +3048,31 @@ class InteractiveSession:
         """Show one thing the engine reported while it worked."""
         if event.kind == stream.TEXT:
             self.composition.append_text(redact(str(event.data.get("text") or "")))
+        elif event.kind == stream.ACTION:
+            self.composition.report_action(self.action_text(event))
         self.paint()
+
+    def action_text(self, event: stream.Event) -> Dict[str, Any]:
+        """One action report as the session keeps it, its text masked.
+
+        What the run says about the action, its target and its result is shown
+        as it was reported; only key material is masked, as everywhere else.
+        """
+        data = dict(event.data)
+        for field in ("name", "target", "reason"):
+            if data.get(field):
+                data[field] = redact(str(data[field]))
+        return data
+
+    def finish_actions(self) -> None:
+        """Mark the actions the request never finished, and say what happened.
+
+        A request that ends without a final outcome leaves its started entries
+        marked as started for ever otherwise: the entry keeps its place, states
+        that it never completed, and the session explains what to do next.
+        """
+        if self.composition.abandon_actions():
+            self.notice(_message("actions_unfinished", self.lang), masked=False)
 
     def on_finish(self, result: stream.Result) -> None:
         """Keep how the answer ended; the worker thread settles it."""
@@ -3076,6 +3172,7 @@ class InteractiveSession:
             # The intent itself was refused; the session stays usable.
             self.show_failure(exc)
             state = FAILED
+        self.finish_actions()
         self.composition.finish(state)
         self.active = False
         self.worker = None

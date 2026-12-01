@@ -233,6 +233,27 @@ project it is working on, and re-reads the task and release state from the
 engine on its own, so progress becomes visible without asking for a status
 again.
 
+While the agent works, the session lists what it does. Every action the agent
+performs appears as its own entry while the request is still running, in the
+order the actions happen: the entry names the action, what it acted on and how
+it ended. A started action settles into its final outcome in the same entry
+when it finishes, so no line is shown twice; a failed or refused one states the
+short reason the run gave and the session keeps running. An action the request
+never finished — the answer was interrupted, the engine failed, the call timed
+out or the answer could not be read — is marked as not completed, and the
+session says what happened and what to do next. The entries stay in the
+scrollback with the turn they belong to, in the order the actions happened
+relative to the agent's answer, and actions of earlier turns stay attached to
+their own turns.
+
+The session's own words for the state of an action follow your language, while
+the action, its target and its result are shown exactly as the run reported
+them. A long target is shortened in the entry so the action and its outcome
+stay legible beside it; Ctrl+O shows the whole target and result of every
+entry, and Ctrl+O again returns to the compact form. Entries arriving during a
+request never overwrite the dialog, the current answer or the line you are
+typing, and never move a dialog you have scrolled back to.
+
 Some sentences ask the session for one specific action:
 
 | You write | What the session asks the engine for |

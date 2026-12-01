@@ -2,8 +2,8 @@
 """A stand-in engine that answers while it works.
 
 It is run as a child process exactly like the real ``forgel`` executable and it
-prints one JSON object per line: output text in pieces, then the envelope that
-closes the request.
+prints one JSON object per line: the actions the agent performs, output text in
+pieces, then the envelope that closes the request.
 
 ``STREAM_SCRIPT`` holds the steps of the answer and ``STREAM_LOG`` records the
 argv, ``STREAM_SAY_LOG`` the request text.
@@ -72,6 +72,9 @@ def answer(argv):
         if "text" in step:
             emit({"kind": "text", "text": step["text"]})
             reply += step["text"]
+            continue
+        if "action" in step:
+            emit(dict(step["action"]))
             continue
         if "final" in step:
             emit(dict(step["final"]))

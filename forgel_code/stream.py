@@ -23,15 +23,79 @@ from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from .engine import Engine, EngineError, _structured_message, parse_json_object
 from .render import render_human
+from .screen import ACTION_DONE, ACTION_FAILED, ACTION_STARTED
 
 # What one event of the stream is.
 TEXT = "text"
+ACTION = "action"
 
 # The kinds a text event names itself with.
 TEXT_KINDS = frozenset(["text", "delta", "reply", "chunk", "token", "message", "output"])
 
 # The fields an event may use for the text it carries.
 TEXT_FIELDS = ("delta", "chunk", "content", "text", "reply")
+
+# The kinds an action event names itself with.
+ACTION_KINDS = frozenset(
+    [
+        "tool",
+        "tool_call",
+        "tool_use",
+        "tool_result",
+        "tool_output",
+        "action",
+        "step",
+        "call",
+    ]
+)
+
+# The fields an action event may use for the action, its target, its state,
+# the reason it gives and the identifier that ties a start to its outcome.
+ACTION_NAME_FIELDS = ("tool", "tool_name", "action", "name", "operation")
+ACTION_TARGET_FIELDS = (
+    "target",
+    "path",
+    "file",
+    "input",
+    "argument",
+    "arguments",
+    "subject",
+)
+ACTION_STATE_FIELDS = ("state", "status", "phase", "outcome")
+ACTION_REASON_FIELDS = ("reason", "error", "message", "detail", "explanation")
+ACTION_ID_FIELDS = ("id", "call_id", "tool_call_id", "action_id", "step_id")
+
+# The states an action reports: a started one is shown as it begins, a failing
+# one with its reason, and any other state it names is its final outcome.
+STARTED_STATES = frozenset(
+    [
+        "start",
+        "started",
+        "starting",
+        "run",
+        "running",
+        "in_progress",
+        "in-progress",
+        "pending",
+        "calling",
+    ]
+)
+FAILED_STATES = frozenset(
+    [
+        "fail",
+        "failed",
+        "failure",
+        "error",
+        "errored",
+        "refused",
+        "refuse",
+        "rejected",
+        "denied",
+        "blocked",
+        "timeout",
+        "timed_out",
+    ]
+)
 
 # How long a killed engine may take to end before it is killed outright.
 KILL_GRACE = 0.5
@@ -144,12 +208,49 @@ def classify(payload: Dict[str, Any]) -> Optional[Event]:
         # The engine's own envelope closes the request; it is not an event.
         return None
     kind = str(payload.get("kind") or payload.get("type") or "").lower()
+    if kind in ACTION_KINDS or (
+        kind not in TEXT_KINDS and _first(payload, ACTION_NAME_FIELDS) is not None
+    ):
+        return _action_event(payload)
     if kind in TEXT_KINDS or any(field in payload for field in TEXT_FIELDS):
         text = _first(payload, TEXT_FIELDS)
         if text is None:
             return None
         return Event(TEXT, {"text": _text_of(text)})
     return None
+
+
+def _action_outcome(payload: Dict[str, Any]) -> str:
+    """How one action ended, from the state its event reports.
+
+    A report that names no state at all is the action's one and only report, so
+    it is shown as its final outcome; so is a state that names an end.
+    """
+    raw = _first(payload, ACTION_STATE_FIELDS)
+    state = str(raw).strip().lower() if raw is not None else ""
+    if state in STARTED_STATES:
+        return ACTION_STARTED
+    if state in FAILED_STATES:
+        return ACTION_FAILED
+    return ACTION_DONE
+
+
+def _action_event(payload: Dict[str, Any]) -> Optional[Event]:
+    """One report of an action the agent performed, as the session shows it."""
+    data: Dict[str, Any] = {"outcome": _action_outcome(payload)}
+    for field, names in (
+        ("name", ACTION_NAME_FIELDS),
+        ("target", ACTION_TARGET_FIELDS),
+        ("reason", ACTION_REASON_FIELDS),
+        ("id", ACTION_ID_FIELDS),
+    ):
+        value = _first(payload, names)
+        if value is not None:
+            data[field] = _text_of(value)
+    if not any(data.get(field) for field in ("name", "target", "id")):
+        # Nothing names the action, so there is no entry to show.
+        return None
+    return Event(ACTION, data)
 
 
 class Runner:

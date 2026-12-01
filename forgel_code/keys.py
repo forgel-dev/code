@@ -30,6 +30,7 @@ CONTROL = {
     "\x0c": "redraw",
     "\x0d": "enter",
     "\x0e": "history-next",
+    "\x0f": "action-details",
     "\x10": "history-previous",
     "\x15": "kill-to-start",
     "\x17": "kill-word-left",

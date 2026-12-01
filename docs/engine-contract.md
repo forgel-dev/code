@@ -120,18 +120,59 @@ resolve in the session at hand, `$FORGEL_BIN_DIR/forgel` reaches the same
 engine.
 
 The client starts that entry point as one child process as
-`forgel <command> --json`; it never imports the engine and reads exactly one
-JSON object from standard output. It chooses the executable from its own
-documented configuration — `--engine`, then `$FORGEL_ENGINE`, then the
-`forgel` command the session resolves — and never invents an engine command
-the engine does not publish.
+`forgel <command> --json`; it never imports the engine and reads the JSON
+objects it prints, the last of which closes the request. It chooses the
+executable from its own documented configuration — `--engine`, then
+`$FORGEL_ENGINE`, then the `forgel` command the session resolves — and never
+invents an engine command the engine does not publish.
 
 For the engine already in place, the combined installation identifies it the
 same way. When the session running the installation does not resolve `forgel`
 by name yet, it reads the published entry point `$FORGEL_BIN_DIR/forgel`
 instead of mistaking the engine an earlier run placed for an absent one.
 
-## 6. Nothing else
+## 6. The events of one request
+
+A request is answered while the engine works, not only when it ends. Along the
+same channel the engine prints JSON objects for what happens during the
+request, and the object carrying `ok` closes it. The client reads every object
+before that closing answer as one event, in the order printed.
+
+An event names its kind in `kind`, or in `type`.
+
+- **Text.** A text event carries the agent's answer text in `text`, or in
+  `delta`, `chunk`, `content` or `reply`. The text is appended to the answer as
+  it arrives, so a request whose answer arrives as one object is shown the same
+  way, whole.
+- **Action.** An action event reports one action the agent performs. The engine
+  reports an action when it starts and again when it ends, the two reports tied
+  by one identifier, and may report an action once only, in which case that
+  report is its final outcome. The client reads:
+  - the action itself from `tool`, `tool_name`, `action`, `name` or
+    `operation`;
+  - what it acts on from `target`, `path`, `file`, `input`, `argument`,
+    `arguments` or `subject`;
+  - the state from `state`, `status`, `phase` or `outcome`: a started state is
+    `start`, `started`, `starting`, `run`, `running`, `in_progress`,
+    `in-progress`, `pending` or `calling`; a failing one is `fail`, `failed`,
+    `failure`, `error`, `errored`, `refused`, `refuse`, `rejected`, `denied`,
+    `blocked`, `timeout` or `timed_out`; any other state, and a report naming
+    no state, is the action's final outcome;
+  - the reason a failing action gives from `reason`, `error`, `message`,
+    `detail` or `explanation`;
+  - the identifier from `id`, `call_id`, `tool_call_id`, `action_id` or
+    `step_id`.
+
+The client shows the action, its target and the reason as the engine reported
+them; the wording of their states is the session's own. The order in which the
+action events arrive is the order in which the actions happened.
+
+Not guaranteed: that the engine names a started action and its outcome with
+every field above, or that it reports actions for every kind of work. The
+client shows what it is told and never invents an action the engine did not
+report.
+
+## 7. Nothing else
 
 No other engine interface, mode, input, field or report form is used or
 assumed anywhere in the client or in the project's stand-ins for the engine.

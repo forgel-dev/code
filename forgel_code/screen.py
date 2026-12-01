@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 # The kinds of content the session shows.
 TEXT = "text"
 NOTICE = "notice"
+ACTION = "action"
 
 # How the regions are laid out at most.
 MAX_INPUT_ROWS = 6
@@ -27,6 +28,15 @@ LIVE = "live"
 DONE = "done"
 INTERRUPTED = "interrupted"
 FAILED = "failed"
+
+# The state of one action the agent performed.
+ACTION_STARTED = "started"
+ACTION_DONE = "done"
+ACTION_FAILED = "failed"
+ACTION_NOT_COMPLETED = "not_completed"
+
+# What an action entry starts with, so it reads as its own kind of content.
+ACTION_MARKER = "•"
 
 
 def cell_width(text: str) -> int:
@@ -73,6 +83,29 @@ def plain_lines(text: str, width: int) -> List[str]:
     return out
 
 
+def shorten(text: str, room: int) -> str:
+    """Text cut to ``room`` cells, marked with an ellipsis when it was cut.
+
+    A compact entry keeps what it shows inside its own line; the text it did
+    not show is kept whole in the entry, so shortening loses nothing.
+    """
+    if room <= 0:
+        return ""
+    if cell_width(text) <= room:
+        return text
+    if room == 1:
+        return "…"
+    kept: List[str] = []
+    used = 0
+    for character in text:
+        size = cell_width(character)
+        if used + size > room - 1:
+            break
+        kept.append(character)
+        used += size
+    return "".join(kept) + "…"
+
+
 class Item:
     """One piece of an answer."""
 
@@ -106,6 +139,11 @@ class Composition:
         self.work: List[str] = []
         # How many conversation lines the owner has moved back from the tail.
         self.scroll = 0
+        # The first conversation line the owner moved back to, kept in place
+        # while content arrives at the tail.
+        self.pinned: Optional[int] = None
+        # Whether the entries of the actions show their whole target and result.
+        self.action_details = False
         self.revision = 0
         # How many lines the conversation took when it was last drawn.
         self.last_total = 0
@@ -178,15 +216,127 @@ class Composition:
         self.labels = labels
         self.touch()
 
+    # -- actions --------------------------------------------------------
+
+    def report_action(self, data: Dict[str, Any]) -> Item:
+        """Show one report of an action the agent performed.
+
+        A report that carries the identifier of an entry already shown in this
+        turn settles that entry in place; any other report is a new entry,
+        appended where the action happened.
+        """
+        data = dict(data)
+        data.setdefault("outcome", ACTION_DONE)
+        block = self.live()
+        if block is None:
+            block = self.add_answer()
+        key = str(data.get("id") or "")
+        if key:
+            for item in reversed(block.items):
+                if item.kind != ACTION or item.data.get("id") != key:
+                    continue
+                for field, value in data.items():
+                    if value not in (None, ""):
+                        item.data[field] = value
+                self.touch()
+                return item
+        item = Item(ACTION, data)
+        block.items.append(item)
+        self.touch()
+        return item
+
+    def abandon_actions(self) -> bool:
+        """Mark every entry still shown as started as not completed.
+
+        A request that ends without a final outcome for an action leaves its
+        entry marked as started for ever otherwise; the entry keeps its place
+        and states that it never completed.
+        """
+        pending = [
+            item
+            for block in self.blocks
+            for item in block.items
+            if item.kind == ACTION
+            and item.data.get("outcome") == ACTION_STARTED
+        ]
+        for item in pending:
+            item.data["outcome"] = ACTION_NOT_COMPLETED
+        if pending:
+            self.touch()
+        return bool(pending)
+
+    def toggle_action_details(self) -> bool:
+        """Show the whole target and result of every entry, or the compact form."""
+        self.action_details = not self.action_details
+        self.touch()
+        return self.action_details
+
     # -- drawing --------------------------------------------------------
 
     def item_lines(self, item: Item, width: int) -> List[str]:
         """The drawn form of one piece of an answer.
 
-        The agent's text is shown as it was written and the session's own
-        wording as it is worded; neither is reinterpreted.
+        The agent's text is shown as it was written, the session's own wording
+        as it is worded and an action as the entry naming it; none of them is
+        reinterpreted.
         """
+        if item.kind == ACTION:
+            return self.action_lines(item, width)
         return plain_lines(item.data.get("text", ""), width)
+
+    def action_outcome(self, data: Dict[str, Any]) -> str:
+        """The session's own word for the state one action ended in."""
+        outcome = str(data.get("outcome") or ACTION_DONE)
+        return self.labels.get("action_outcome_" + outcome) or self.labels.get(
+            "action_outcome_" + ACTION_DONE, outcome
+        )
+
+    def action_lines(self, item: Item, width: int) -> List[str]:
+        """One action entry: what was done, on what, and how it ended.
+
+        The compact entry stays on one line: a long target is shortened so the
+        action and its outcome remain legible beside it. The expanded entry
+        shows the whole target and the whole result, so nothing the run
+        reported is lost.
+        """
+        data = item.data
+        name = str(data.get("name") or "") or self.labels.get("action_unknown", "?")
+        target = str(data.get("target") or "")
+        reason = str(data.get("reason") or "")
+        outcome = self.action_outcome(data)
+        if self.action_details:
+            return self.action_detail_lines(name, target, reason, outcome, width)
+        head = ACTION_MARKER + " " + name
+        tail = "  " + outcome
+        if reason and data.get("outcome") in (ACTION_FAILED, ACTION_NOT_COMPLETED):
+            # A failed action states why, in as few words as fit the entry.
+            tail += " " + shorten(reason, max(8, width // 3))
+        room = width - cell_width(head) - cell_width(tail) - 1
+        # The target is never dropped from the entry: a line that does not fit
+        # beside a long action name wraps instead.
+        shown = shorten(target, max(8, room)) if target else ""
+        return plain_lines(head + (" " + shown if shown else "") + tail, width)
+
+    def action_detail_lines(
+        self, name: str, target: str, reason: str, outcome: str, width: int
+    ) -> List[str]:
+        """One action entry with its whole target and result."""
+        lines = plain_lines(ACTION_MARKER + " " + name + "  " + outcome, width)
+        if target:
+            lines.extend(self.field_lines("action_target", target, width))
+        if reason:
+            lines.extend(self.field_lines("result", reason, width))
+        return lines
+
+    def field_lines(self, key: str, value: str, width: int) -> List[str]:
+        """One labelled field of an expanded entry, wrapped under its label."""
+        prefix = "    " + self.labels.get(key, key) + " "
+        room = max(8, width - cell_width(prefix))
+        rows = plain_lines(value, room)
+        out = [prefix + rows[0]]
+        for row in rows[1:]:
+            out.append(" " * cell_width(prefix) + row)
+        return out
 
     def answer_lines(self, width: int) -> List[str]:
         block = self.answer_before()
@@ -325,7 +475,17 @@ class Composition:
         room = max(0, height - reserved)
         total = len(conversation)
         self.scroll = max(0, min(self.scroll, max(0, total - 1)))
-        start = max(0, total - room - self.scroll)
+        if self.scroll == 0:
+            # At the live tail the window follows the newest content.
+            self.pinned = None
+            start = max(0, total - room)
+        elif self.pinned is None:
+            # Moving back chooses the lines the owner wants to keep in view.
+            start = max(0, total - room - self.scroll)
+            self.pinned = start
+        else:
+            # Content that arrives at the tail never moves that view.
+            start = min(self.pinned, max(0, total - 1))
         window = conversation[start:start + room]
         if start > 0 and window:
             window[0] = self.labels["above"] % (start,)
@@ -338,10 +498,13 @@ class Composition:
     def scroll_by(self, lines: int) -> None:
         """Move through the dialog by ``lines``; zero is the live tail."""
         self.scroll = max(0, min(self.scroll + lines, max(0, self.last_total - 1)))
+        # A new place in the dialog is chosen from the live tail again.
+        self.pinned = None
         self.touch()
 
     def to_live(self) -> None:
         self.scroll = 0
+        self.pinned = None
         self.touch()
 
 
@@ -357,9 +520,10 @@ class LogPainter:
     """The composition written as text for output that is not a terminal.
 
     What is new is written once and in order, so a redirected run reads like
-    the screen did: the owner's message, then the answer as it grows, then the
-    state. A line that is still growing is held back until the next one starts,
-    so a partly arrived paragraph is never shown twice.
+    the screen did: the owner's message, then the answer as it grows, the
+    agent's actions with it, then the state. A line that is still growing, and
+    an action that is still running, are held back until they settle, so a
+    partly arrived paragraph or a starting entry is never shown twice.
     """
 
     def __init__(self, write, width: int = 80) -> None:
@@ -402,6 +566,15 @@ class LogPainter:
             return
         while self.item < len(block.items):
             item = block.items[self.item]
+            if (
+                item.kind == ACTION
+                and block.state == LIVE
+                and self.item == len(block.items) - 1
+                and item.data.get("outcome") == ACTION_STARTED
+            ):
+                # The entry is written once its outcome is known, so a
+                # started entry never stays behind a settled one.
+                return
             live = (
                 block.state == LIVE
                 and self.item == len(block.items) - 1
