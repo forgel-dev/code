@@ -2,14 +2,11 @@
 """A stand-in engine that answers while it works.
 
 It is run as a child process exactly like the real ``forgel`` executable and it
-prints one JSON object per line: output text in pieces, the actions it performs,
-the files it changes and the decision it withholds a change for. A decision is
-read back from standard input, so the change is applied only when the answer
-arrives and never when it is refused.
+prints one JSON object per line: output text in pieces, then the envelope that
+closes the request.
 
-``STREAM_SCRIPT`` holds the steps of the answer; ``STREAM_LOG`` records the argv,
-``STREAM_SAY_LOG`` the request text, ``STREAM_DECISIONS`` the decisions and
-``STREAM_APPLY`` the file a confirmed change is written to.
+``STREAM_SCRIPT`` holds the steps of the answer and ``STREAM_LOG`` records the
+argv, ``STREAM_SAY_LOG`` the request text.
 """
 
 import json
@@ -48,16 +45,6 @@ def value_of(argv, name):
     return ""
 
 
-def read_decision():
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    try:
-        return json.loads(line)
-    except ValueError:
-        return None
-
-
 def steps():
     path = os.environ.get("STREAM_SCRIPT")
     if not path:
@@ -85,31 +72,6 @@ def answer(argv):
         if "text" in step:
             emit({"kind": "text", "text": step["text"]})
             reply += step["text"]
-            continue
-        if "action" in step:
-            emit({"kind": "action", **step["action"]})
-            continue
-        if "change" in step:
-            emit({"kind": "change", **step["change"]})
-            continue
-        if "decision" in step:
-            decision = dict(step["decision"])
-            emit({"kind": "decision", **decision})
-            given = read_decision()
-            record(os.environ.get("STREAM_DECISIONS"), given)
-            accepted = bool(given) and given.get("decision") == "accept"
-            target = decision.get("path") or "answer.txt"
-            if accepted and os.environ.get("STREAM_APPLY"):
-                with open(os.environ["STREAM_APPLY"], "w", encoding="utf-8") as handle:
-                    handle.write(decision.get("content") or "applied\n")
-            emit(
-                {
-                    "kind": "action",
-                    "action": "apply",
-                    "target": target,
-                    "result": "applied" if accepted else "rejected",
-                }
-            )
             continue
         if "final" in step:
             emit(dict(step["final"]))

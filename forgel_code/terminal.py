@@ -59,12 +59,6 @@ class Terminal:
         except (AttributeError, ValueError):
             return False
 
-    def styled(self) -> bool:
-        """Whether the reply may carry the style codes of marked-up text."""
-        if self.is_tty():
-            return True
-        return bool(os.environ.get("FORGEL_CODE_STYLE"))
-
     def size(self) -> Tuple[int, int]:
         """The visible width and height, in characters."""
         if self.size_override is not None:

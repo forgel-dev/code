@@ -14,13 +14,8 @@ from __future__ import annotations
 import unicodedata
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from . import markup
-
 # The kinds of content the session shows.
 TEXT = "text"
-ACTION = "action"
-CHANGE = "change"
-DECISION = "decision"
 NOTICE = "notice"
 
 # How the regions are laid out at most.
@@ -65,24 +60,25 @@ def _cell_pieces(line: str, room: int) -> List[Tuple[int, str]]:
     return pieces
 
 
+def wrap_line(line: str, width: int) -> List[str]:
+    """One line of text as the rows it takes on a display ``width`` cells wide."""
+    return [piece for _start, piece in _cell_pieces(line, max(1, width))]
+
+
+def plain_lines(text: str, width: int) -> List[str]:
+    """Text as display rows: its own line breaks kept, each line wrapped."""
+    out: List[str] = []
+    for line in text.split("\n"):
+        out.extend(wrap_line(line, width))
+    return out
+
+
 class Item:
-    """One piece of an agent answer, kept in the order it happened."""
+    """One piece of an answer."""
 
     def __init__(self, kind: str, data: Optional[Dict[str, Any]] = None) -> None:
         self.kind = kind
         self.data: Dict[str, Any] = dict(data or {})
-        # How much of a growing text has already been drawn from this item.
-        self.shown = 0
-
-    def save(self) -> Dict[str, Any]:
-        return {"kind": self.kind, "data": self.data}
-
-    @classmethod
-    def load(cls, entry: Dict[str, Any]) -> "Item":
-        return cls(
-            str(entry.get("kind") or NOTICE),
-            entry.get("data") if isinstance(entry.get("data"), dict) else {},
-        )
 
 
 class Block:
@@ -100,14 +96,6 @@ class Block:
         self.items: List[Item] = list(items or [])
         self.state = state
 
-    def answer(self) -> str:
-        """The text of the answer as it stands, for the restored dialog."""
-        return "".join(
-            item.data.get("text", "")
-            for item in self.items
-            if item.kind in (TEXT, NOTICE)
-        )
-
 
 class Composition:
     """What the four regions show, independent of how they are drawn."""
@@ -119,6 +107,8 @@ class Composition:
         # How many conversation lines the owner has moved back from the tail.
         self.scroll = 0
         self.revision = 0
+        # How many lines the conversation took when it was last drawn.
+        self.last_total = 0
 
     # -- content --------------------------------------------------------
 
@@ -190,44 +180,30 @@ class Composition:
 
     # -- drawing --------------------------------------------------------
 
-    def item_lines(
-        self, item: Item, width: int, styled: bool
-    ) -> List[str]:
-        """The drawn form of one piece of an answer."""
-        if item.kind == TEXT:
-            return markup.render(item.data.get("text", ""), width, styled)
-        if item.kind == NOTICE:
-            # The session's own wording is shown exactly as it is written.
-            return _plain_lines(item.data.get("text", ""), width, styled)
-        if item.kind == ACTION:
-            return _action_lines(item.data, width, styled, self.labels)
-        if item.kind == CHANGE:
-            return _change_lines(item.data, width, styled)
-        if item.kind == DECISION:
-            return _decision_lines(item.data, width, styled, self.labels)
-        return []
+    def item_lines(self, item: Item, width: int) -> List[str]:
+        """The drawn form of one piece of an answer.
 
-    def answer_lines(self, width: int, styled: bool) -> List[str]:
+        The agent's text is shown as it was written and the session's own
+        wording as it is worded; neither is reinterpreted.
+        """
+        return plain_lines(item.data.get("text", ""), width)
+
+    def answer_lines(self, width: int) -> List[str]:
         block = self.answer_before()
         if block is None:
             return []
-        lines: List[str] = []
-        for item in block.items:
-            lines.extend(self.item_lines(item, width, styled))
-        if block.state == FAILED and not lines:
-            lines.append(self.labels["failed"])
-        return lines
+        return self.answer_lines_of(block, width)
 
-    def owner_lines(self, block: Block, width: int, styled: bool) -> List[str]:
+    def owner_lines(self, block: Block, width: int) -> List[str]:
         prefix = self.labels["you"] + " "
         room = max(8, width - len(prefix))
-        lines = markup.wrap(markup.inline(block.text, ("bold",)), room)
-        out = [prefix + markup.stylise(lines[0], styled)]
+        lines = plain_lines(block.text, room)
+        out = [prefix + lines[0]]
         for line in lines[1:]:
-            out.append(" " * len(prefix) + markup.stylise(line, styled))
+            out.append(" " * len(prefix) + line)
         return out
 
-    def conversation(self, width: int, styled: bool) -> List[str]:
+    def conversation(self, width: int) -> List[str]:
         """The dialog history and the current answer, in one continuous column."""
         answer_block = self.answer_before()
         history_blocks = (
@@ -236,44 +212,42 @@ class Composition:
         history: List[str] = []
         for block in history_blocks:
             if block.role == "owner":
-                history.extend(self.owner_lines(block, width, styled))
+                history.extend(self.owner_lines(block, width))
             else:
-                history.extend(self.answer_lines_of(block, width, styled))
+                history.extend(self.answer_lines_of(block, width))
         answer = (
-            self.answer_lines_of(answer_block, width, styled)
+            self.answer_lines_of(answer_block, width)
             if answer_block is not None
             else []
         )
         out: List[str] = []
         if history:
-            out.append(_title(self.labels["dialog"], width, styled))
+            out.append(_title(self.labels["dialog"], width))
             out.extend(history)
         if answer:
-            out.append(_title(self.labels["answer"], width, styled))
+            out.append(_title(self.labels["answer"], width))
             out.extend(answer)
         self.last_total = len(out)
         return out
 
-    def answer_lines_of(
-        self, block: Block, width: int, styled: bool
-    ) -> List[str]:
+    def answer_lines_of(self, block: Block, width: int) -> List[str]:
         lines: List[str] = []
         for item in block.items:
-            lines.extend(self.item_lines(item, width, styled))
+            lines.extend(self.item_lines(item, width))
         if block.state == INTERRUPTED and not any(
             item.kind == NOTICE for item in block.items
         ):
             lines.append(self.labels["interrupted"])
         return lines
 
-    def state_lines(self, width: int, styled: bool) -> List[str]:
+    def state_lines(self, width: int) -> List[str]:
         out: List[str] = []
         for line in self.work:
-            out.extend(markup.render(line, width, styled))
+            out.extend(plain_lines(line, width))
         return out
 
     def input_lines(
-        self, width: int, styled: bool, text: str, prompt: str, caret: int
+        self, width: int, text: str, prompt: str, caret: int
     ) -> Tuple[List[str], Tuple[int, int]]:
         """The input region and where the caret sits inside it.
 
@@ -312,7 +286,7 @@ class Composition:
         rendered = []
         for index, row in enumerate(window):
             head = prompt if index == 0 else " " * prompt_width
-            rendered.append(markup.stylise([(head + row, ("bold",))], styled))
+            rendered.append(head + row)
         cursor = (
             caret_row - window_start,
             prompt_width + caret_column,
@@ -323,14 +297,13 @@ class Composition:
         self,
         width: int,
         height: int,
-        styled: bool,
         text: str,
         prompt: str,
         caret: int,
     ) -> Tuple[List[str], Tuple[int, int]]:
         """The whole composition and the place the caret goes."""
-        input_region, cursor = self.input_lines(width, styled, text, prompt, caret)
-        state = self.state_lines(width, styled)
+        input_region, cursor = self.input_lines(width, text, prompt, caret)
+        state = self.state_lines(width)
         if len(state) > MAX_STATE_ROWS:
             state = state[-MAX_STATE_ROWS:]
         # The input and the state never push the composition past the display:
@@ -347,7 +320,7 @@ class Composition:
         state_budget = max(0, available - len(input_region) - 1)
         if len(state) > state_budget:
             state = state[-state_budget:] if state_budget else []
-        conversation = self.conversation(width, styled)
+        conversation = self.conversation(width)
         reserved = len(input_region) + len(state) + 1
         room = max(0, height - reserved)
         total = len(conversation)
@@ -355,136 +328,29 @@ class Composition:
         start = max(0, total - room - self.scroll)
         window = conversation[start:start + room]
         if start > 0 and window:
-            window[0] = markup.stylise(
-                [(self.labels["above"] % (start,), ("dim",))], styled
-            )
+            window[0] = self.labels["above"] % (start,)
         lines = list(window)
-        lines.append(_title(self.labels["state"], width, styled))
+        lines.append(_title(self.labels["state"], width))
         lines.extend(state)
         lines.extend(input_region)
         return lines, (len(lines) - len(input_region) + cursor[0], cursor[1])
 
     def scroll_by(self, lines: int) -> None:
         """Move through the dialog by ``lines``; zero is the live tail."""
-        total = getattr(self, "last_total", 0)
-        self.scroll = max(0, min(self.scroll + lines, max(0, total - 1)))
+        self.scroll = max(0, min(self.scroll + lines, max(0, self.last_total - 1)))
         self.touch()
 
     def to_live(self) -> None:
         self.scroll = 0
         self.touch()
 
-    # -- saving ---------------------------------------------------------
-
-    def save_blocks(self) -> List[Dict[str, Any]]:
-        """The dialog as it is saved: each block in its own entry."""
-        entries: List[Dict[str, Any]] = []
-        for block in self.blocks:
-            if block.role == "owner":
-                entries.append({"kind": "owner", "text": block.text})
-            else:
-                entries.append(
-                    {
-                        "kind": "answer",
-                        "state": block.state,
-                        "items": [item.save() for item in block.items],
-                    }
-                )
-        return entries
-
-    def restore(self, entries: Sequence[Dict[str, Any]]) -> None:
-        """Show a saved dialog again."""
-        for entry in entries:
-            if entry.get("kind") == "owner":
-                self.blocks.append(Block("owner", text=str(entry.get("text") or "")))
-            elif entry.get("kind") == "answer":
-                items = [
-                    Item.load(item)
-                    for item in entry.get("items") or []
-                    if isinstance(item, dict)
-                ]
-                state = str(entry.get("state") or DONE)
-                self.blocks.append(Block("agent", items=items, state=state))
-        self.touch()
-
 
 # -- drawing one piece --------------------------------------------------
 
 
-def _plain_lines(text: str, width: int, styled: bool) -> List[str]:
-    """Lines of the session's own wording: wrapped, never reinterpreted."""
-    out: List[str] = []
-    for line in text.split("\n"):
-        if not line:
-            out.append("")
-            continue
-        out.extend(
-            markup.stylise(chunk, styled) for chunk in markup.wrap([(line, ())], width)
-        )
-    return out
-
-
-def _title(text: str, width: int, styled: bool) -> str:
+def _title(text: str, width: int) -> str:
     room = max(0, min(width, 60) - len(text) - 4)
-    return markup.stylise([("── " + text + " " + "─" * room, ("dim",))], styled)
-
-
-def _action_lines(
-    data: Dict[str, Any], width: int, styled: bool, labels: Dict[str, str]
-) -> List[str]:
-    name = str(data.get("name") or data.get("action") or "")
-    target = str(data.get("target") or "")
-    result = str(data.get("result") or "")
-    head = markup.stylise([("→ " + (name or "?"), ("bold",))], styled)
-    if target:
-        head += markup.stylise([(" " + target, ("meta",))], styled)
-    lines = [head]
-    if result:
-        marker = labels["result"]
-        room = max(8, width - 2)
-        for chunk in markup.wrap(markup.inline(result), room):
-            lines.append(
-                "  "
-                + markup.stylise([(marker + " ", ("dim",))], styled)
-                + markup.stylise(chunk, styled)
-            )
-    return lines
-
-
-def _change_lines(
-    data: Dict[str, Any], width: int, styled: bool
-) -> List[str]:
-    path = str(data.get("path") or "")
-    diff = str(data.get("diff") or "")
-    if not diff and ("before" in data or "after" in data):
-        diff = markup.diff_between(
-            str(data.get("before") or ""), str(data.get("after") or ""), path
-        )
-    if not diff:
-        return markup.render(path or "", width, styled)
-    return markup.render_diff(diff, width, styled, path)
-
-
-def _decision_lines(
-    data: Dict[str, Any], width: int, styled: bool, labels: Dict[str, str]
-) -> List[str]:
-    prompt = str(data.get("prompt") or data.get("question") or "")
-    lines = [
-        markup.stylise([(labels["decision"] + ": ", ("bold",))], styled)
-        + markup.stylise(chunk, styled)
-        for chunk in markup.wrap(markup.inline(prompt), max(8, width - 12))
-    ]
-    outcome = data.get("outcome")
-    if outcome:
-        answer = labels["accepted"] if outcome == "accept" else labels["rejected"]
-        lines.append(
-            markup.stylise([(labels["decision_outcome"] % answer, ("dim",))], styled)
-        )
-    else:
-        lines.append(
-            markup.stylise([(labels["decision_hint"], ("dim",))], styled)
-        )
-    return lines
+    return "── " + text + " " + "─" * room
 
 
 class LogPainter:
@@ -492,9 +358,8 @@ class LogPainter:
 
     What is new is written once and in order, so a redirected run reads like
     the screen did: the owner's message, then the answer as it grows, then the
-    actions and changes that happened, then the state. A line that is still
-    growing is held back until the next one starts, so a partly arrived
-    paragraph is never shown twice.
+    state. A line that is still growing is held back until the next one starts,
+    so a partly arrived paragraph is never shown twice.
     """
 
     def __init__(self, write, width: int = 80) -> None:
@@ -511,10 +376,10 @@ class LogPainter:
         while self.block < len(composition.blocks):
             block = composition.blocks[self.block]
             if block.role == "agent" and block.items and self.item == 0 and not self.tail:
-                self.write(_title(composition.labels["answer"], self.width, False) + "\n")
+                self.write(_title(composition.labels["answer"], self.width) + "\n")
             elif block.role == "owner" and not self.dialog_shown:
                 self.dialog_shown = True
-                self.write(_title(composition.labels["dialog"], self.width, False) + "\n")
+                self.write(_title(composition.labels["dialog"], self.width) + "\n")
             self._block(block, composition)
             if block.role == "agent" and block.state == LIVE:
                 break
@@ -532,7 +397,7 @@ class LogPainter:
             if self.item:
                 return
             self.item = 1
-            for line in composition.owner_lines(block, self.width, False):
+            for line in composition.owner_lines(block, self.width):
                 self.write(line + "\n")
             return
         while self.item < len(block.items):
@@ -550,7 +415,7 @@ class LogPainter:
                 if self.tail:
                     self.write("\n")
                     self.tail = ""
-                for line in composition.item_lines(item, self.width, False):
+                for line in composition.item_lines(item, self.width):
                     self.write(line + "\n")
             self.item += 1
             self.lines = 0
@@ -562,7 +427,7 @@ class LogPainter:
         on the next step, so a partly arrived answer is visible while it is
         still arriving and no line is shown twice.
         """
-        rendered = markup.render(text, self.width, False)
+        rendered = plain_lines(text, self.width)
         settled = rendered[:-1] if live else rendered
         if self.lines < len(settled):
             if self.tail:

@@ -9,7 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from forgel_code import markup, screen  # noqa: E402
+from forgel_code import screen  # noqa: E402
 from forgel_code.editor import Composer  # noqa: E402
 from forgel_code.keys import Key, KeyDecoder, decode  # noqa: E402
 
@@ -19,12 +19,6 @@ LABELS = {
     "state": "state",
     "you": "you",
     "interrupted": "(interrupted)",
-    "result": "result:",
-    "decision": "decision",
-    "decision_hint": "y confirms, n rejects",
-    "decision_outcome": "decision: %s",
-    "accepted": "accepted",
-    "rejected": "rejected",
     "above": "… %d earlier lines",
     "failed": "(the answer failed)",
 }
@@ -141,17 +135,17 @@ class ScreenInputTest(unittest.TestCase):
         comp = composition()
         text = "a日本b"
         self.assertEqual(screen.cell_width(text), 6)
-        _lines, cursor = comp.input_lines(20, False, text, PROMPT, 2)
+        _lines, cursor = comp.input_lines(20, text, PROMPT, 2)
         self.assertEqual(cursor, (0, len(PROMPT) + 3))
-        _lines, cursor = comp.input_lines(20, False, text, PROMPT, 4)
+        _lines, cursor = comp.input_lines(20, text, PROMPT, 4)
         self.assertEqual(cursor, (0, len(PROMPT) + 6))
 
     def test_a_wide_line_wraps_on_cell_boundaries(self) -> None:
         comp = composition()
-        lines, cursor = comp.input_lines(12, False, "a日本b", PROMPT, 2)
+        lines, cursor = comp.input_lines(12, "a日本b", PROMPT, 2)
         # The prompt leaves four cells: "a日" fills the first row.
-        self.assertEqual(markup.visible(lines[0]), PROMPT + "a日")
-        self.assertEqual(markup.visible(lines[1]), " " * len(PROMPT) + "本b")
+        self.assertEqual(lines[0], PROMPT + "a日")
+        self.assertEqual(lines[1], " " * len(PROMPT) + "本b")
         self.assertEqual(cursor, (1, len(PROMPT)))
 
     def test_the_edited_text_survives_a_display_resize(self) -> None:
@@ -159,21 +153,21 @@ class ScreenInputTest(unittest.TestCase):
         comp.set_work(["state: idle"])
         composer = Composer()
         composer.insert("keep this message")
-        wide, cursor = comp.frame(40, 12, False, composer.text(), PROMPT, composer.caret())
+        wide, cursor = comp.frame(40, 12, composer.text(), PROMPT, composer.caret())
         narrow, narrow_cursor = comp.frame(
-            24, 12, False, composer.text(), PROMPT, composer.caret()
+            24, 12, composer.text(), PROMPT, composer.caret()
         )
-        self.assertTrue(markup.visible(wide[cursor[0]]).startswith(PROMPT + "keep"))
-        self.assertEqual(markup.visible(narrow[narrow_cursor[0]]), " " * len(PROMPT) + "e")
-        self.assertIn("keep this", markup.visible(narrow[narrow_cursor[0] - 1]))
+        self.assertTrue(wide[cursor[0]].startswith(PROMPT + "keep"))
+        self.assertEqual(narrow[narrow_cursor[0]], " " * len(PROMPT) + "e")
+        self.assertIn("keep this", narrow[narrow_cursor[0] - 1])
         self.assertEqual(composer.text(), "keep this message")
 
     def test_a_multiline_message_keeps_its_caret_in_sight(self) -> None:
         comp = composition()
         comp.set_work(["state: idle"])
         text = "line one\nsecond line"
-        lines, cursor = comp.frame(30, 16, False, text, PROMPT, text.index("second") + 6)
-        self.assertIn("second line", "\n".join(markup.visible(line) for line in lines))
+        lines, cursor = comp.frame(30, 16, text, PROMPT, text.index("second") + 6)
+        self.assertIn("second line", "\n".join(lines))
         self.assertLess(cursor[0], len(lines))
 
     def test_a_small_display_keeps_the_frame_and_the_caret_inside(self) -> None:
@@ -184,11 +178,11 @@ class ScreenInputTest(unittest.TestCase):
         comp.finish(screen.DONE)
         comp.set_work(["state: idle"] * 8)
         text = "\n".join("line %d" % index for index in range(12))
-        lines, cursor = comp.frame(24, 6, False, text, PROMPT, len(text))
+        lines, cursor = comp.frame(24, 6, text, PROMPT, len(text))
         self.assertLessEqual(len(lines), 6)
         self.assertGreaterEqual(cursor[0], 0)
         self.assertLess(cursor[0], len(lines))
-        self.assertIn("line 11", markup.visible(lines[cursor[0]]))
+        self.assertIn("line 11", lines[cursor[0]])
 
 
 if __name__ == "__main__":

@@ -3,11 +3,7 @@
 The client's channel is the engine's standard output. That output is read as it
 arrives: every JSON object the engine prints is one event, and the object that
 closes the request is the answer. An event that carries output text appends it
-to the answer, an event that carries an action shows the action with its target
-and its result, an event that carries a changed file shows the change, and an
-event that withholds a change until the owner decides asks the owner inside the
-session. The decision is handed back to the same engine process — the client
-never applies a change itself.
+to the answer while the answer is still being produced.
 
 Nothing else is read: no event the engine does not print is invented, the model
 and the sandbox stay where they are, and an engine that prints only the closing
@@ -30,37 +26,12 @@ from .render import render_human
 
 # What one event of the stream is.
 TEXT = "text"
-ACTION = "action"
-CHANGE = "change"
-DECISION = "decision"
 
 # The kinds a text event names itself with.
 TEXT_KINDS = frozenset(["text", "delta", "reply", "chunk", "token", "message", "output"])
-ACTION_KINDS = frozenset(["action", "tool", "step", "call", "command"])
-CHANGE_KINDS = frozenset(["change", "diff", "patch", "edit", "file_change"])
-DECISION_KINDS = frozenset(
-    ["decision", "confirm", "confirmation", "permission", "approval"]
-)
 
 # The fields an event may use for the text it carries.
 TEXT_FIELDS = ("delta", "chunk", "content", "text", "reply")
-# The fields an event may use for the action it reports.
-ACTION_FIELDS = ("action", "tool", "name", "command", "step")
-TARGET_FIELDS = ("target", "path", "file", "command", "arg", "input", "subject")
-RESULT_FIELDS = ("result", "output", "status", "summary", "error")
-# The fields a change may name its file and its content with.
-CHANGE_PATH_FIELDS = ("path", "file", "target", "name")
-CHANGE_TEXT_FIELDS = ("diff", "patch", "change")
-# The fields a decision may name its own identity and its question with.
-DECISION_ID_FIELDS = ("id", "decision_id", "request_id", "key")
-DECISION_PROMPT_FIELDS = (
-    "prompt",
-    "question",
-    "description",
-    "message",
-    "text",
-    "title",
-)
 
 # How long a killed engine may take to end before it is killed outright.
 KILL_GRACE = 0.5
@@ -173,48 +144,6 @@ def classify(payload: Dict[str, Any]) -> Optional[Event]:
         # The engine's own envelope closes the request; it is not an event.
         return None
     kind = str(payload.get("kind") or payload.get("type") or "").lower()
-    if kind in DECISION_KINDS or "decision" in payload or "confirm" in payload:
-        data: Dict[str, Any] = {}
-        identity = _first(payload, DECISION_ID_FIELDS)
-        if identity is not None:
-            data["id"] = str(identity)
-        prompt = _first(payload, DECISION_PROMPT_FIELDS)
-        if prompt is not None:
-            data["prompt"] = _text_of(prompt)
-        for field in ("diff", "patch", "path", "file"):
-            value = payload.get(field)
-            if value not in (None, ""):
-                data[field] = _text_of(value)
-        return Event(DECISION, data)
-    if (
-        kind in CHANGE_KINDS
-        or "diff" in payload
-        or "patch" in payload
-        or ("before" in payload and "after" in payload)
-    ):
-        data = {}
-        path = _first(payload, CHANGE_PATH_FIELDS)
-        if path is not None:
-            data["path"] = _text_of(path)
-        change = _first(payload, CHANGE_TEXT_FIELDS)
-        if change is not None:
-            data["diff"] = _text_of(change)
-        for field in ("before", "after"):
-            if field in payload:
-                data[field] = _text_of(payload.get(field))
-        return Event(CHANGE, data)
-    if kind in ACTION_KINDS or "action" in payload:
-        data = {}
-        name = _first(payload, ACTION_FIELDS)
-        if name is not None:
-            data["name"] = _text_of(name)
-        target = _first(payload, TARGET_FIELDS)
-        if target is not None:
-            data["target"] = _text_of(target)
-        result = _first(payload, RESULT_FIELDS)
-        if result is not None:
-            data["result"] = _text_of(result)
-        return Event(ACTION, data)
     if kind in TEXT_KINDS or any(field in payload for field in TEXT_FIELDS):
         text = _first(payload, TEXT_FIELDS)
         if text is None:
@@ -224,7 +153,7 @@ def classify(payload: Dict[str, Any]) -> Optional[Event]:
 
 
 class Runner:
-    """One engine request read as a stream, with interruption and decisions."""
+    """One engine request read as a stream, with interruption."""
 
     def __init__(
         self,
@@ -299,24 +228,6 @@ class Runner:
             return
         self.interrupted = True
         self._kill()
-
-    def decide(self, identity: str, accepted: bool) -> bool:
-        """Hand the owner's decision back to the engine that asked for it."""
-        process = self.process
-        if process is None or process.stdin is None or self.finished:
-            return False
-        decision = {"decision": "accept" if accepted else "reject"}
-        if identity:
-            decision["id"] = identity
-        try:
-            with self.lock:
-                process.stdin.write(
-                    (json.dumps(decision, ensure_ascii=False) + "\n").encode("utf-8")
-                )
-                process.stdin.flush()
-        except (OSError, ValueError):
-            return False
-        return True
 
     # -- reading --------------------------------------------------------
 

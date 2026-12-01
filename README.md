@@ -259,8 +259,8 @@ changing configuration are not part of the conversation. A sentence never
 carries them out; the session only points you to the explicit command for them.
 
 Leaving ends the session at once: the client sends nothing further to the
-engine. Key material never reaches the screen, because a value that names a
-secret is replaced before it is shown.
+engine and keeps no transcript. Key material never reaches the screen, because
+a value that names a secret is replaced before it is shown.
 
 The interactive session adds no capability of its own: every answer and every
 piece of state comes from the engine, and the client still calls no model, reads
