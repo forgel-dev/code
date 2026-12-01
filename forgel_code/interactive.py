@@ -31,6 +31,7 @@ from .screen import (
     INTERRUPTED,
     LIVE,
     NOTICE,
+    PROPOSAL,
     Composition,
     Item,
     LogPainter,
@@ -445,6 +446,17 @@ ACTIONS = (
             "возобнов",
         ),
     ),
+)
+
+# The keys that take the decision of a whole proposal, offered by the hint the
+# session shows while it waits.
+ACCEPT_KEYS = frozenset(["a"])
+REJECT_KEYS = frozenset(["r"])
+
+# Keys that keep working while a proposal waits for its decision: the dialog
+# stays readable, and Ctrl+O shows the whole diff of every file.
+DECISION_PASSTHROUGH_KEYS = frozenset(
+    ["page-up", "page-down", "dialog-top", "dialog-bottom", "redraw", "action-details"]
 )
 
 # Leading words that select another project; the rest of the line is the key.
@@ -1749,6 +1761,186 @@ MESSAGES = {
             "solicitud de nuevo para continuar."
         ),
     },
+    "proposal_title": {
+        "en": "proposed changes",
+        "ru": "предлагаемые изменения",
+        "fr": "modifications proposées",
+        "es": "cambios propuestos",
+    },
+    "proposal_summary": {
+        "en": "%d file(s), +%d / -%d lines",
+        "ru": "файлов: %d, строк +%d / -%d",
+        "fr": "fichiers : %d, lignes +%d / -%d",
+        "es": "archivos: %d, líneas +%d / -%d",
+    },
+    "proposal_file_counts": {
+        "en": "+%d / -%d",
+        "ru": "+%d / -%d",
+        "fr": "+%d / -%d",
+        "es": "+%d / -%d",
+    },
+    "proposal_total": {
+        "en": "total: %d file(s), +%d / -%d lines",
+        "ru": "итого: файлов: %d, строк +%d / -%d",
+        "fr": "total : fichiers : %d, lignes +%d / -%d",
+        "es": "total: archivos: %d, líneas +%d / -%d",
+    },
+    "proposal_hidden": {
+        "en": "… %d more line(s) not shown (Ctrl+O shows them)",
+        "ru": "… не показано строк: %d (Ctrl+O покажет их)",
+        "fr": "… %d ligne(s) de plus non affichée(s) (Ctrl+O les affiche)",
+        "es": "… %d línea(s) más sin mostrar (Ctrl+O las muestra)",
+    },
+    "proposal_all_shown": {
+        "en": "… all %d line(s) shown (Ctrl+O hides them again)",
+        "ru": "… показаны все строки: %d (Ctrl+O снова свернёт)",
+        "fr": "… toutes les %d ligne(s) sont affichées (Ctrl+O les replie)",
+        "es": "… se muestran las %d línea(s) (Ctrl+O las pliega)",
+    },
+    "proposal_missing": {
+        "en": "(this file's change cannot be shown: %s)",
+        "ru": "(изменение этого файла нельзя показать: %s)",
+        "fr": "(la modification de ce fichier ne peut pas être affichée : %s)",
+        "es": "(el cambio de este archivo no se puede mostrar: %s)",
+    },
+    "proposal_missing_generic": {
+        "en": "the agent gave no lines this session can read",
+        "ru": "движок не прислал строк, которые можно прочитать",
+        "fr": "le moteur n'a envoyé aucune ligne lisible",
+        "es": "el motor no envió líneas legibles",
+    },
+    "proposal_unnamed": {
+        "en": "(file name not given)",
+        "ru": "(имя файла не указано)",
+        "fr": "(nom du fichier non fourni)",
+        "es": "(no se indicó el nombre del archivo)",
+    },
+    "state_deciding": {
+        "en": "state: waiting for your decision on %d file(s)",
+        "ru": "состояние: ждём вашего решения по файлам: %d",
+        "fr": "état : en attente de votre décision sur %d fichier(s)",
+        "es": "estado: esperando su decisión sobre %d archivo(s)",
+    },
+    "decision_hint": {
+        "en": (
+            "decide: a — accept, r — reject, Esc — leave it undecided. Nothing "
+            "is applied before your decision, and Ctrl+O shows the whole diff."
+        ),
+        "ru": (
+            "решение: a — принять, r — отклонить, Esc — оставить без решения. До "
+            "решения ничего не применяется, а Ctrl+O показывает весь дифф."
+        ),
+        "fr": (
+            "décision : a — accepter, r — refuser, Échap — laisser sans "
+            "décision. Rien n'est appliqué avant votre décision, et Ctrl+O "
+            "affiche tout le diff."
+        ),
+        "es": (
+            "decisión: a — aceptar, r — rechazar, Esc — dejarlo sin decidir. No "
+            "se aplica nada antes de su decisión, y Ctrl+O muestra todo el diff."
+        ),
+    },
+    "decision_accepted": {
+        "en": "accepted: %d file(s) — the agent may now apply this change.",
+        "ru": "принято: файлов: %d — агент может применить это изменение.",
+        "fr": "accepté : %d fichier(s) — l'agent peut maintenant appliquer cette modification.",
+        "es": "aceptado: %d archivo(s) — el agente puede aplicar ahora este cambio.",
+    },
+    "decision_rejected": {
+        "en": "rejected: %d file(s) — nothing was applied.",
+        "ru": "отклонено: файлов: %d — ничего не применено.",
+        "fr": "refusé : %d fichier(s) — rien n'a été appliqué.",
+        "es": "rechazado: %d archivo(s) — no se aplicó nada.",
+    },
+    "decision_cancelled": {
+        "en": (
+            "nothing was applied: the proposal was left undecided and the "
+            "session is still open for the next request."
+        ),
+        "ru": (
+            "ничего не применено: запрос оставлен без решения, сеанс продолжается "
+            "и готов к следующему запросу."
+        ),
+        "fr": (
+            "rien n'a été appliqué : la proposition est restée sans décision et "
+            "la session reste ouverte pour la demande suivante."
+        ),
+        "es": (
+            "no se aplicó nada: la propuesta quedó sin decidir y la sesión sigue "
+            "abierta para la siguiente solicitud."
+        ),
+    },
+    "decision_gone": {
+        "en": "the agent is no longer waiting for it",
+        "ru": "агент уже не ждёт его",
+        "fr": "l'agent ne l'attend plus",
+        "es": "el agente ya no lo espera",
+    },
+    "decision_undelivered": {
+        "en": (
+            "the decision could not be delivered: %s. The proposal is not "
+            "accepted and nothing was applied; the session is still open, so "
+            "send the request again."
+        ),
+        "ru": (
+            "решение не удалось передать: %s. Запрос не принят, ничего не "
+            "применено; сеанс продолжается, поэтому отправьте запрос снова."
+        ),
+        "fr": (
+            "la décision n'a pas pu être transmise : %s. La proposition n'est pas "
+            "acceptée et rien n'a été appliqué ; la session reste ouverte, "
+            "renvoyez la demande."
+        ),
+        "es": (
+            "la decisión no se pudo entregar: %s. La propuesta no se acepta y no "
+            "se aplicó nada; la sesión sigue abierta, así que envíe la solicitud "
+            "de nuevo."
+        ),
+    },
+    "decision_error_undecided": {
+        "en": (
+            "the agent answered with an error while the proposal waited for your "
+            "decision, so nothing was applied. The session is still open; send "
+            "the request again to continue."
+        ),
+        "ru": (
+            "движок ответил ошибкой, пока запрос ждал вашего решения, поэтому "
+            "ничего не применено. Сеанс продолжается; отправьте запрос снова, "
+            "чтобы продолжить."
+        ),
+        "fr": (
+            "le moteur a répondu par une erreur pendant que la proposition "
+            "attendait votre décision, donc rien n'a été appliqué. La session "
+            "reste ouverte ; renvoyez la demande pour continuer."
+        ),
+        "es": (
+            "el motor respondió con un error mientras la propuesta esperaba su "
+            "decisión, así que no se aplicó nada. La sesión sigue abierta; envíe "
+            "la solicitud de nuevo para continuar."
+        ),
+    },
+    "decision_error_after": {
+        "en": (
+            "the agent answered with an error after your decision, so nothing was "
+            "applied. The session is still open; send the request again to "
+            "continue."
+        ),
+        "ru": (
+            "движок ответил ошибкой после вашего решения, поэтому ничего не "
+            "применено. Сеанс продолжается; отправьте запрос снова, чтобы "
+            "продолжить."
+        ),
+        "fr": (
+            "le moteur a répondu par une erreur après votre décision, donc rien "
+            "n'a été appliqué. La session reste ouverte ; renvoyez la demande "
+            "pour continuer."
+        ),
+        "es": (
+            "el motor respondió con un error después de su decisión, así que no "
+            "se aplicó nada. La sesión sigue abierta; envíe la solicitud de nuevo "
+            "para continuar."
+        ),
+    },
 }
 
 
@@ -2343,6 +2535,15 @@ SCREEN_WORDS = (
     "action_outcome_done",
     "action_outcome_failed",
     "action_outcome_not_completed",
+    "proposal_title",
+    "proposal_summary",
+    "proposal_file_counts",
+    "proposal_total",
+    "proposal_hidden",
+    "proposal_all_shown",
+    "proposal_missing",
+    "proposal_missing_generic",
+    "proposal_unnamed",
 )
 
 
@@ -2646,6 +2847,11 @@ class InteractiveSession:
         self.queued: List[Dict[str, Any]] = []
         self.leave_requested = False
         self.last_idle = 0.0
+        # The proposal the agent is waiting for an answer to, and whether the
+        # request that carried it has already been answered.
+        self.proposal: Optional[Dict[str, Any]] = None
+        self.proposal_lock = threading.Lock()
+        self.decided = False
 
     # -- output ---------------------------------------------------------
 
@@ -2709,6 +2915,147 @@ class InteractiveSession:
             state=FAILED,
         )
 
+    # -- proposals -------------------------------------------------------
+
+    def pending_proposal(self) -> Optional[Dict[str, Any]]:
+        """The proposal the agent is waiting to hear about, if one is."""
+        with self.proposal_lock:
+            return self.proposal
+
+    def offer_proposal(self, data: Dict[str, Any]) -> None:
+        """Show what the agent proposes to change and ask for the decision.
+
+        The diff of every affected file is shown before any of it is applied,
+        because the engine is waiting for the answer. A proposal that names no
+        file changes shows no diff and asks nothing.
+        """
+        files = self.mask_files(data.get("files") or [])
+        if not files:
+            return
+        item = Item(
+            PROPOSAL, {"id": str(data.get("id") or ""), "files": files}
+        )
+        with self.proposal_lock:
+            self.proposal = item.data
+            self.decided = False
+        self.composition.add(item)
+        self.sync_work()
+        self.paint()
+
+    def mask_files(self, files: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """The proposal as it is shown, with key material masked.
+
+        Only a value that names a secret is replaced; the file names and the
+        lines are otherwise exactly the ones the agent proposed.
+        """
+        masked: List[Dict[str, Any]] = []
+        for entry in files:
+            shown: Dict[str, Any] = {
+                "name": redact(str(entry.get("name") or "")),
+                "rows": [
+                    [str(row[0]), redact(str(row[1]))]
+                    for row in entry.get("rows") or []
+                ],
+            }
+            if entry.get("missing") is not None:
+                shown["missing"] = redact(str(entry.get("missing") or ""))
+            masked.append(shown)
+        return masked
+
+    def forget_proposal(self) -> None:
+        """Drop the proposal state of the request that has just ended."""
+        with self.proposal_lock:
+            self.proposal = None
+            self.decided = False
+
+    def decide(self, accepted: bool) -> None:
+        """Deliver the owner's decision as the answer to the proposal."""
+        with self.proposal_lock:
+            pending = self.proposal
+            self.proposal = None
+        if pending is None:
+            return
+        files = len(pending.get("files") or [])
+        answer = {
+            "proposal": str(pending.get("id") or ""),
+            "decision": "accept" if accepted else "reject",
+        }
+        runner = self.worker
+        delivered = (
+            runner is not None and runner.running() and runner.answer(answer)
+        )
+        self.sync_work()
+        if not delivered:
+            # Nothing is treated as accepted, and the session says what failed
+            # and what to do next.
+            self.notice(
+                _message("decision_undelivered", self.lang)
+                % _message("decision_gone", self.lang),
+                masked=False,
+            )
+            return
+        self.decided = True
+        self.notice(
+            _message(
+                "decision_accepted" if accepted else "decision_rejected", self.lang
+            )
+            % files,
+            masked=False,
+        )
+
+    def cancel_proposal(self) -> None:
+        """Leave the proposal undecided: nothing is applied, the session stays."""
+        with self.proposal_lock:
+            pending = self.proposal
+            self.proposal = None
+        if pending is None:
+            return
+        runner = self.worker
+        if runner is not None and runner.running():
+            # No answer is sent, so the change can never be applied: the
+            # request that waits for one is stopped instead.
+            runner.interrupt()
+        self.sync_work()
+        self.notice(_message("decision_cancelled", self.lang), masked=False)
+
+    def proposal_failure(self) -> None:
+        """State that a proposal the failed request carried is not accepted."""
+        with self.proposal_lock:
+            pending = self.proposal
+            self.proposal = None
+            decided = self.decided
+        if pending is None and not decided:
+            return
+        self.notice(
+            _message(
+                "decision_error_undecided"
+                if pending is not None
+                else "decision_error_after",
+                self.lang,
+            ),
+            masked=False,
+        )
+
+    def decide_with(self, key: Key) -> bool:
+        """Act on one key while a proposal waits: decide, cancel or read on.
+
+        Any other key is swallowed: typed text neither reaches the agent nor
+        waits behind the decision, and the input the owner already had stays as
+        it was.
+        """
+        if key.name in ("interrupt", "escape"):
+            self.cancel_proposal()
+            return True
+        if key.name == "char":
+            choice = key.text.strip().lower()
+            if choice in ACCEPT_KEYS:
+                self.decide(True)
+                return True
+            if choice in REJECT_KEYS:
+                self.decide(False)
+                return True
+        return key.name not in DECISION_PASSTHROUGH_KEYS
+
     # -- drawing ---------------------------------------------------------
 
     def paint(self) -> None:
@@ -2729,6 +3076,11 @@ class InteractiveSession:
 
     def status_line(self) -> str:
         """What the session is doing, in the owner's language."""
+        pending = self.pending_proposal()
+        if pending is not None:
+            return _message("state_deciding", self.lang) % len(
+                pending.get("files") or []
+            )
         if self.active or (self.worker is not None and self.worker.running()):
             return _message("state_working", self.lang)
         if self.queued:
@@ -2749,6 +3101,9 @@ class InteractiveSession:
         )
         lines = list(base)
         lines.append(self.status_line())
+        if self.pending_proposal() is not None:
+            # The keys that take the decision stay visible while it waits.
+            lines.append(_message("decision_hint", self.lang))
         with self.queue_lock:
             accepted = [str(intent.get("owner") or "") for intent in self.queued]
         for message in accepted:
@@ -2864,12 +3219,14 @@ class InteractiveSession:
         return self.decoder.feed(data)
 
     def dispatch(self, key: Key) -> None:
-        """Act on one key: move through the dialog, edit or submit."""
+        """Act on one key: decide a proposal, move through the dialog, edit or submit."""
         name = key.name
         if name == "newline" and not self.terminal.is_tty():
             # A stream that is not a terminal supplies lines, not keystrokes:
             # the line break of such a stream is the end of the message.
             name = "enter"
+        if self.pending_proposal() is not None and self.decide_with(key):
+            return
         if name == "interrupt":
             self.interrupt()
             return
@@ -2897,9 +3254,10 @@ class InteractiveSession:
             self.paint()
             return
         if name == "action-details":
-            # The compact entries hide a long target; the whole of it stays
-            # one key away.
+            # The compact entries hide a long target and a proposal hides the
+            # rows below its preview; the whole of both stays one key away.
             self.composition.toggle_action_details()
+            self.composition.toggle_diff_details()
             self.paint()
             return
         if name == "enter":
@@ -2913,6 +3271,9 @@ class InteractiveSession:
 
     def submit(self, text: str) -> None:
         """Accept one message now, without waiting for the answer in progress."""
+        if self.pending_proposal() is not None:
+            # A new request is accepted only after the decision is taken.
+            return
         if not text.strip():
             return
         self.composer.clear()
@@ -2923,8 +3284,11 @@ class InteractiveSession:
         """Record one message and queue the request it asks for.
 
         A message is accepted whether or not an answer is arriving: what the
-        owner sends is shown at once and runs as soon as the engine is free.
+        owner sends is shown at once and runs as soon as the engine is free. A
+        proposal waiting for its decision holds the next request back.
         """
+        if self.pending_proposal() is not None:
+            return "continue"
         lang = language_of(text, self.next_lang)
         self.next_lang = lang
         # Whether the session is free to speak the new language at once. While
@@ -2970,6 +3334,11 @@ class InteractiveSession:
 
     def interrupt(self) -> None:
         """Stop the answer that is arriving; the session stays open."""
+        if self.pending_proposal() is not None:
+            # Interrupting the prompt leaves the proposal undecided: nothing is
+            # applied and the session stays open for the next request.
+            self.cancel_proposal()
+            return
         runner = self.worker
         if runner is not None and runner.running():
             runner.interrupt()
@@ -3050,6 +3419,9 @@ class InteractiveSession:
             self.composition.append_text(redact(str(event.data.get("text") or "")))
         elif event.kind == stream.ACTION:
             self.composition.report_action(self.action_text(event))
+        elif event.kind == stream.PROPOSAL:
+            self.offer_proposal(event.data)
+            return
         self.paint()
 
     def action_text(self, event: stream.Event) -> Dict[str, Any]:
@@ -3088,6 +3460,7 @@ class InteractiveSession:
             self.show_failure(
                 EngineError(result.error, result.returncode, result.fields)
             )
+            self.proposal_failure()
             return FAILED
         if not result.streamed:
             text = reply_text(result.payload or {}) or _message("no_reply", self.lang)
@@ -3145,6 +3518,7 @@ class InteractiveSession:
         """Run one accepted request to its end, keeping the screen live."""
         self._use_language(str(intent.get("lang") or self.lang))
         self.active = True
+        self.forget_proposal()
         owner = str(intent.get("owner") or "")
         if owner:
             self.composition.add_owner(redact(owner))
@@ -3175,6 +3549,7 @@ class InteractiveSession:
         self.finish_actions()
         self.composition.finish(state)
         self.active = False
+        self.forget_proposal()
         self.worker = None
         self.refresh(force=True, quiet=True)
         with self.queue_lock:

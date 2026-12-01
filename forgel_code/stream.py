@@ -28,6 +28,7 @@ from .screen import ACTION_DONE, ACTION_FAILED, ACTION_STARTED
 # What one event of the stream is.
 TEXT = "text"
 ACTION = "action"
+PROPOSAL = "proposal"
 
 # The kinds a text event names itself with.
 TEXT_KINDS = frozenset(["text", "delta", "reply", "chunk", "token", "message", "output"])
@@ -64,6 +65,35 @@ ACTION_TARGET_FIELDS = (
 ACTION_STATE_FIELDS = ("state", "status", "phase", "outcome")
 ACTION_REASON_FIELDS = ("reason", "error", "message", "detail", "explanation")
 ACTION_ID_FIELDS = ("id", "call_id", "tool_call_id", "action_id", "step_id")
+
+# The kinds a proposal event names itself with: the agent proposes changes to
+# files and waits for the owner's answer before any of them is applied.
+PROPOSAL_KINDS = frozenset(
+    ["proposal", "file_changes", "file-changes", "changes", "patch", "diff"]
+)
+
+# The fields a proposal event may use for its identifier and for its files.
+PROPOSAL_ID_FIELDS = (
+    "id",
+    "proposal_id",
+    "call_id",
+    "tool_call_id",
+    "action_id",
+    "step_id",
+)
+PROPOSAL_FILE_FIELDS = ("files", "changes", "edits", "patch", "diff")
+
+# The fields of one file of a proposal: the file it concerns, the lines it adds
+# and removes, a unified diff of them, and the reason they are unavailable.
+FILE_NAME_FIELDS = ("file", "path", "name", "filename", "target")
+FILE_ADDED_FIELDS = ("added", "additions", "add", "insertions")
+FILE_REMOVED_FIELDS = ("removed", "deletions", "delete", "removals")
+FILE_DIFF_FIELDS = ("diff", "patch", "unified", "hunks")
+FILE_REASON_FIELDS = ("reason", "error", "message", "detail", "explanation")
+
+# The marker a line of a proposal carries when it is added or removed.
+ADDED_MARKER = "+"
+REMOVED_MARKER = "-"
 
 # The states an action reports: a started one is shown as it begins, a failing
 # one with its reason, and any other state it names is its final outcome.
@@ -202,12 +232,119 @@ def _first(data: Dict[str, Any], names: Sequence[str]) -> Any:
     return None
 
 
+def _file_lines(value: Any) -> Optional[List[str]]:
+    """The lines one field of a file carries, or ``None`` when it carries none."""
+    if isinstance(value, str):
+        return value.split("\n")
+    if isinstance(value, (list, tuple)):
+        return [_text_of(item) for item in value]
+    return None
+
+
+def _diff_rows(text: str) -> List[List[str]]:
+    """The added and removed lines of a unified diff, in the order written.
+
+    The content of a line is kept exactly as it stands after its marker, so the
+    session shows the agent's own lines and never rewrites them.
+    """
+    rows: List[List[str]] = []
+    for line in text.split("\n"):
+        if line.startswith("+++") or line.startswith("---") or line.startswith("@@"):
+            continue
+        marker = line[:1]
+        if marker == ADDED_MARKER:
+            rows.append([ADDED_MARKER, line[1:]])
+        elif marker == REMOVED_MARKER:
+            rows.append([REMOVED_MARKER, line[1:]])
+    return rows
+
+
+def _proposal_file(entry: Any) -> Dict[str, Any]:
+    """One file of a proposal, as the session shows it.
+
+    ``rows`` keeps the added and removed lines in the order the agent gave
+    them. ``missing`` is present only when the entry names no lines the session
+    can display, so an incomplete diff is never presented as a complete one.
+    """
+    if isinstance(entry, str):
+        return {"name": entry, "rows": [], "missing": ""}
+    if not isinstance(entry, dict):
+        return {"name": "", "rows": [], "missing": ""}
+    name = _first(entry, FILE_NAME_FIELDS)
+    file_data: Dict[str, Any] = {
+        "name": _text_of(name) if name is not None else "",
+        "rows": [],
+    }
+    added = _file_lines(_first(entry, FILE_ADDED_FIELDS))
+    removed = _file_lines(_first(entry, FILE_REMOVED_FIELDS))
+    if added is not None or removed is not None:
+        file_data["rows"] = [[ADDED_MARKER, line] for line in added or []]
+        file_data["rows"].extend([REMOVED_MARKER, line] for line in removed or [])
+        return file_data
+    diff = _first(entry, FILE_DIFF_FIELDS)
+    if isinstance(diff, (list, tuple)):
+        diff = "\n".join(_text_of(item) for item in diff)
+    if isinstance(diff, str):
+        rows = _diff_rows(diff)
+        if rows or not diff.strip():
+            file_data["rows"] = rows
+            return file_data
+    # The entry names no lines that can be read: the session keeps the file and
+    # states that its part of the proposal could not be shown.
+    reason = _first(entry, FILE_REASON_FIELDS)
+    file_data["missing"] = _text_of(reason) if reason is not None else ""
+    return file_data
+
+
+def _proposal_files(entries: Any) -> List[Dict[str, Any]]:
+    """The files one proposal carries, in the order the agent presented them."""
+    if isinstance(entries, str):
+        # One change given as its own diff, without a name of its own.
+        entries = [{"diff": entries}]
+    if isinstance(entries, dict):
+        items: List[Any] = []
+        for name, value in entries.items():
+            if isinstance(value, dict):
+                item = dict(value)
+                item.setdefault("file", name)
+            else:
+                item = {"file": name, "diff": value}
+            items.append(item)
+        entries = items
+    if not isinstance(entries, (list, tuple)):
+        return []
+    return [_proposal_file(entry) for entry in entries]
+
+
+def _proposal_event(payload: Dict[str, Any]) -> Optional[Event]:
+    """One proposal of file changes the agent is waiting to hear about."""
+    files = _proposal_files(_first(payload, PROPOSAL_FILE_FIELDS))
+    if not files:
+        # A proposal that names no file changes shows no diff and asks nothing.
+        return None
+    identifier = _first(payload, PROPOSAL_ID_FIELDS)
+    return Event(
+        PROPOSAL,
+        {
+            "id": _text_of(identifier) if identifier is not None else "",
+            "files": files,
+        },
+    )
+
+
 def classify(payload: Dict[str, Any]) -> Optional[Event]:
     """The event one JSON object of the stream is, if it is one."""
     if "ok" in payload:
         # The engine's own envelope closes the request; it is not an event.
         return None
     kind = str(payload.get("kind") or payload.get("type") or "").lower()
+    if kind in PROPOSAL_KINDS or (
+        kind not in TEXT_KINDS
+        and kind not in ACTION_KINDS
+        and _first(payload, ACTION_NAME_FIELDS) is None
+        and "files" in payload
+    ):
+        return _proposal_event(payload)
     if kind in ACTION_KINDS or (
         kind not in TEXT_KINDS and _first(payload, ACTION_NAME_FIELDS) is not None
     ):
@@ -329,6 +466,28 @@ class Runner:
             return
         self.interrupted = True
         self._kill()
+
+    def answer(self, payload: Dict[str, Any]) -> bool:
+        """Deliver one answer to the request that is waiting for it.
+
+        The answer travels on the request's own input as one JSON object on one
+        line. It is the owner's decision and nothing else: the client adds no
+        field of its own and sends nothing when the request is no longer
+        running.
+        """
+        process = self.process
+        if process is None or process.stdin is None:
+            return False
+        line = json.dumps(payload, ensure_ascii=False) + "\n"
+        with self.lock:
+            if self.finished:
+                return False
+            try:
+                process.stdin.write(line.encode("utf-8"))
+                process.stdin.flush()
+            except (AttributeError, OSError, ValueError):
+                return False
+        return True
 
     # -- reading --------------------------------------------------------
 

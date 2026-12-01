@@ -172,7 +172,54 @@ every field above, or that it reports actions for every kind of work. The
 client shows what it is told and never invents an action the engine did not
 report.
 
-## 7. Nothing else
+- **Proposal.** A proposal event reports that the agent proposes changes to
+  files and is waiting for the owner's answer before any of them is applied. The
+  engine prints it during the request whose answer carries that proposal, names
+  it with the kind `proposal` (or `file_changes`, `file-changes`, `changes`,
+  `patch` or `diff`), and keeps the request open until the answer arrives. The
+  client reads:
+  - the identifier from `id`, `proposal_id`, `call_id`, `tool_call_id`,
+    `action_id` or `step_id`;
+  - the files from `files`, `changes`, `edits`, `patch` or `diff`, as a list in
+    the order the agent presented them, or as a mapping from file name to that
+    file's change;
+  - per file, the name from `file`, `path`, `name`, `filename` or `target`;
+  - per file, the lines it adds from `added`, `additions`, `add` or
+    `insertions`, and the lines it removes from `removed`, `deletions`, `delete`
+    or `removals`, each as a list of lines or as one text whose lines are the
+    lines;
+  - per file, instead of those two, a unified diff of the change in `diff`,
+    `patch`, `unified` or `hunks`;
+  - per file, the reason its content is unavailable from `reason`, `error`,
+    `message`, `detail` or `explanation`.
+
+The lines, the file names and their order are the agent's own. A file entry that
+names no lines the client can read is reported to the owner as a part of the
+proposal that could not be displayed, never as a complete change. A proposal
+carrying no file is no proposal: the client shows no diff and asks nothing.
+
+## 7. Answering a proposal
+
+The answer travels on the input of the same request that reported the proposal:
+the client writes exactly one JSON object on one line to the request's standard
+input, and the engine reads it as the answer to that proposal and continues the
+same request.
+
+```json
+{"proposal": "p-1", "decision": "accept"}
+```
+
+- `proposal` repeats the identifier the proposal carried, and is the empty
+  string when it carried none;
+- `decision` is `accept` or `reject`; no other value is sent.
+
+The client writes nothing else on that input, sends no answer to a request that
+is no longer running, and treats a write that cannot be delivered as a failure:
+the proposal stays unaccepted and the session says what failed and what to do
+next. Leaving the proposal undecided sends no answer at all — the client stops
+the request instead, so the change is never applied.
+
+## 8. Nothing else
 
 No other engine interface, mode, input, field or report form is used or
 assumed anywhere in the client or in the project's stand-ins for the engine.

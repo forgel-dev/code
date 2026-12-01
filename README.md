@@ -254,6 +254,34 @@ entry, and Ctrl+O again returns to the compact form. Entries arriving during a
 request never overwrite the dialog, the current answer or the line you are
 typing, and never move a dialog you have scrolled back to.
 
+When the agent intends to change files, the conversation stops at the change
+before any of it is written. Every affected file appears as its own diff,
+naming the file and showing the lines it adds and the lines it removes; each
+added line starts with `+` and each removed line with `-`, so the two stay
+distinguishable in a terminal that shows no colour at all. The proposal states
+how many files it touches and, for every file, how many lines it adds and
+removes, together with the total for the whole proposal. A diff longer than the
+preview is never shortened silently: the session says how many lines it is not
+showing, Ctrl+O reveals them, and Ctrl+O again returns to the preview. A part
+of a proposal that cannot be displayed is named instead of being presented as
+complete.
+
+You decide the whole proposal from the keyboard, without leaving the session:
+`a` accepts it and `r` rejects it, as the hint shown with the proposal says.
+Nothing is written before your decision. While the proposal waits, the earlier
+dialog stays readable and scrollable, what you type neither reaches the agent
+nor waits behind the decision, and the next message is accepted only once the
+decision is taken. Accepting or rejecting produces one sentence stating what
+was decided and how many files it covered, and the two sentences differ; only
+acceptance lets the change be applied. The agent then carries on in the same
+conversation. Leaving the prompt undecided — Escape or an interrupt — applies
+nothing, and the session says so and stays open. If the decision cannot be
+delivered, or the agent answers with an error, the session stays open, states
+what failed and what to do next, and does not treat the proposal as accepted.
+
+The session's own labels and sentences follow your language, while the file
+names and the proposed lines are shown exactly as the agent reported them.
+
 Some sentences ask the session for one specific action:
 
 | You write | What the session asks the engine for |

@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 TEXT = "text"
 NOTICE = "notice"
 ACTION = "action"
+PROPOSAL = "proposal"
 
 # How the regions are laid out at most.
 MAX_INPUT_ROWS = 6
@@ -37,6 +38,14 @@ ACTION_NOT_COMPLETED = "not_completed"
 
 # What an action entry starts with, so it reads as its own kind of content.
 ACTION_MARKER = "•"
+
+# The markers a line of a proposal carries, so added and removed content stay
+# distinguishable in a terminal that shows no colour at all.
+DIFF_ADDED = "+"
+DIFF_REMOVED = "-"
+
+# How many rows of one file's diff are shown before the rest is stated.
+PROPOSAL_PREVIEW_ROWS = 8
 
 
 def cell_width(text: str) -> int:
@@ -144,6 +153,8 @@ class Composition:
         self.pinned: Optional[int] = None
         # Whether the entries of the actions show their whole target and result.
         self.action_details = False
+        # Whether a proposal shows every line of its diff instead of a preview.
+        self.diff_details = False
         self.revision = 0
         # How many lines the conversation took when it was last drawn.
         self.last_total = 0
@@ -271,6 +282,27 @@ class Composition:
         self.touch()
         return self.action_details
 
+    # -- proposals ------------------------------------------------------
+
+    def proposal_totals(self, files: Sequence[Dict[str, Any]]) -> Tuple[int, int]:
+        """How many lines the whole proposal adds and how many it removes."""
+        added = 0
+        removed = 0
+        for entry in files:
+            for row in entry.get("rows") or []:
+                marker = row[0]
+                if marker == DIFF_ADDED:
+                    added += 1
+                elif marker == DIFF_REMOVED:
+                    removed += 1
+        return added, removed
+
+    def toggle_diff_details(self) -> bool:
+        """Show every line of every proposal, or the stated preview again."""
+        self.diff_details = not self.diff_details
+        self.touch()
+        return self.diff_details
+
     # -- drawing --------------------------------------------------------
 
     def item_lines(self, item: Item, width: int) -> List[str]:
@@ -282,6 +314,8 @@ class Composition:
         """
         if item.kind == ACTION:
             return self.action_lines(item, width)
+        if item.kind == PROPOSAL:
+            return self.proposal_lines(item, width)
         return plain_lines(item.data.get("text", ""), width)
 
     def action_outcome(self, data: Dict[str, Any]) -> str:
@@ -337,6 +371,68 @@ class Composition:
         for row in rows[1:]:
             out.append(" " * cell_width(prefix) + row)
         return out
+
+    # -- proposals ------------------------------------------------------
+
+    def proposal_lines(self, item: Item, width: int) -> List[str]:
+        """One proposal of file changes, as the owner reads it before deciding.
+
+        Each affected file is shown with what it adds and what it removes, in
+        the order the agent presented them, and the proposal states how many
+        files it touches and how many lines it changes, per file and in total.
+        """
+        files = list(item.data.get("files") or [])
+        added, removed = self.proposal_totals(files)
+        counts = (len(files), added, removed)
+        lines = plain_lines(self.labels["proposal_title"], width)
+        lines.extend(plain_lines(self.labels["proposal_summary"] % counts, width))
+        for entry in files:
+            lines.extend(self.proposal_file_lines(entry, width))
+        lines.extend(plain_lines(self.labels["proposal_total"] % counts, width))
+        return lines
+
+    def proposal_file_lines(self, entry: Dict[str, Any], width: int) -> List[str]:
+        """One file of a proposal: its name, its counts and its own diff.
+
+        A diff taller than the preview is never shortened silently: the rows it
+        does not show are counted and the whole diff stays one key away. A part
+        of a proposal that cannot be displayed is named instead of being shown
+        as complete.
+        """
+        rows = list(entry.get("rows") or [])
+        added = sum(1 for row in rows if row[0] == DIFF_ADDED)
+        removed = sum(1 for row in rows if row[0] == DIFF_REMOVED)
+        name = str(entry.get("name") or "") or self.labels["proposal_unnamed"]
+        head = name + "  " + self.labels["proposal_file_counts"] % (added, removed)
+        lines = plain_lines(head, width)
+        if entry.get("missing") is not None:
+            reason = str(entry.get("missing") or "") or self.labels[
+                "proposal_missing_generic"
+            ]
+            lines.extend(plain_lines(self.labels["proposal_missing"] % reason, width))
+            return lines
+        drawn: List[str] = []
+        for row in rows:
+            drawn.extend(plain_lines(row[0] + " " + row[1], width))
+        if self.diff_details:
+            lines.extend(drawn)
+            if len(drawn) > PROPOSAL_PREVIEW_ROWS:
+                lines.extend(
+                    plain_lines(self.labels["proposal_all_shown"] % len(drawn), width)
+                )
+            return lines
+        if len(drawn) <= PROPOSAL_PREVIEW_ROWS:
+            lines.extend(drawn)
+            return lines
+        lines.extend(drawn[:PROPOSAL_PREVIEW_ROWS])
+        lines.extend(
+            plain_lines(
+                self.labels["proposal_hidden"]
+                % (len(drawn) - PROPOSAL_PREVIEW_ROWS),
+                width,
+            )
+        )
+        return lines
 
     def answer_lines(self, width: int) -> List[str]:
         block = self.answer_before()

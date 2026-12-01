@@ -6,7 +6,9 @@ prints one JSON object per line: the actions the agent performs, output text in
 pieces, then the envelope that closes the request.
 
 ``STREAM_SCRIPT`` holds the steps of the answer and ``STREAM_LOG`` records the
-argv, ``STREAM_SAY_LOG`` the request text.
+argv, ``STREAM_SAY_LOG`` the request text. A step may report a proposal of file
+changes and then wait for the owner's answer on the request's input, which is
+recorded in ``STREAM_ANSWER_LOG`` exactly as it arrived.
 """
 
 import json
@@ -75,6 +77,18 @@ def answer(argv):
             continue
         if "action" in step:
             emit(dict(step["action"]))
+            continue
+        if "proposal" in step:
+            emit(dict(step["proposal"]))
+            continue
+        if "await_answer" in step:
+            # The request is answered on its own input, one line per answer.
+            line = sys.stdin.readline() if sys.stdin is not None else ""
+            try:
+                answer = json.loads(line)
+            except ValueError:
+                answer = line.rstrip("\n")
+            record(os.environ.get("STREAM_ANSWER_LOG"), answer)
             continue
         if "final" in step:
             emit(dict(step["final"]))
