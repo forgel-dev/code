@@ -2833,6 +2833,7 @@ class InteractiveSession:
         inp: TextIO,
         terminal: Optional[Terminal] = None,
         size: Optional[Tuple[int, int]] = None,
+        place: Optional[str] = None,
     ) -> None:
         self.engine = engine
         self.store = store
@@ -2854,9 +2855,13 @@ class InteractiveSession:
         # The four regions and the composed input.
         self.composition = Composition(_screen_labels(self.lang), self.reply_style())
         self.composer = Composer()
+        # The working place the session is held in — the directory the client
+        # was started in unless the caller says otherwise. The conversation
+        # belongs to it and is opened for it here, never for an unnamed place.
+        self.place = os.path.abspath(place if place is not None else os.getcwd())
         # The conversation this working place already had: it is shown again in
         # its place and continued, as if the session had never ended.
-        self.transcript = Transcript(store.path.parent / "conversations")
+        self.transcript = Transcript(store.path.parent / "conversations", self.place)
         self.composition.blocks.extend(self.transcript.load())
         self.keep_lock = threading.Lock()
         # Output that is not a terminal is a captured stream: each line is

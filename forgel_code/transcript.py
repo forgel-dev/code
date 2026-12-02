@@ -49,9 +49,9 @@ class Transcript:
     before it was completed and stays readable.
     """
 
-    def __init__(self, directory: Path, place: Optional[str] = None) -> None:
+    def __init__(self, directory: Path, place: str) -> None:
         self.directory = Path(directory)
-        self.place = os.path.abspath(place if place is not None else os.getcwd())
+        self.place = os.path.abspath(place)
         self.path = self.directory / (place_key(self.place) + ".jsonl")
         self.written = 0
         # How many bytes of the file are whole turns; ``None`` until it is read.

@@ -37,7 +37,7 @@ from forgel_code.screen import (  # noqa: E402
     Item,
 )
 from forgel_code.session import Session  # noqa: E402
-from forgel_code.transcript import Transcript  # noqa: E402
+from forgel_code.transcript import Transcript, place_key  # noqa: E402
 
 # The stand-in answers like the engine's machine-readable form. ``say`` answers
 # with the scripted reply of that position and reports the text as it arrives;
@@ -136,6 +136,9 @@ class ConversationCase(unittest.TestCase):
         self.replies_file = self.home / "replies.json"
         self.write_replies([])
         self.store = Session(self.home / "config" / "session.json")
+        # The working place these sessions are held in. It is named here so the
+        # suite never depends on the directory the tests happen to run in.
+        self.place = str(self.home / "workspace")
         self.env = dict(os.environ)
         self.env.update(
             {
@@ -158,17 +161,21 @@ class ConversationCase(unittest.TestCase):
     def write_replies(self, replies) -> None:
         self.replies_file.write_text(json.dumps(replies), encoding="utf-8")
 
-    def session(self, inp: str = ""):
+    def session(self, inp: str = "", place=None):
         return interactive.InteractiveSession(
             Engine(str(self.engine_path), 30),
             self.store,
             self.out,
             io.StringIO(inp),
+            place=self.place if place is None else place,
         )
 
-    def keep_turns(self, turns) -> Transcript:
+    def keep_turns(self, turns, place=None) -> Transcript:
         """Seed the conversation of this place as an earlier run left it."""
-        transcript = Transcript(self.store.path.parent / "conversations")
+        transcript = Transcript(
+            self.store.path.parent / "conversations",
+            self.place if place is None else place,
+        )
         transcript.sync(turns)
         return transcript
 
@@ -234,6 +241,48 @@ class RestoreTest(ConversationCase):
         self.assertIn("the first question", shown)
         self.assertIn("the first answer", shown)
         self.assertLess(shown.index("the first question"), shown.index("the first answer"))
+
+    def test_the_session_opens_the_conversation_of_its_own_working_place(self) -> None:
+        self.write_replies([{"reply": "the first answer"}])
+        first_run = self.session()
+        first_run.submit("the first question")
+        self.assertTrue(first_run.wait_for_idle(30))
+
+        # The session named the working place it is held in and kept the turns
+        # there; the transcript is not left without a place to write to.
+        conversations = self.store.path.parent / "conversations"
+        self.assertEqual(first_run.transcript.place, os.path.abspath(self.place))
+        self.assertEqual(
+            first_run.transcript.path,
+            conversations / (place_key(os.path.abspath(self.place)) + ".jsonl"),
+        )
+        kept = [
+            json.loads(line)
+            for line in first_run.transcript.path.read_text(
+                encoding="utf-8"
+            ).splitlines()
+            if line.strip()
+        ]
+        self.assertEqual(kept[0]["place"], os.path.abspath(self.place))
+        self.assertEqual([record["role"] for record in kept[1:]], ["owner", "agent"])
+
+        # A session that is not told its place works in the directory the
+        # client was started in, so that place is the one it keeps.
+        plain = interactive.InteractiveSession(
+            Engine(str(self.engine_path), 30), self.store, self.out, io.StringIO("")
+        )
+        self.assertEqual(plain.transcript.place, os.getcwd())
+
+        # Another working place starts empty; the first one still finds its own
+        # conversation and continues it.
+        elsewhere = str(self.home / "another-place")
+        other = self.session(place=elsewhere)
+        self.assertEqual(other.composition.blocks, [])
+        restored = self.session()
+        self.assertEqual(
+            [block.text for block in restored.composition.blocks if block.role == "owner"],
+            ["the first question"],
+        )
 
     def test_an_abrupt_end_keeps_every_completed_exchange(self) -> None:
         self.write_replies(
@@ -418,11 +467,7 @@ class ContinuityTest(ConversationCase):
         )
 
     def test_turns_of_another_working_place_never_take_part(self) -> None:
-        elsewhere = Transcript(
-            self.store.path.parent / "conversations",
-            place=str(self.home / "another-place"),
-        )
-        elsewhere.sync(
+        self.keep_turns(
             [
                 Block("owner", text="a message of another place"),
                 Block(
@@ -430,7 +475,8 @@ class ContinuityTest(ConversationCase):
                     items=[Item(TEXT, {"text": "an answer of another place"})],
                     state=DONE,
                 ),
-            ]
+            ],
+            place=str(self.home / "another-place"),
         )
 
         session = self.session()
