@@ -18,8 +18,13 @@ exactly as shown needs no option, flag or follow-up step. It needs Python 3.9 or
 newer with the `pip` module it ships.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/forgel-dev/code/v0.3.0/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/forgel-dev/code/main/install.sh | sh
 ```
+
+That command installs the newest published Forgel Code release: the installer
+takes the released source of the client and installs it, so the client you get
+is a published release and `forgel-code --version` names the version that
+release declares.
 
 The installer puts the client into `~/.local/share/forgel-code` and a
 `forgel-code` launcher into `~/.local/bin`, then adds that directory to `PATH`
@@ -94,31 +99,33 @@ setting is active still finds the engine where the engine's installer placed it.
 
 ### Engine version
 
-The one minimum supported engine version is 0.1.0: the client accepts an engine
+The client declares one minimum supported engine version: it accepts an engine
 at that version or newer and refuses engine-backed work when the engine it finds
-is older. A reader whose engine is missing or too old sees a message that says
-what is wrong and what to run instead of a bare not-found error:
+is older. `forgel-code --version` prints that same declared version, so the
+value the client enforces and the value you read are one. A reader whose engine
+is missing or too old sees a message that says what is wrong and what to run
+instead of a bare not-found error:
 
-- **No engine.** The client reports that it requires the `forgel` engine, at
-  the minimum supported engine version of 0.1.0 or newer, and that it could not
-  be started. It points at the install that supplies one; the combined install
-  above brings an engine at that minimum or newer.
-- **Too old.** The client reports that it requires engine version 0.1.0 or
-  newer while the engine it found reports its own lower version, so the version
-  found and the 0.1.0 minimum are both named, and it points at the upgrade:
-  running the combined install above again.
+- **No engine.** The client reports that it requires the `forgel` engine, names
+  the minimum supported engine version, and says that it could not be started.
+  It points at the install that supplies one; the combined install above brings
+  an engine at that minimum or newer.
+- **Too old.** The client reports that it requires an engine at or above the
+  declared minimum while the engine it found reports its own lower version, so
+  the version found and the minimum are both named, and it points at the
+  upgrade: running the combined install above again.
 - **Unconfirmed.** An engine that answers without a usable version is refused
-  too, with a message that names the 0.1.0 minimum, the value the engine
+  too, with a message that names the declared minimum, the value the engine
   answered with when it named one, and the same upgrade.
 - **Unreadable.** An engine whose version answer cannot be read at all is
-  refused with a message that names the 0.1.0 minimum and the same upgrade.
+  refused with a message that names the declared minimum and the same upgrade.
 
 Asking the client about itself does not need an engine. Its version output,
 `forgel-code --version`, prints the client's version together with the minimum
 supported engine version, and answers with no engine installed and without
 contacting the network; so does the diagnostic answer, `forgel-code --help`.
 Every command that needs the engine fails with the message above while no engine
-at 0.1.0 or newer is present.
+at or above the declared minimum is present.
 
 ### Engine source
 
@@ -143,14 +150,14 @@ FORGEL_ENGINE_SOURCE=https://example.test/forgel-mirror sh install.sh
 ### Client only
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/forgel-dev/code/v0.3.0/install.sh | sh -s -- --client-only
+curl -fsSL https://raw.githubusercontent.com/forgel-dev/code/main/install.sh | sh -s -- --client-only
 ```
 
 installs the client alone. That route neither queries nor installs nor changes
 any engine, and an engine present beforehand stays exactly as it was. It is the
-route for a reader whose engine is already in place and satisfying the client's
-declared minimum supported engine version of 0.1.0 or newer. Without such an
-engine the engine-backed commands keep failing until one is in place; the default
+route for a reader whose engine is already in place and satisfies the client's
+declared minimum supported engine version. Without such an engine the
+engine-backed commands keep failing until one is in place; the default
 installation at the top of this section is the way to obtain a supported one.
 
 The client has no dependencies and builds through the small in-tree PEP 517
@@ -166,7 +173,7 @@ Editable installs are not supported: the backend implements only the
 | `FORGEL_CODE_BIN` | directory of the `forgel-code` launcher (default `~/.local/bin`) |
 | `FORGEL_CODE_PROFILE` | shell profile that receives the `PATH` block, instead of the detected one; the uninstall cleans it too |
 | `FORGEL_CODE_NO_MODIFY_PATH` | set it to leave the shell profile untouched |
-| `FORGEL_CODE_SOURCE` | install from a local checkout instead of the network |
+| `FORGEL_CODE_TAG` | install a published tag instead of the newest published release |
 
 With `FORGEL_CODE_NO_MODIFY_PATH=1` no profile file is opened for writing, no
 fresh-shell check runs, the installer prints the exact line to add yourself and
@@ -174,10 +181,6 @@ exits with code 0. The engine part of the run still happens.
 
 ```sh
 export PATH="$HOME/.local/bin:$PATH"
-```
-
-```sh
-FORGEL_CODE_SOURCE=/path/to/code sh install.sh
 ```
 
 The client runs the `forgel` engine the default installation leaves on `PATH`;
@@ -188,13 +191,13 @@ minimum supported engine version.
 ### Update
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/forgel-dev/code/v0.3.0/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/forgel-dev/code/main/install.sh | sh
 ```
 
 ### Uninstall
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/forgel-dev/code/v0.3.0/install.sh | sh -s -- --uninstall
+curl -fsSL https://raw.githubusercontent.com/forgel-dev/code/main/install.sh | sh -s -- --uninstall
 ```
 
 The uninstall removes the client installation, the `forgel-code` launcher and
@@ -207,8 +210,6 @@ wrote the block and then failed its fresh-shell check — does not survive. A fi
 that is missing or carries no marker is left alone, no file is created, and the
 rest of each edited file is left unchanged. The uninstall installs nothing and
 leaves any engine in place.
-
-Windows is not the main installation method; the fallback there is `python -m pip install --user` of the pinned revision.
 
 ## Interactive session
 
@@ -458,13 +459,8 @@ option leaves a test out — and it covers the installer scenarios too, which ru
 the real `install.sh` with a real install through `pip` into a temporary home
 directory and a real detected login shell.
 
-Installing the client with its `test` extra brings the pytest the wheel
-declares, so a pinned revision can run the same suite too:
-
-```sh
-python3 -m pip install "https://github.com/forgel-dev/code/archive/refs/tags/v0.2.0.tar.gz[test]"
-python -m pytest -q
-```
+The `test` extra declared in `pyproject.toml` brings the pytest the wheel
+declares, so an installed copy can run the same suite too.
 
 ## License
 

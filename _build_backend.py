@@ -239,10 +239,33 @@ def _read_extras(path: Path) -> Dict[str, List[str]]:
     }
 
 
+def _canonical_version(version: str) -> str:
+    """The PEP 440 canonical spelling of ``version``, derived from it.
+
+    A wheel file name must carry the canonical spelling of the version it
+    installs; pip rejects a wheel whose name carries another spelling of the
+    same version, so a declared intermediate version such as ``X.Y.Z-alpha.N``
+    would otherwise be uninstallable. Only the file name is normalized: the
+    version the distribution states stays exactly as the package declares it,
+    so the installed copy and its report keep one value.
+    """
+    match = re.match(
+        r"^(\d+(?:\.\d+)*)-(alpha|beta|rc)\.?(\d+)$", version.strip()
+    )
+    if match is None:
+        return version.strip()
+    base, kind, number = match.groups()
+    return "%s%s%d" % (
+        base,
+        {"alpha": "a", "beta": "b", "rc": "rc"}[kind],
+        int(number),
+    )
+
+
 VERSION = _read_version()
 EXTRAS = _read_extras(ROOT / "pyproject.toml")
 DIST_INFO = "%s-%s.dist-info" % (MODULE, VERSION)
-WHEEL_NAME = "%s-%s-py3-none-any.whl" % (MODULE, VERSION)
+WHEEL_NAME = "%s-%s-py3-none-any.whl" % (MODULE, _canonical_version(VERSION))
 # PEP 625: the sdist filename and its archive root use the normalized name.
 NORMALIZED_NAME = NAME.replace("-", "_").replace(".", "_")
 SDIST_ROOT = "%s-%s" % (NORMALIZED_NAME, VERSION)

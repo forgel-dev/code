@@ -11,7 +11,10 @@ that is the only side of the contract this repository can guarantee.
 Work-package evidence:
 
 * installed copy — ``InstalledCopyTest``
+* the version an installed copy reports is its source's — ``VersionIdentityTest``
+* a released client source with no checkout — ``ReleasedSourceTest``
 * compatible engine — ``CompatibleEngineTest``
+* an engine that meets the floor but cannot serve a request — ``CapabilityNoticeTest``
 * missing, too-old and unconfirmable engines — ``RefusalTest``
 * one declared minimum — ``OneDeclaredMinimumTest``
 * the combined installation's four outcomes and the client-only restriction —
@@ -22,17 +25,24 @@ Work-package evidence:
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import re
 import shlex
 import shutil
 import sys
+import tarfile
 import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from forgel_code import interactive
 from forgel_code.compat import numeric_version
+from forgel_code.engine import Engine
+from forgel_code.session import Session
 
 from tests.test_install import (
     IGNORED,
@@ -45,6 +55,19 @@ from tests.test_install import (
     _source_version,
 )
 from tests.test_install_engine import EngineCase
+
+# Settings that would route an installation's network calls away from the
+# loopback server a scenario starts.
+PROXY_NAMES = (
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+)
 
 
 def _report(version: str) -> str:
@@ -338,6 +361,365 @@ class InstalledCopyTest(InstalledCase):
         without_source = self.run_installed("--version")
         self.assertEqual(without_source.returncode, 0, without_source.stderr)
         self.assertEqual(without_source.stdout, version.stdout)
+
+
+def _declare(source: Path, version: str) -> Path:
+    """Set the one declared version of a source tree to ``version``."""
+    declaration = source / "forgel_code" / "__init__.py"
+    text = declaration.read_text(encoding="utf-8")
+    changed, count = re.subn(
+        r'^__version__ = "[^"]*"$',
+        '__version__ = "%s"' % version,
+        text,
+        flags=re.MULTILINE,
+    )
+    if count != 1:
+        raise AssertionError("the source declares no single version")
+    declaration.write_text(changed, encoding="utf-8")
+    return source
+
+
+def _tarball(tree: Path, root: str) -> bytes:
+    """A source archive of ``tree`` under the single top-level ``root``."""
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        for path in sorted(tree.rglob("*")):
+            arcname = "%s/%s" % (root, path.relative_to(tree).as_posix())
+            info = archive.gettarinfo(str(path), arcname=arcname)
+            if path.is_dir():
+                archive.addfile(info)
+                continue
+            with path.open("rb") as handle:
+                archive.addfile(info, handle)
+    return buffer.getvalue()
+
+
+class _Release:
+    """A repository that names one release and serves that release's archive."""
+
+    def __init__(self, tag: str, payload: bytes) -> None:
+        self.tag = tag
+        self.payload = payload
+        self.requests = []
+        release = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802 - the HTTP method name
+                release.requests.append(self.path)
+                if self.path == "/releases/latest":
+                    self.send_response(302)
+                    self.send_header(
+                        "Location", "/releases/tag/%s" % release.tag
+                    )
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                if self.path == "/releases/tag/%s" % release.tag:
+                    body = b"<html><body>the release</body></html>"
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                if self.path == "/archive/refs/tags/%s.tar.gz" % release.tag:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/gzip")
+                    self.send_header(
+                        "Content-Length", str(len(release.payload))
+                    )
+                    self.end_headers()
+                    self.wfile.write(release.payload)
+                    return
+                self.send_error(404)
+
+            def log_message(self, *args) -> None:
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.thread = threading.Thread(
+            target=self.server.serve_forever, daemon=True
+        )
+        self.thread.start()
+
+    @property
+    def repository(self) -> str:
+        host, port = self.server.server_address
+        return "http://%s:%d" % (host, port)
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+class VersionIdentityTest(InstalledCase):
+    """The installed copy reports exactly the version of the source it came from."""
+
+    def source_declaring(self, version: str) -> Path:
+        """A private source that declares ``version``."""
+        source = _declare(self.private_source(), version)
+        self.env["FORGEL_CODE_SOURCE"] = str(source)
+        return source
+
+    def reported(self) -> str:
+        completed = self.run_installed("--version")
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        return completed.stdout
+
+    def assert_reported(self, expected: str, output: str) -> None:
+        self.assertEqual(
+            output.splitlines(),
+            [
+                "forgel-code %s" % expected,
+                "minimum supported engine version: %s" % _declared_minimum(),
+            ],
+        )
+
+    def test_an_intermediate_version_is_reported_exactly(self) -> None:
+        version = "1.2.3-alpha.7"
+        self.source_declaring(version)
+        result = self.install()
+
+        self.assertEqual(result.returncode, 0, self.report(result))
+        self.assert_reported(version, self.reported())
+        self.assertEqual(_installed_version(self.prefix), version)
+
+    def test_changing_only_the_declaration_changes_the_installed_version(
+        self,
+    ) -> None:
+        source = self.source_declaring(_source_version())
+        result = self.install()
+        self.assertEqual(result.returncode, 0, self.report(result))
+        before = self.reported()
+
+        version = "1.2.3-alpha.7"
+        _declare(source, version)
+        second = self.install()
+
+        self.assertEqual(second.returncode, 0, self.report(second))
+        self.assert_reported(version, self.reported())
+        self.assertNotEqual(self.reported(), before)
+
+    def test_installing_over_an_earlier_copy_reports_the_new_version(self) -> None:
+        source = self.source_declaring(_source_version())
+        first = self.install()
+        self.assertEqual(first.returncode, 0, self.report(first))
+        earlier = self.reported().split()[1]
+
+        version = "1.2.3-alpha.7"
+        _declare(source, version)
+        second = self.install()
+
+        self.assertEqual(second.returncode, 0, self.report(second))
+        after = self.reported()
+        self.assert_reported(version, after)
+        self.assertNotIn(earlier, after)
+        self.assertEqual(
+            sorted(p.name for p in self.prefix.glob("forgel_code-*.dist-info")),
+            ["forgel_code-%s.dist-info" % version],
+            "the earlier copy is still installed beside the new one",
+        )
+
+    def test_installing_twice_from_the_same_source_leaves_one_copy(self) -> None:
+        version = "1.2.3-alpha.7"
+        self.source_declaring(version)
+        temporary = self.base / "tmp"
+        temporary.mkdir()
+        self.env["TMPDIR"] = str(temporary)
+
+        first = self.install()
+        self.assertEqual(first.returncode, 0, self.report(first))
+        before = self.reported()
+
+        second = self.install()
+        self.assertEqual(second.returncode, 0, self.report(second))
+
+        self.assert_reported(version, self.reported())
+        self.assertEqual(self.reported(), before)
+        self.assertEqual(
+            sorted(p.name for p in self.prefix.glob("forgel_code-*.dist-info")),
+            ["forgel_code-%s.dist-info" % version],
+        )
+        self.assertEqual(
+            [entry.name for entry in self.bin_dir.iterdir()], ["forgel-code"]
+        )
+        self.assertEqual(_marker_count(self.profile), 1)
+        self.assertEqual(
+            sorted(entry.name for entry in temporary.iterdir()),
+            [],
+            "the resulting installation left temporary traces",
+        )
+
+
+class ReleasedSourceTest(InstalledCase):
+    """With no checkout, the installation takes the release the repository names."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.version = "3.0.0-alpha.2"
+        self.tag = "v%s" % self.version
+        base = Path(tempfile.mkdtemp(prefix="forgel-code-released-"))
+        self.addCleanup(shutil.rmtree, base, True)
+        tree = base / ("code-%s" % self.tag)
+        shutil.copytree(ROOT, tree, ignore=IGNORED)
+        _declare(tree, self.version)
+        self.release = _Release(self.tag, _tarball(tree, tree.name))
+        self.addCleanup(self.release.close)
+
+        # The installer is used the way a piped run uses it: a copy of the file
+        # with no checkout beside it, started from a directory that is not one.
+        downloaded = self.base / "downloaded"
+        downloaded.mkdir()
+        self.script = downloaded / "install.sh"
+        shutil.copy2(INSTALL_SH, self.script)
+        self.env.pop("FORGEL_CODE_SOURCE", None)
+        self.env["FORGEL_CODE_REPOSITORY"] = self.release.repository
+        for name in PROXY_NAMES:
+            self.env.pop(name, None)
+
+    def test_the_released_source_is_installed_and_reported(self) -> None:
+        result = _run(["sh", str(self.script)], self.base, self.env)
+
+        self.assertEqual(result.returncode, 0, self.report(result))
+        self.assertIn(
+            "/archive/refs/tags/%s.tar.gz" % self.tag, self.release.requests
+        )
+        self.assertIn(
+            "Installing Forgel Code from %s/archive/refs/tags/%s.tar.gz"
+            % (self.release.repository, self.tag),
+            result.stdout,
+        )
+        self.assertEqual(_installed_version(self.prefix), self.version)
+        report = self.run_installed("--version")
+        self.assertEqual(report.returncode, 0, report.stderr)
+        self.assertEqual(
+            report.stdout.splitlines()[0], "forgel-code %s" % self.version
+        )
+
+
+class CapabilityNoticeTest(InstalledCase):
+    """An engine at the floor that declares a session capability unavailable."""
+
+    def engine_refusing_plain_language(self) -> Path:
+        """An engine that meets the floor and refuses free-form requests."""
+        directory = self.home / "engine-limits"
+        directory.mkdir()
+        script = directory / "engine.py"
+        script.write_text(
+            "import json\n"
+            "import os\n"
+            "import sys\n"
+            "\n"
+            "record = os.environ.get('FORGEL_AUDIT_LOG')\n"
+            "if record:\n"
+            "    with open(record, 'a', encoding='utf-8') as handle:\n"
+            "        handle.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+            "if sys.argv[1:2] == ['version']:\n"
+            "    print(json.dumps({'ok': True, 'version': %r}))\n"
+            "else:\n"
+            "    print(json.dumps({'ok': False, 'error': {"
+            "'code': 'capability_unavailable', "
+            "'message': 'plain-language requests are unavailable: no model is "
+            "configured; run `forgel model set` to configure one'}}))\n"
+            % _declared_minimum(),
+            encoding="utf-8",
+        )
+        binary = directory / "forgel"
+        binary.write_text(
+            "#!/bin/sh\nexec %s %s \"$@\"\n"
+            % (shlex.quote(sys.executable), shlex.quote(str(script))),
+            encoding="utf-8",
+        )
+        binary.chmod(0o755)
+        return binary
+
+    def session(self, engine: Path, lines) -> str:
+        """Hold one session against ``engine`` and return what it showed."""
+        previous = dict(os.environ)
+        os.environ.clear()
+        os.environ.update(self.terminal_environment())
+        self.clear_engine_calls()
+        out = io.StringIO()
+        try:
+            code = interactive.run(
+                engine=Engine(str(engine), 30),
+                store=Session(self.home / "config" / "session.json"),
+                out=out,
+                inp=io.StringIO("".join(line + "\n" for line in lines)),
+            )
+        finally:
+            os.environ.clear()
+            os.environ.update(previous)
+        self.assertEqual(code, 0, out.getvalue())
+        return out.getvalue()
+
+    def test_the_session_opens_and_names_the_unavailable_capability(self) -> None:
+        engine = self.engine_refusing_plain_language()
+
+        text = self.session(
+            engine, ["what does the entry point do", "and what about the tests"]
+        )
+
+        self.assertIn(interactive.PROMPT, text)
+        self.assertIn("session ended", text)
+        self.assertIn("plain-language requests are unavailable", text)
+        self.assertIn("forgel model set", text)
+        # The pairing itself was accepted: nothing claims the engine is missing
+        # or too old, and the session did not end on the unanswered request.
+        self.assertNotIn("requires engine version", text)
+        self.assertNotIn("could not be started", text)
+        said = [call for call in self.engine_calls() if call[:1] == ["say"]]
+        self.assertEqual(len(said), 2, "the later message did not reach the engine")
+        self.assertEqual(
+            said[0][:3], ["say", "--text", "what does the entry point do"]
+        )
+        self.assertTrue(said[1][2].startswith("and what about the tests"))
+
+
+class OutsideSourcesTest(InstalledCase):
+    """The installed copy behaves the same once its sources are gone."""
+
+    def outcomes(self) -> tuple:
+        """The version report and both pairing outcomes of the installed copy."""
+        report = self.run_installed("--version")
+        started = self.run_installed(
+            "session",
+            env=self.with_engine(
+                self.engine_answering(_report(_declared_minimum()))
+            ),
+        )
+        declined = self.run_installed(
+            "session",
+            env=self.with_engine(
+                self.engine_answering(_report(_below_minimum()))
+            ),
+        )
+        return (
+            report.returncode,
+            report.stdout,
+            started.returncode,
+            started.stdout,
+            started.stderr,
+            declined.returncode,
+            declined.stderr,
+        )
+
+    def test_the_installed_copy_is_the_same_without_its_sources(self) -> None:
+        source = self.private_source()
+        result = self.install()
+        self.assertEqual(result.returncode, 0, self.report(result))
+        beside = self.outcomes()
+
+        shutil.rmtree(source)
+        without = self.outcomes()
+
+        self.assertEqual(without, beside)
+        # Both outcomes really happened: a supported engine started and a
+        # too-old one was declined with the floor and the action named.
+        self.assertEqual(without[2], 0, without[4])
+        self.assertNotEqual(without[5], 0)
+        self.assertIn(_declared_minimum(), without[6])
+        self.assertIn("install.sh", without[6])
 
 
 class CompatibleEngineTest(InstalledCase):

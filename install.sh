@@ -3,7 +3,12 @@
 #
 # One command installs the client into a per-user prefix:
 #
-#   curl -fsSL https://raw.githubusercontent.com/forgel-dev/code/v0.3.0/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/forgel-dev/code/main/install.sh | sh
+#
+# The client installed is the published release the client repository names as
+# its latest, and its version is whatever that released source declares: this
+# script states no client version of its own, so an installed copy always reports
+# the version of the source it came from.
 #
 # The client goes into ${FORGEL_CODE_HOME:-$HOME/.local/share/forgel-code}, the
 # ``forgel-code`` launcher into ${FORGEL_CODE_BIN:-$HOME/.local/bin}, and that
@@ -50,8 +55,9 @@
 #   FORGEL_CODE_HOME            install prefix (default: $HOME/.local/share/forgel-code)
 #   FORGEL_CODE_BIN             launcher directory (default: $HOME/.local/bin)
 #   FORGEL_CODE_SOURCE          local checkout to install from, without network
-#   FORGEL_CODE_TAG             repository tag when no checkout is given (default: v0.3.0)
-#   FORGEL_CODE_REPOSITORY      repository URL used with FORGEL_CODE_TAG
+#   FORGEL_CODE_TAG             published tag to install instead of the release the
+#                               repository names as its latest
+#   FORGEL_CODE_REPOSITORY      repository URL the released client comes from
 #   FORGEL_CODE_PYTHON          Python 3 interpreter (default: python3 on PATH)
 #   FORGEL_CODE_PROFILE         shell profile to edit (default: chosen from the login shell)
 #   FORGEL_CODE_NO_MODIFY_PATH  set to leave the shell profile untouched
@@ -81,7 +87,7 @@ HOME_DIR=${HOME:-/}
 PREFIX=${FORGEL_CODE_HOME:-$HOME_DIR/.local/share/forgel-code}
 BIN_DIR=${FORGEL_CODE_BIN:-$HOME_DIR/.local/bin}
 LAUNCHER=$BIN_DIR/forgel-code
-TAG=${FORGEL_CODE_TAG:-v0.3.0}
+TAG=${FORGEL_CODE_TAG:-}
 REPOSITORY=${FORGEL_CODE_REPOSITORY:-https://github.com/forgel-dev/code}
 
 # The engine side of the installation: the source the engine and its own
@@ -153,7 +159,7 @@ CHECK_OUTPUT=
 
 # How two engine versions are ordered. The ordering is numeric component by
 # component, ignores one leading version marker and trailing zero components, so
-# ``v0.3.0``, ``0.2`` and ``0.2.0.0`` are the same version. A version with a
+# ``v1.2.0``, ``1.2`` and ``1.2.0.0`` are the same version. A version with a
 # component that is not a number cannot be ordered at all: the helper exits with
 # status 2 and the caller treats that version as not satisfying a minimum.
 # ``ge`` and ``gt`` compare; both exit 0 only for a true answer.
@@ -294,16 +300,52 @@ if found is None:
 print(found)
 '
 
+# How the released client is identified when the run has neither a checkout nor
+# a tag to install. The repository names its release at ``/releases/latest``,
+# which redirects to that release's tag page; the tag read from the redirect is
+# the released source the client is installed from. The version itself is never
+# written here: it is whatever that released source declares, so the installed
+# copy and its version report cannot disagree.
+CLIENT_RELEASE_HELPER='
+import sys
+import urllib.error
+import urllib.request
+
+AGENT = {"User-Agent": "forgel-code-installer"}
+
+def fail(message):
+    print(message, file=sys.stderr)
+    sys.exit(1)
+
+repository = sys.argv[1].rstrip("/")
+request = urllib.request.Request(repository + "/releases/latest", headers=AGENT)
+try:
+    with urllib.request.urlopen(request, timeout=300) as response:
+        landed = response.geturl()
+except (urllib.error.URLError, OSError, ValueError) as exc:
+    fail("the client source %s names no published release: %s" % (repository, exc))
+marker = "/releases/tag/"
+position = landed.rfind(marker)
+if position < 0:
+    fail("the client source %s names no published release" % repository)
+reference = landed[position + len(marker):].split("?")[0].split("#")[0].strip("/")
+if not reference:
+    fail("the client source %s names no published release" % repository)
+print(reference)
+'
+
 usage() {
     cat <<'USAGE'
 Usage: install.sh [--client-only] [--uninstall] [--help]
 
 Installs the Forgel Code client into ${FORGEL_CODE_HOME:-$HOME/.local/share/forgel-code}
 and its launcher into ${FORGEL_CODE_BIN:-$HOME/.local/bin}, adding that directory
-to PATH with one marked block in the profile the login shell reads. The result
-is checked in a freshly started login interactive shell under a bounded time
-limit. The same run also makes sure an engine the client supports is in place,
-and states which engine version it ended with and how it was obtained.
+to PATH with one marked block in the profile the login shell reads. The client
+installed is the newest published release, and its version is the one that
+released source declares. The result is checked in a freshly started login
+interactive shell under a bounded time limit. The same run also makes sure an
+engine the client supports is in place, and states which engine version it ended
+with and how it was obtained.
 
   --client-only  install the client alone and leave any engine untouched
   --uninstall    remove the installation, the launcher and the PATH block
@@ -356,6 +398,13 @@ script_directory() {
     esac
 }
 
+# The tag of the release the client repository publishes. The installation keeps
+# no version of its own, so an install without a checkout or a chosen tag still
+# takes the version from the released source it installs.
+released_client_tag() {
+    "$PYTHON" -c "$CLIENT_RELEASE_HELPER" "$REPOSITORY"
+}
+
 resolve_source() {
     if [ -n "${FORGEL_CODE_SOURCE:-}" ]; then
         if ! is_forgel_code_source "$FORGEL_CODE_SOURCE"; then
@@ -371,7 +420,16 @@ resolve_source() {
             return 0
         fi
     done
-    printf '%s\n' "$REPOSITORY/archive/refs/tags/$TAG.tar.gz"
+    if [ -n "$TAG" ]; then
+        printf '%s\n' "$REPOSITORY/archive/refs/tags/$TAG.tar.gz"
+        return 0
+    fi
+    if ! released=$(released_client_tag); then
+        echo "install.sh: cannot determine the released client version from $REPOSITORY" >&2
+        echo "install.sh: set FORGEL_CODE_TAG to a published tag, or FORGEL_CODE_SOURCE to a Forgel Code checkout" >&2
+        return 1
+    fi
+    printf '%s\n' "$REPOSITORY/archive/refs/tags/$released.tar.gz"
 }
 
 # The account login shell: the macOS Directory Service entry first, then the
@@ -849,6 +907,12 @@ stop_check() {
 # same check twice and a second call is a no-op. Every piece of state the
 # release reads is cleared only after it has been used.
 cleanup_check() {
+    # The engine's private directory is released on every exit path, including
+    # the ones where the bounded check already cleaned itself up.
+    if [ -n "$ENGINE_TMP" ]; then
+        rm -rf "$ENGINE_TMP" 2>/dev/null || true
+        ENGINE_TMP=
+    fi
     if [ -n "$CHECK_CLEANED" ]; then
         return 0
     fi
@@ -869,10 +933,6 @@ cleanup_check() {
     if [ -n "$CHECK_DIR" ]; then
         rm -rf "$CHECK_DIR" 2>/dev/null || true
         CHECK_DIR=
-    fi
-    if [ -n "$ENGINE_TMP" ]; then
-        rm -rf "$ENGINE_TMP" 2>/dev/null || true
-        ENGINE_TMP=
     fi
     return 0
 }
@@ -1103,6 +1163,15 @@ add_path() {
     return 0
 }
 
+# What a previous installation left in the prefix. It is removed before the new
+# copy is installed, so a new version replaces the earlier one instead of being
+# installed beside it: one package, one installation record, one set of scripts.
+remove_previous_client() {
+    rm -rf "$PREFIX/forgel_code"
+    rm -rf "$PREFIX"/forgel_code-*.dist-info
+    rm -rf "$PREFIX/bin"
+}
+
 install_client() {
     if ! PYTHON=$(detect_python); then
         echo "install.sh: no Python 3 interpreter found on PATH" >&2
@@ -1121,6 +1190,7 @@ install_client() {
     fi
     echo "Installing Forgel Code from $SOURCE"
     mkdir -p "$PREFIX"
+    remove_previous_client
     if ! "$PYTHON" -m pip install --target "$PREFIX" --upgrade --no-deps --no-index --no-cache-dir --no-build-isolation --no-compile --disable-pip-version-check --no-warn-script-location "$SOURCE"; then
         echo "install.sh: installing the client failed" >&2
         return 1

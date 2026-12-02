@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 from typing import Any, Optional, Tuple
 
-from . import MIN_ENGINE_VERSION, __version__
+from . import MIN_ENGINE_VERSION
 from .engine import Engine, EngineError
 
 # The engine command that reports which version the engine runs.
@@ -23,9 +23,12 @@ CONFIRM_ARGUMENTS = ("version",)
 NOT_STARTED_EXIT_CODES = frozenset([126, 127])
 
 # One runnable line that installs the client together with the engine it needs.
+# It names no version of its own: the installer it runs installs the published
+# release the client repository names, whose source declares the version, so this
+# line cannot point at a release other than the one that gets installed.
 INSTALL_INSTRUCTION = (
-    "curl -fsSL https://raw.githubusercontent.com/forgel-dev/code/v%s/install.sh"
-    " | sh" % __version__
+    "curl -fsSL https://raw.githubusercontent.com/forgel-dev/code/main/install.sh"
+    " | sh"
 )
 
 
