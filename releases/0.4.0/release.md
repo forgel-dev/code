@@ -1,0 +1,60 @@
+# Release 0.4.0
+
+- Tag: `v0.4.0`
+- Date: 2026-12-02
+- Project: `forgel-1d2bf685`
+- Release train: `20261130193855901074_forgel-code-interactive-agent-environment-with-c`
+- Preset: python
+- Version files: none
+- GitHub release: pending
+
+## Tasks
+
+- Document the live session (`20261130195813_document-the-live-session`)
+- Keep the conversation's context and history (`20261130195813_keep-the-conversation-s-context-and-hist`)
+- Show progress, tool calls and diffs live in the session (`20261130195813_show-progress-tool-calls-and-diffs-live-`)
+- Document the interactive session (`20261130212016_document-the-interactive-session`)
+- Keep the session context and history across restarts (`20261130212016_keep-the-session-context-and-history-acr`)
+- Open an interactive terminal session with full keyboard input (`20261130212016_open-an-interactive-terminal-session-wit`)
+- Render the conversation live with markdown and code highlighting (`20261130212016_render-the-conversation-live-with-markdo`)
+- Show file changes as diffs and confirm them in the session (`20261130212016_show-file-changes-as-diffs-and-confirm-t`)
+- Show the agent's actions and tool calls in the session (`20261130212016_show-the-agent-s-actions-and-tool-calls-`)
+- Compose the session as separate live areas instead of one linear stream (`20261130222642_compose-the-session-as-separate-live-are`)
+- Give the client real terminal input instead of one prompt per line (`20261130222642_give-the-client-real-terminal-input-inst`)
+- Render the agent's answers as formatted markdown with highlighted code (`20261130222642_render-the-agent-s-answers-as-formatted-`)
+- Show proposed file changes as diffs and confirm them in the session (`20261130222642_show-proposed-file-changes-as-diffs-and-`)
+- Show the agent's actions and tool calls in the session (`20261130222642_show-the-agent-s-actions-and-tool-calls-`)
+- Interrupt the agent and continue the conversation from the keyboard (`20261130233039_interrupt-the-agent-and-continue-the-con`)
+- Provide a keyboard composer with multiline input, cursor control and history (`20261130233039_provide-a-keyboard-composer-with-multili`)
+- Render answers as formatted markdown with highlighted code (`20261130233039_render-answers-as-formatted-markdown-wit`)
+- Run one live session screen with a streaming answer (`20261130233039_run-one-live-session-screen-with-a-strea`)
+- Show file changes as diffs and let the user confirm them in the session (`20261130233039_show-file-changes-as-diffs-and-let-the-u`)
+- Show the agent's actions and tool calls in the session as they run (`20261130233039_show-the-agent-s-actions-and-tool-calls-`)
+- Compose messages with full keyboard editing (`20261201000618_compose-messages-with-full-keyboard-edit`)
+- Keep the session context and history across restarts (`20261201000618_keep-the-session-context-and-history-acr`)
+- Paint one session screen with separate regions (`20261201000618_paint-one-session-screen-with-separate-r`)
+- Render answers as formatted markdown with highlighted code (`20261201000618_render-answers-as-formatted-markdown-wit`)
+- Report the agent's actions and their results in the session (`20261201000618_report-the-agent-s-actions-and-their-res`)
+- Show file changes as diffs and confirm them in the session (`20261201000618_show-file-changes-as-diffs-and-confirm-t`)
+- Show the answer as it arrives while the owner can still type (`20261201000618_show-the-answer-as-it-arrives-while-the-`)
+- Render answers as formatted markdown with highlighted code (`20261201003935_render-answers-as-formatted-markdown-wit`)
+- Replace the linear input loop with a full-screen session (`20261201003935_replace-the-linear-input-loop-with-a-ful`)
+- Show proposed changes as diffs and confirm them in the session (`20261201003935_show-proposed-changes-as-diffs-and-confi`)
+- Show the agent's actions and tool calls in the session (`20261201003935_show-the-agent-s-actions-and-tool-calls-`)
+- Show the reply as it arrives while the owner keeps typing (`20261201003935_show-the-reply-as-it-arrives-while-the-o`)
+- Document the interactive session (`20261201103656_document-the-interactive-session`)
+- Keep the session transcript and render replies as formatted markdown (`20261201103656_keep-the-session-transcript-and-render-r`)
+- Open a keyboard-driven interactive session (`20261201103656_open-a-keyboard-driven-interactive-sessi`)
+- Show proposed changes as diffs and confirm them inside the session (`20261201103656_show-proposed-changes-as-diffs-and-confi`)
+- Show the agent's actions and their results in the session (`20261201103656_show-the-agent-s-actions-and-their-resul`)
+- Keep a durable session transcript and continue the dialogue in the same context (`20261201123012_keep-a-durable-session-transcript-and-co`)
+- Open a keyboard-driven interactive terminal session with independent input and output (`20261201123012_open-a-keyboard-driven-interactive-termi`)
+- Render streamed replies as marked-up text with highlighted code (`20261201123012_render-streamed-replies-as-marked-up-tex`)
+- Show proposed file changes as diffs and confirm them inside the session (`20261201123012_show-proposed-file-changes-as-diffs-and-`)
+- Show the agent's actions and tool calls with their results in the session (`20261201123012_show-the-agent-s-actions-and-tool-calls-`)
+- Release audit: The owner is not shown that the delivered client can still be installed as a sta (`20261201215618_release-audit-the-owner-is-not-shown-tha`)
+- Release audit: Launching the installed terminal client in a repository must, in one continuous (`20261202055601_release-audit-launching-the-installed-te`)
+- Release audit: The owner cannot see a short recorded observation of a fresh installed client in (`20261202071007_release-audit-the-owner-cannot-see-a-sho`)
+- Release audit: On an engine at the declared minimum the session starts with no compatibility no (`20261202104018_release-audit-on-an-engine-at-the-declar`)
+- Release audit: The owner cannot confirm that installing the released client yields a stable, ru (`20261202104018_release-audit-the-owner-cannot-confirm-t`)
+- Release audit: The owner launching the installed client in a repository is not shown a delivery (`20261202104018_release-audit-the-owner-launching-the-in`)
