@@ -76,7 +76,9 @@ class VersionReportTest(unittest.TestCase):
         self.assertIn("forgel-code %s" % _distribution_version(), self.report_lines())
 
     def test_the_minimum_is_a_single_well_formed_version_number(self) -> None:
-        self.assertRegex(MIN_ENGINE_VERSION, r"^\d+\.\d+\.\d+$")
+        self.assertRegex(
+            MIN_ENGINE_VERSION, r"^\d+\.\d+\.\d+(?:-alpha\d+)?$"
+        )
 
     def test_the_report_is_produced_with_no_engine_installed(self) -> None:
         env = _clean_env()

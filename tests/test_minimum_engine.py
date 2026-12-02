@@ -381,6 +381,20 @@ class BelowTheMinimumTest(unittest.TestCase):
             self.fail(self.say_log.read_text(encoding="utf-8"))
         self.assertNotIn("the agent answered", text)
 
+    def test_an_internal_alpha_compares_below_its_final_release(
+        self,
+    ) -> None:
+        self.assertTrue(compat.supported("0.2.0", "0.2.0-alpha1"))
+        self.assertTrue(
+            compat.supported("0.2.0-alpha2", "0.2.0-alpha1")
+        )
+        self.assertFalse(
+            compat.supported("0.2.0-alpha1", "0.2.0")
+        )
+        self.assertFalse(
+            compat.supported("0.2.0-alpha1", "0.2.0-alpha2")
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

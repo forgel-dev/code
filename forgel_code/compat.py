@@ -9,6 +9,7 @@ is read only from the report form the engine publishes, as recorded in
 
 from __future__ import annotations
 
+import re
 from typing import Any, Optional, Tuple
 
 from . import MIN_ENGINE_VERSION, __version__
@@ -53,6 +54,38 @@ def numeric_version(version: Any) -> Optional[Tuple[int, ...]]:
     return tuple(components)
 
 
+PRERELEASE = re.compile(
+    r"^(?P<base>\d+(?:\.\d+)*)"
+    r"(?:-(?P<kind>alpha|beta|rc)\.?(?P<num>\d+)"
+    r"|(?P<pep>a|b|rc)(?P<pep_num>\d+))?$"
+)
+
+
+def version_key(value: Any) -> Optional[Tuple[int, ...]]:
+    """An ordered key for a final or internal pre-release version.
+
+    The engine may report an internal alpha while a release is being built.
+    An alpha sorts below the final release with the same base version; the
+    key also accepts the PEP 440 form of the same alpha.
+    """
+
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if text[:1] in ("v", "V"):
+        text = text[1:]
+    match = PRERELEASE.match(text)
+    if match is None:
+        return None
+    parts = [int(part) for part in match.group("base").split(".")]
+    while len(parts) < 3:
+        parts.append(0)
+    number = match.group("num") or match.group("pep_num")
+    if number is not None:
+        return (parts[0], parts[1], parts[2], 0, int(number))
+    return (parts[0], parts[1], parts[2], 1, 0)
+
+
 def reported_version(payload: Any) -> Optional[str]:
     """The version the engine reports about itself, if its answer carries one.
 
@@ -70,8 +103,8 @@ def reported_version(payload: Any) -> Optional[str]:
 
 def supported(version: Any, minimum: str = MIN_ENGINE_VERSION) -> bool:
     """Whether ``version`` is at or above the declared minimum."""
-    found = numeric_version(version)
-    required = numeric_version(minimum)
+    found = version_key(version)
+    required = version_key(minimum)
     if found is None or required is None:
         return False
     return found >= required
