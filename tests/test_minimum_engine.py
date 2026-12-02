@@ -385,24 +385,24 @@ class BelowTheMinimumTest(unittest.TestCase):
         self,
     ) -> None:
         self.assertTrue(
-            compat.supported("0.2.0", "0.2.0")
+            compat.supported("0.2.0", "0.2.0-alpha.1")
         )
         self.assertTrue(
-            compat.supported("0.2.0", "0.2.0")
+            compat.supported("0.2.0-alpha.2", "0.2.0-alpha.1")
         )
         self.assertFalse(
-            compat.supported("0.2.0", "0.2.0")
+            compat.supported("0.2.0-alpha.1", "0.2.0")
         )
         self.assertFalse(
-            compat.supported("0.2.0", "0.2.0")
+            compat.supported("0.2.0-alpha.1", "0.2.0-alpha.2")
         )
         # A dependency that still names an internal alpha must not break
         # after the final release replaces the engine version.
         self.assertTrue(
-            compat.supported("2.0.0", "2.0.0")
+            compat.supported("2.0.0", "2.0.0-alpha.1")
         )
         self.assertFalse(
-            compat.supported("2.0.0", "2.0.0")
+            compat.supported("2.0.0-alpha.1", "2.0.0")
         )
 
 
