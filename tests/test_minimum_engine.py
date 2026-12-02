@@ -384,15 +384,25 @@ class BelowTheMinimumTest(unittest.TestCase):
     def test_an_internal_alpha_compares_below_its_final_release(
         self,
     ) -> None:
-        self.assertTrue(compat.supported("0.2.0", "0.2.0-alpha1"))
         self.assertTrue(
-            compat.supported("0.2.0-alpha2", "0.2.0-alpha1")
+            compat.supported("0.2.0", "0.2.0-alpha.1")
+        )
+        self.assertTrue(
+            compat.supported("0.2.0-alpha.2", "0.2.0-alpha.1")
         )
         self.assertFalse(
-            compat.supported("0.2.0-alpha1", "0.2.0")
+            compat.supported("0.2.0-alpha.1", "0.2.0")
         )
         self.assertFalse(
-            compat.supported("0.2.0-alpha1", "0.2.0-alpha2")
+            compat.supported("0.2.0-alpha.1", "0.2.0-alpha.2")
+        )
+        # A dependency that still names an internal alpha must not break
+        # after the final release replaces the engine version.
+        self.assertTrue(
+            compat.supported("2.0.0", "2.0.0-alpha.1")
+        )
+        self.assertFalse(
+            compat.supported("2.0.0-alpha.1", "2.0.0")
         )
 
 
