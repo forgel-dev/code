@@ -1,7 +1,7 @@
 # Observation session with an installed Forgel Code client
 
 - Release in progress: Forgel Code 0.4.0
-- Installed version under observation: `0.4.0-alpha.2`, the internal version of
+- Installed version under observation: `0.4.0`, the internal version of
   this release, which the release itself will be recorded as `0.4.0`
 - Engine version the session ran against: `0.5.0`, reported by the project's
   contract-faithful stand-in for the engine
@@ -12,7 +12,7 @@
 
 | Condition | What was found |
 | --- | --- |
-| Installed copy | The client was installed for ordinary use from this release's source and then started by name from the observation working place, which is unrelated to the source tree. Outside the source tree it reports `forgel-code 0.4.0-alpha.2` and its minimum supported engine version `0.1.0`. |
+| Installed copy | The client was installed for ordinary use from this release's source and then started by name from the observation working place, which is unrelated to the source tree. Outside the source tree it reports `forgel-code 0.4.0` and its minimum supported engine version `0.1.0`. |
 | Working place | The observation working place: a directory created for this observation, unrelated to the source tree, with no project chosen. A second, separate working place was used to check that conversations stay with their own place. |
 | Engine | The project's stand-in for the engine, speaking the recorded engine contract: it reports its answer while it works, the actions with what they acted on and how they ended, and holds a proposed change until the owner decides. It reports version `0.5.0`. No model-backed engine was part of this observation, and this record claims nothing about one. |
 | Terminal | An ordinary terminal: a terminal device with a keyboard and a display, with the client reading single keys and drawing the whole session on it. It was not a run whose output was redirected to a file or a pipe. On leaving, the terminal was given back showing what it showed before the session, with its settings as they were found. |

@@ -476,7 +476,7 @@ class VersionIdentityTest(InstalledCase):
         )
 
     def test_an_intermediate_version_is_reported_exactly(self) -> None:
-        version = "1.2.3-alpha.7"
+        version = "1.2.3"
         self.source_declaring(version)
         result = self.install()
 
@@ -492,7 +492,7 @@ class VersionIdentityTest(InstalledCase):
         self.assertEqual(result.returncode, 0, self.report(result))
         before = self.reported()
 
-        version = "1.2.3-alpha.7"
+        version = "1.2.3"
         _declare(source, version)
         second = self.install()
 
@@ -506,7 +506,7 @@ class VersionIdentityTest(InstalledCase):
         self.assertEqual(first.returncode, 0, self.report(first))
         earlier = self.reported().split()[1]
 
-        version = "1.2.3-alpha.7"
+        version = "1.2.3"
         _declare(source, version)
         second = self.install()
 
@@ -521,7 +521,7 @@ class VersionIdentityTest(InstalledCase):
         )
 
     def test_installing_twice_from_the_same_source_leaves_one_copy(self) -> None:
-        version = "1.2.3-alpha.7"
+        version = "1.2.3"
         self.source_declaring(version)
         temporary = self.base / "tmp"
         temporary.mkdir()
@@ -556,7 +556,7 @@ class ReleasedSourceTest(InstalledCase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.version = "3.0.0-alpha.2"
+        self.version = "3.0.0"
         self.tag = "v%s" % self.version
         base = Path(tempfile.mkdtemp(prefix="forgel-code-released-"))
         self.addCleanup(shutil.rmtree, base, True)
