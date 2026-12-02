@@ -26,6 +26,8 @@ from .engine import DEFAULT_TIMEOUT, Engine, EngineError
 from .keys import Key, KeyDecoder
 from .render import render_human
 from .screen import (
+    ACTION,
+    ACTION_DONE,
     DONE,
     FAILED,
     INTERRUPTED,
@@ -51,6 +53,18 @@ PROMPT = "forgel> "
 CONTEXT_OPENING = "Earlier turns of this conversation, in order:"
 CONTEXT_OWNER = "you: "
 CONTEXT_AGENT = "agent: "
+CONTEXT_ACTION = "action: "
+CONTEXT_CHANGES = "proposes changes to: "
+CONTEXT_LEFT_OUT = "%d earlier turn(s) of this conversation are not carried here."
+
+# How much of the conversation one request carries. The engine receives a
+# request as one process argument, and the operating system refuses such an
+# argument beyond a fixed size, so the turns nearest the message are carried
+# within a size every platform accepts and the count of the ones left out is
+# stated: a long conversation never grows into a request the client cannot
+# send, and the message itself always travels whole.
+CONTEXT_BUDGET_BYTES = 96 * 1024
+CONTEXT_ENVELOPE_BYTES = 256
 
 # How long the session waits for the owner before it re-reads the task and
 # release state from the engine on its own.
@@ -2920,27 +2934,81 @@ class InteractiveSession:
     def context_lines(self, block: Block) -> Optional[str]:
         """One turn of the conversation as the agent reads it again.
 
-        An owner message is read as the conversation holds it, an answer as the
-        text the agent gave, with the fact that it was cut short stated when it
-        was.
+        An owner message is read as the conversation holds it. An answer is
+        read as everything it held: the text the agent gave, the actions it
+        took and the changes it proposed with the decision taken on each —
+        because a continued conversation has to know what was done and decided,
+        not only what was said. A reply cut short is read with the fact that it
+        was interrupted.
         """
         if block.role == "owner":
             return CONTEXT_OWNER + block.text if block.text.strip() else None
-        texts = [
-            str(item.data.get("text") or "")
-            for item in list(block.items)
-            if item.kind == TEXT and str(item.data.get("text") or "").strip()
+        parts = [
+            part
+            for part in (self.context_item(item) for item in list(block.items))
+            if part
         ]
         if block.state == INTERRUPTED:
-            texts.append(self.composition.labels["interrupted"])
-        return CONTEXT_AGENT + "\n".join(texts) if texts else None
+            parts.append(self.composition.labels["interrupted"])
+        return CONTEXT_AGENT + "\n".join(parts) if parts else None
+
+    def context_item(self, item: Item) -> Optional[str]:
+        """One piece of an earlier answer as the agent reads it again.
+
+        The agent's own text, the actions it took and the changes it proposed —
+        with the decision taken on each — are the agent's side of the
+        conversation. The session's own wording is the client speaking, not a
+        turn the agent gave, so it is not carried back.
+        """
+        if item.kind == TEXT:
+            return str(item.data.get("text") or "") or None
+        if item.kind == ACTION:
+            return self.context_action(item.data)
+        if item.kind == PROPOSAL:
+            return self.context_proposal(item.data)
+        return None
+
+    def context_action(self, data: Dict[str, Any]) -> Optional[str]:
+        """One action the agent took, with what it acted on and how it ended."""
+        name = str(data.get("name") or "")
+        if not name:
+            return None
+        line = CONTEXT_ACTION + name
+        target = str(data.get("target") or "")
+        if target:
+            line += " " + target
+        line += " [" + str(data.get("outcome") or ACTION_DONE) + "]"
+        reason = str(data.get("reason") or "")
+        if reason:
+            line += " " + reason
+        return line
+
+    def context_proposal(self, data: Dict[str, Any]) -> Optional[str]:
+        """One change the agent proposed, with the files and the owner's decision."""
+        files = [
+            entry for entry in list(data.get("files") or []) if isinstance(entry, dict)
+        ]
+        names = [str(entry.get("name") or "") for entry in files]
+        names = [name for name in names if name]
+        if not names:
+            return None
+        added, removed = self.composition.proposal_totals(files)
+        line = CONTEXT_CHANGES + ", ".join(names) + " (+%d -%d)" % (added, removed)
+        decision = str(data.get("decision") or "")
+        if decision:
+            line += " [" + decision + "]"
+        return line
 
     def request_text(self, earlier: Sequence[Block], text: str) -> str:
         """The request the agent receives for one message.
 
         The owner's message comes first and unaltered. The turns that came
-        before it follow, in order, so an answer given after a restart relies
-        on the same dialogue the owner saw.
+        before it follow in order, so an answer given after a restart relies on
+        the same dialogue the owner saw. The turns nearest the message are
+        carried within the size one request can hold — the whole conversation
+        where it fits — and the turns left out are counted, so a long
+        conversation keeps taking the next message instead of becoming a
+        request the client cannot send.
         """
         turns = [
             line
@@ -2949,7 +3017,24 @@ class InteractiveSession:
         ]
         if not turns:
             return text
-        return "\n".join([text, "", CONTEXT_OPENING] + turns)
+        room = (
+            CONTEXT_BUDGET_BYTES
+            - len(text.encode("utf-8"))
+            - CONTEXT_ENVELOPE_BYTES
+        )
+        kept: List[str] = []
+        for line in reversed(turns):
+            cost = len(line.encode("utf-8")) + 1
+            if cost > room:
+                break
+            room -= cost
+            kept.append(line)
+        kept.reverse()
+        opening = [CONTEXT_OPENING]
+        left_out = len(turns) - len(kept)
+        if left_out:
+            opening.append(CONTEXT_LEFT_OUT % left_out)
+        return "\n".join([text, ""] + opening + kept)
 
     def write(self, text: str = "", end: str = "\n", masked: bool = True) -> None:
         """Show text to the owner, masking key material unless it is our own."""
@@ -3067,6 +3152,7 @@ class InteractiveSession:
             )
             return
         self.decided = True
+        self.mark_decision(pending, "accept" if accepted else "reject")
         self.notice(
             _message(
                 "decision_accepted" if accepted else "decision_rejected", self.lang
@@ -3074,6 +3160,16 @@ class InteractiveSession:
             % files,
             masked=False,
         )
+
+    def mark_decision(self, proposal: Dict[str, Any], decision: str) -> None:
+        """Keep the owner's decision with the proposal it was taken on.
+
+        The decision is part of what the conversation held, so the entry keeps
+        it: the restored session shows the same exchange and a continued
+        conversation knows what was decided, not only what was proposed.
+        """
+        proposal["decision"] = decision
+        self.keep()
 
     def cancel_proposal(self) -> None:
         """Leave the proposal undecided: nothing is applied, the session stays."""
@@ -3088,6 +3184,7 @@ class InteractiveSession:
             # request that waits for one is stopped instead.
             runner.interrupt()
         self.sync_work()
+        self.mark_decision(pending, "undecided")
         self.notice(_message("decision_cancelled", self.lang), masked=False)
 
     def proposal_failure(self) -> None:
@@ -3098,6 +3195,8 @@ class InteractiveSession:
             decided = self.decided
         if pending is None and not decided:
             return
+        if pending is not None:
+            self.mark_decision(pending, "undecided")
         self.notice(
             _message(
                 "decision_error_undecided"

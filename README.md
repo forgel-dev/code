@@ -338,6 +338,11 @@ whole of it can be scrolled back through. The next message you send continues
 that conversation rather than starting a fresh one, because it is handed to the
 agent together with the turns that came before it — so the answer relies on what
 was said before the restart, including something said only in an earlier turn.
+An earlier turn reaches the agent as everything it held: the words, the actions
+that were taken, the changes that were proposed and the decisions you took on
+them. Your message always travels whole and unaltered; when a conversation is
+longer than one request can hold, the turns carried are the ones nearest your
+message and the request states how many earlier turns it left out.
 A reply you cut short stays in the conversation, is shown as interrupted rather
 than as a completed or a failed answer, and the conversation goes on after it
 with the interrupted reply still among the turns the agent receives. Each

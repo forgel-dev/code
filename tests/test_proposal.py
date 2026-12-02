@@ -419,6 +419,32 @@ class LiveProposalTest(StreamCase):
             message("decision_accepted") % 2, self.screen(session, 200)
         )
 
+    def test_the_decision_stays_with_its_proposal_after_a_restart(self) -> None:
+        self.propose()
+        session = self.session()
+        session.submit("change those two files")
+        self.assertTrue(wait_for(lambda: "src/app.py" in self.screen(session)))
+
+        session.dispatch(Key("char", "a"))
+        self.assertTrue(session.wait_for_idle(20))
+        kept = [
+            item
+            for block in session.transcript.load()
+            for item in block.items
+            if item.kind == screen.PROPOSAL
+        ]
+        self.assertEqual([item.data.get("decision") for item in kept], ["accept"])
+
+        # The restored conversation continues with the change and the decision
+        # it was given, not with the proposal alone.
+        self.script([{"text": "the next answer"}, {"final": {"ok": True}}])
+        restored = self.session()
+        restored.submit("what next")
+        self.assertTrue(restored.wait_for_idle(20))
+        request = self.said()[-1]
+        self.assertIn("proposes changes to: src/app.py, docs/readme.md", request)
+        self.assertIn("[accept]", request)
+
     def test_typed_text_never_reaches_the_agent_while_the_decision_waits(self) -> None:
         self.propose()
         session = self.session()

@@ -26,8 +26,11 @@ sys.path.insert(0, str(ROOT))
 from forgel_code import interactive, markup  # noqa: E402
 from forgel_code.engine import Engine  # noqa: E402
 from forgel_code.screen import (  # noqa: E402
+    ACTION,
+    ACTION_DONE,
     DONE,
     INTERRUPTED,
+    PROPOSAL,
     TEXT,
     Block,
     Composition,
@@ -316,6 +319,103 @@ class ContinuityTest(ConversationCase):
         request = self.requests()[-1]
         self.assertTrue(request.startswith("и что дальше"))
         self.assertIn(message, request)
+
+    def test_the_actions_and_decisions_of_the_conversation_travel_with_it(self) -> None:
+        self.keep_turns(
+            [
+                Block("owner", text="change the file"),
+                Block(
+                    "agent",
+                    items=[
+                        Item(TEXT, {"text": "here is the change"}),
+                        Item(
+                            ACTION,
+                            {
+                                "name": "write",
+                                "target": "src/app.py",
+                                "outcome": ACTION_DONE,
+                            },
+                        ),
+                        Item(
+                            PROPOSAL,
+                            {
+                                "id": "p-1",
+                                "decision": "accept",
+                                "files": [
+                                    {"name": "src/app.py", "rows": [["+", "a line"]]}
+                                ],
+                            },
+                        ),
+                    ],
+                    state=DONE,
+                ),
+            ]
+        )
+        session = self.session()
+        session.submit("and now")
+        self.assertTrue(session.wait_for_idle(30))
+        request = self.requests()[-1]
+        self.assertTrue(request.startswith("and now"))
+        self.assertIn("action: write src/app.py [done]", request)
+        self.assertIn("proposes changes to: src/app.py (+1 -0) [accept]", request)
+        self.assertLess(
+            request.index("here is the change"), request.index("action: write")
+        )
+        self.assertLess(
+            request.index("action: write"), request.index("proposes changes to:")
+        )
+
+    def test_a_long_conversation_still_travels_in_one_request(self) -> None:
+        self.keep_turns(
+            [
+                turn
+                for index in range(400)
+                for turn in (
+                    Block("owner", text=("question %03d " % index) + "x" * 200),
+                    Block(
+                        "agent",
+                        items=[Item(TEXT, {"text": ("answer %03d " % index) + "y" * 200})],
+                        state=DONE,
+                    ),
+                )
+            ]
+        )
+        session = self.session()
+        session.submit("the next message")
+        self.assertTrue(session.wait_for_idle(30))
+        request = self.requests()[-1]
+        # The whole dialogue is longer than one request can hold: the message
+        # still travels whole and the turns nearest it come with it.
+        self.assertTrue(request.startswith("the next message"))
+        self.assertLessEqual(
+            len(request.encode("utf-8")), interactive.CONTEXT_BUDGET_BYTES
+        )
+        self.assertIn("answer 399", request)
+        self.assertNotIn("answer 000", request)
+        self.assertIn("are not carried here", request)
+        self.assertLess(request.index("you: question 399"), request.index("answer 399"))
+
+    def test_a_large_message_travels_whole_before_the_earlier_turns(self) -> None:
+        self.keep_turns(
+            [
+                Block("owner", text="an earlier question"),
+                Block(
+                    "agent",
+                    items=[Item(TEXT, {"text": "an earlier answer"})],
+                    state=DONE,
+                ),
+            ]
+        )
+        message = "a large message " * 4000
+        self.assertGreater(len(message.encode("utf-8")), 60000)
+        session = self.session()
+        session.submit(message)
+        self.assertTrue(session.wait_for_idle(30))
+        request = self.requests()[-1]
+        self.assertTrue(request.startswith(message))
+        self.assertLessEqual(
+            len(request.encode("utf-8")), interactive.CONTEXT_BUDGET_BYTES
+        )
 
     def test_turns_of_another_working_place_never_take_part(self) -> None:
         elsewhere = Transcript(
