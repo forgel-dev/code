@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""A stand-in engine for the whole-session delivery proof.
+
+It speaks only what the recorded engine contract permits
+(``docs/engine-contract.md``): it answers ``version``, ``tasks`` and ``status``
+with one JSON object, answers ``say`` while it works — printing one JSON object
+per line for the text, the actions and the file changes the agent produces —
+and closes the request with the envelope. A proposal keeps the request open and
+is answered on the request's own input as one JSON object on one line; only an
+accepted proposal is applied, a rejected one changes nothing.
+
+The scenario is deterministic and follows the owner's message, so one session
+exercises every behaviour the release audit has to observe. It is run as a child
+process exactly like the real ``forgel`` executable and is never imported by the
+client or by the tests.
+
+Scenario state, so the proof can see what happened:
+
+* ``DELIVERY_ENGINE_VERSION`` — the version the report states;
+* ``DELIVERY_SAY_LOG`` — one JSON record per request when it starts and ends,
+  carrying the request text the client sent;
+* ``DELIVERY_ANSWER_LOG`` — every proposal answer exactly as it arrived;
+* ``DELIVERY_OPEN_MARKER`` — present while a request is still being answered;
+* ``DELIVERY_APPLY_ROOT`` — the working place an accepted proposal is applied to.
+"""
+
+import json
+import os
+import sys
+import time
+
+VERSION = os.environ.get("DELIVERY_ENGINE_VERSION", "0.5.0")
+
+TASKS = [
+    {"id": "t-1", "state": "ready", "title": "open the entry point"},
+]
+
+RELEASE = {"version": "0.4.0", "state": "open"}
+
+# The reply that carries every construct the session draws as structure.
+MARKUP = [
+    "# Release notes\n\n",
+    "The entry point now reads `forgel-code` **structured** output with some\n",
+    "*emphasis* and a list.\n\n",
+    "- the heading is a heading\n",
+    "- the list is a list\n\n",
+    "```python\n",
+    "def greet(name):\n",
+    "    return 'hello ' + name\n",
+    "```\n\n",
+    "| name | kind  |\n",
+    "|:-----|------:|\n",
+    "| a    | first |\n",
+    "| b    | second |\n\n",
+    "> a quoted line of advice\n",
+]
+
+# What the first proposal changes, and the content an accepted proposal writes.
+TWO_FILES = [
+    {"file": "src/app.py", "added": ["print('hello')"], "removed": ["print('goodbye')"]},
+    {"file": "docs/readme.md", "added": ["the introduction"], "removed": []},
+]
+APPLIED = {
+    "src/app.py": "print('hello')\n",
+    "docs/readme.md": "the introduction\n",
+}
+
+ONE_FILE = [
+    {"file": "notes.md", "added": ["a note"], "removed": ["the old note"]},
+]
+
+
+def emit(payload):
+    sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
+    sys.stdout.flush()
+
+
+def record(name, payload):
+    path = os.environ.get(name)
+    if not path:
+        return
+    with open(path, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(payload, ensure_ascii=False) + "\n")
+        handle.flush()
+
+
+def value_of(argv, name):
+    for index, argument in enumerate(argv):
+        if argument == name and index + 1 < len(argv):
+            return argv[index + 1]
+        if argument.startswith(name + "="):
+            return argument.split("=", 1)[1]
+    return ""
+
+
+def mark_open(open_request):
+    path = os.environ.get("DELIVERY_OPEN_MARKER")
+    if path:
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(open_request)
+
+
+def mark_closed():
+    path = os.environ.get("DELIVERY_OPEN_MARKER")
+    if path:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+def apply(files, content):
+    """Apply an accepted proposal in the working place, as the agent would."""
+    root = os.environ.get("DELIVERY_APPLY_ROOT")
+    if not root:
+        return
+    for entry in files:
+        name = entry.get("file")
+        if not name or name not in content:
+            continue
+        target = os.path.join(root, name)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(target, "w", encoding="utf-8") as handle:
+            handle.write(content[name])
+
+
+def decide():
+    """Wait for the owner's answer to one proposal, exactly as the contract says."""
+    line = sys.stdin.readline() if sys.stdin is not None else ""
+    try:
+        answer = json.loads(line)
+    except ValueError:
+        answer = line.rstrip("\n")
+    record("DELIVERY_ANSWER_LOG", answer)
+    decision = answer.get("decision") if isinstance(answer, dict) else ""
+    if decision == "accept":
+        return True
+    if decision == "reject":
+        emit({"kind": "text", "text": "\nNothing was applied; the files stay as they were."})
+        return False
+    # Leaving a proposal undecided sends no answer at all: nothing is applied.
+    emit({"kind": "text", "text": "\nThe proposal was left undecided; nothing was applied."})
+    return False
+
+
+def inspect():
+    """Actions in order, each settling into its outcome, and an answer arriving."""
+    emit({"kind": "action", "tool": "read_file", "target": "src/entry.py",
+          "state": "running", "id": "a-1"})
+    time.sleep(0.3)
+    emit({"kind": "action", "tool": "read_file", "target": "src/entry.py",
+          "state": "done", "id": "a-1"})
+    emit({"kind": "action", "tool": "run_tests", "target": "tests/test_entry.py",
+          "state": "running", "id": "a-2"})
+    time.sleep(0.3)
+    emit({"kind": "action", "tool": "run_tests", "target": "tests/test_entry.py",
+          "state": "failed", "reason": "2 checks failed", "id": "a-2"})
+    # This action is never given an outcome: the session has to mark it as not
+    # completed when the request ends.
+    emit({"kind": "action", "tool": "search", "target": "docs",
+          "state": "running", "id": "a-3"})
+    emit({"kind": "text",
+          "text": "The entry point opens the settings file and hands it to the session. "})
+    time.sleep(3.0)
+    emit({"kind": "text", "text": "The tests around it still need work."})
+
+
+def write_it_down():
+    """A marked-up reply, then a proposed change the owner decides in the session."""
+    for piece in MARKUP:
+        emit({"kind": "text", "text": piece})
+    emit({"kind": "proposal", "id": "p-1", "files": TWO_FILES})
+    if decide():
+        apply(TWO_FILES, APPLIED)
+        emit({"kind": "text", "text": "\nThe change is applied and the conversation continues."})
+
+
+def change_the_notes():
+    """A proposal the owner rejects: nothing is applied and the session goes on."""
+    emit({"kind": "text", "text": "A small change to the notes.\n"})
+    emit({"kind": "proposal", "id": "p-2", "files": ONE_FILE})
+    if decide():
+        apply(ONE_FILE, {"notes.md": "a note\n"})
+        emit({"kind": "text", "text": "\nThe note is written."})
+
+
+def answer(argv):
+    request = value_of(argv, "--text")
+    record("DELIVERY_SAY_LOG", {"event": "start", "text": request, "time": time.time()})
+    mark_open(request)
+    message = request.split("\n", 1)[0]
+    if "inspect the entry point" in message:
+        inspect()
+    elif "write it down" in message:
+        write_it_down()
+    elif "change the notes" in message:
+        change_the_notes()
+    elif "keep going" in message:
+        emit({"kind": "text", "text": "Continuing the same conversation after the restart."})
+    elif "hello elsewhere" in message:
+        emit({"kind": "text", "text": "This working place has no earlier turns."})
+    else:
+        emit({"kind": "text", "text": "Understood."})
+    mark_closed()
+    record("DELIVERY_SAY_LOG", {"event": "end", "text": request, "time": time.time()})
+    emit({"ok": True})
+
+
+def main(argv):
+    if not argv:
+        emit({"ok": True})
+        return
+    command = argv[0]
+    if command == "version":
+        emit({"ok": True, "kind": "version", "text": VERSION, "version": VERSION})
+        return
+    if command == "tasks":
+        emit({"ok": True, "tasks": TASKS})
+        return
+    if command == "status":
+        emit({"ok": True, "release": RELEASE})
+        return
+    if command == "say":
+        answer(argv)
+        return
+    emit({"ok": True, "command": command})
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

@@ -3876,7 +3876,11 @@ class InteractiveSession:
                 runner.interrupt()
             self.paint()
             self.terminal.leave()
-            self._log_write(_message("left", self.lang) + "\n")
+            if not self.terminal.is_tty():
+                # A terminal is given back showing what it showed before the
+                # session, so the parting line belongs to a captured stream,
+                # which has no screen to keep.
+                self._log_write(_message("left", self.lang) + "\n")
         return 0
 
 
