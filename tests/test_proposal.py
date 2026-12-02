@@ -617,6 +617,26 @@ class UndecidedProposalTest(StreamCase):
         self.assertNotIn(message("proposal_title"), shown)
 
 
+class EndingDuringDecisionTest(StreamCase):
+    def test_ending_the_session_while_the_decision_waits_applies_nothing(self) -> None:
+        self.propose()
+        session = self.session("change those two files\n")
+
+        started = time.monotonic()
+        code = session.run()
+        elapsed = time.monotonic() - started
+
+        self.assertEqual(code, 0)
+        # The session ends without waiting for a decision it can no longer
+        # receive: no answer is sent, so nothing is applied.
+        self.assertLess(elapsed, 20.0)
+        self.assertEqual(self.answers(), [])
+        shown = "\n".join(session.composition.conversation(200))
+        self.assertIn(message("decision_ended"), shown)
+        self.assertNotIn("the change is applied", shown)
+        self.assertNotIn(message("decision_accepted") % 2, shown)
+
+
 class LargeProposalTest(StreamCase):
     def test_the_decision_is_reachable_before_every_line_is_shown(self) -> None:
         files = [

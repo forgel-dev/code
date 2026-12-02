@@ -393,6 +393,33 @@ class LiveActionTest(StreamCase):
         self.assertEqual(captured.count("src/app.py"), 1, captured)
         self.assertNotIn("running", captured)
 
+    def test_an_action_reported_once_appears_once_as_its_outcome(self) -> None:
+        self.script(
+            [
+                {"action": {"kind": "tool", "tool": "run_tests", "target": "tests/"}},
+                {"text": "the answer"},
+                {"final": {"ok": True}},
+            ]
+        )
+        session = self.session()
+        session.submit("run the checks")
+        self.assertTrue(session.wait_for_idle(20))
+
+        drawn = self.screen(session)
+        entries = [
+            line
+            for line in drawn.split("\n")
+            if line.startswith(screen.ACTION_MARKER)
+        ]
+        # One report is one entry, shown as its final outcome, and nothing the
+        # engine did not report appears beside it.
+        self.assertEqual(len(entries), 1, drawn)
+        self.assertIn("run_tests", entries[0])
+        self.assertIn("tests/", entries[0])
+        self.assertIn("done", entries[0])
+        self.assertNotIn("running", drawn)
+        self.assertIn("the answer", drawn)
+
     def test_a_request_of_many_actions_shows_all_of_them_in_order(self) -> None:
         self.script(
             [

@@ -1894,6 +1894,24 @@ MESSAGES = {
             "abierta para la siguiente solicitud."
         ),
     },
+    "decision_ended": {
+        "en": (
+            "nothing was applied: the proposal was left undecided because the "
+            "session ended."
+        ),
+        "ru": (
+            "ничего не применено: предложение осталось без решения, потому что "
+            "сеанс завершён."
+        ),
+        "fr": (
+            "rien n'a été appliqué : la proposition est restée sans décision "
+            "parce que la session s'est terminée."
+        ),
+        "es": (
+            "no se aplicó nada: la propuesta quedó sin decidir porque la sesión "
+            "terminó."
+        ),
+    },
     "decision_gone": {
         "en": "the agent is no longer waiting for it",
         "ru": "агент уже не ждёт его",
@@ -3184,6 +3202,18 @@ class InteractiveSession:
 
     def cancel_proposal(self) -> None:
         """Leave the proposal undecided: nothing is applied, the session stays."""
+        self.leave_undecided("decision_cancelled")
+
+    def abandon_proposal(self) -> None:
+        """Leave the proposal undecided because the session is ending."""
+        self.leave_undecided("decision_ended")
+
+    def leave_undecided(self, wording: str) -> None:
+        """Leave the pending proposal without an answer, stating why.
+
+        No answer is sent, so the change can never be applied: the request that
+        waits for one is stopped instead.
+        """
         with self.proposal_lock:
             pending = self.proposal
             self.proposal = None
@@ -3191,12 +3221,10 @@ class InteractiveSession:
             return
         runner = self.worker
         if runner is not None and runner.running():
-            # No answer is sent, so the change can never be applied: the
-            # request that waits for one is stopped instead.
             runner.interrupt()
         self.sync_work()
         self.mark_decision(pending, "undecided")
-        self.notice(_message("decision_cancelled", self.lang), masked=False)
+        self.notice(_message(wording, self.lang), masked=False)
 
     def proposal_failure(self) -> None:
         """State that a proposal the failed request carried is not accepted."""
@@ -3575,6 +3603,26 @@ class InteractiveSession:
             time.sleep(0.01)
         return False
 
+    def end_requests(self, timeout: float = 60.0, interval: float = 0.05) -> None:
+        """End the session without taking a decision it can no longer take.
+
+        The requests already accepted are given their answer. A proposal that
+        still waits for the owner's decision is left undecided: no answer is
+        sent, so the change is never applied, and the request waiting for that
+        answer is stopped instead of holding the session open.
+        """
+        deadline = time.monotonic() + timeout
+        while True:
+            if self.pending_proposal() is not None:
+                self.abandon_proposal()
+            runner = self.worker
+            if self.leave_requested and runner is not None and runner.running():
+                # Leaving ends the session at once: nothing further is sent.
+                runner.interrupt()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or self.wait_for_idle(min(interval, remaining)):
+                return
+
     # -- requests -------------------------------------------------------
 
     def show_plan(self, payload: Dict[str, Any]) -> None:
@@ -3819,11 +3867,9 @@ class InteractiveSession:
                 # Leaving ends the session at once: nothing further is sent.
                 with self.queue_lock:
                     self.queued.clear()
-                runner = self.worker
-                if runner is not None and runner.running():
-                    runner.interrupt()
-            # A message already accepted is answered before the input closes.
-            self.wait_for_idle(60)
+            # A message already accepted is answered before the input closes, and
+            # a decision the session can no longer take leaves nothing applied.
+            self.end_requests()
             self.stopped = True
             runner = self.worker
             if runner is not None and runner.running():
