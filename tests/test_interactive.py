@@ -268,6 +268,72 @@ class FailureTest(InteractiveCase):
         self.assertIn("t-1", text)
 
 
+class EngineTroubleTest(InteractiveCase):
+    """An engine that cannot be confirmed never closes the session."""
+
+    def engine_reporting(self, version: str) -> Path:
+        """An engine that reports ``version`` and answers anything else."""
+        script = self.home / "versioned_engine.py"
+        script.write_text(
+            "import json\n"
+            "import sys\n"
+            "if sys.argv[1:2] == ['version']:\n"
+            "    print(json.dumps({'ok': True, 'version': %r}))\n"
+            "else:\n"
+            "    print(json.dumps({'ok': True, 'reply': 'the agent answered'}))\n"
+            % version,
+            encoding="utf-8",
+        )
+        launcher = self.home / "versioned-forgel"
+        launcher.write_text(
+            "#!/bin/sh\nexec %s %s \"$@\"\n"
+            % (shlex.quote(sys.executable), shlex.quote(str(script))),
+            encoding="utf-8",
+        )
+        launcher.chmod(0o755)
+        return launcher
+
+    def test_a_missing_engine_keeps_the_session_open_and_accepting_input(self) -> None:
+        engine = Engine(str(self.home / "no-such-forgel"), 5)
+        out = io.StringIO()
+
+        code = interactive.run(
+            engine=engine,
+            store=self.store,
+            out=out,
+            inp=io.StringIO("first message\nsecond message\n"),
+        )
+        text = out.getvalue()
+
+        self.assertEqual(code, 0, text)
+        self.assertIn("requires the `forgel` engine", text)
+        self.assertIn("install.sh", text)
+        self.assertIn("session ended", text)
+        # The session stayed open: a later message is accepted and the failure
+        # is stated again instead of the session ending on the first one.
+        self.assertGreaterEqual(text.count("could not be started"), 3)
+
+    def test_a_too_old_engine_keeps_the_session_open_and_accepting_input(
+        self,
+    ) -> None:
+        engine = Engine(str(self.engine_reporting("0.0.1")), 5)
+        out = io.StringIO()
+
+        code = interactive.run(
+            engine=engine,
+            store=self.store,
+            out=out,
+            inp=io.StringIO("first message\nsecond message\n"),
+        )
+        text = out.getvalue()
+
+        self.assertEqual(code, 0, text)
+        self.assertIn("reports 0.0.1", text)
+        self.assertIn("install.sh", text)
+        self.assertIn("session ended", text)
+        self.assertGreaterEqual(text.count("reports 0.0.1"), 3)
+
+
 class ClarifyTest(InteractiveCase):
     def test_several_matching_actions_ask_for_clarification(self) -> None:
         _, text = self.run_session(["accept and rework t-1"])

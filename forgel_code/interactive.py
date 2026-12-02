@@ -2886,6 +2886,12 @@ class InteractiveSession:
         self.proposal: Optional[Dict[str, Any]] = None
         self.proposal_lock = threading.Lock()
         self.decided = False
+        # Whether the engine answered a supported version. A session opened on
+        # an engine that could not be confirmed still runs: the failure is
+        # stated in the session, and every later request retries the
+        # confirmation instead of ending the session.
+        self.engine_ready = True
+        self.startup_failure: Optional[str] = None
 
     # -- output ---------------------------------------------------------
 
@@ -3292,11 +3298,28 @@ class InteractiveSession:
 
     # -- engine ---------------------------------------------------------
 
+    def confirm_engine(self) -> bool:
+        """Confirm a supported engine, stating an actionable failure when not.
+
+        A session that could not confirm its engine stays open: the owner reads
+        what happened and what to do next, keeps typing, and a later request
+        retries the confirmation instead of the session ending.
+        """
+        if self.engine_ready:
+            return True
+        try:
+            compat.confirm(self.engine)
+        except EngineError as exc:
+            self.notice(redact(exc.message), state=FAILED)
+            return False
+        self.engine_ready = True
+        return True
+
     def call(
         self, argv: Sequence[str], quiet: bool = False
     ) -> Optional[Dict[str, Any]]:
         """One engine command; a failure is shown and the session continues."""
-        if self.stopped:
+        if self.stopped or not self.confirm_engine():
             return None
         try:
             return self.engine.run(argv)
@@ -3333,6 +3356,10 @@ class InteractiveSession:
         text when the engine is briefly unreachable.
         """
         if self.stopped:
+            return None
+        if not self.engine_ready:
+            # The startup failure is already stated and each request retries it;
+            # an unconfirmed engine is not asked again by a background refresh.
             return None
         try:
             return self.read_state()
@@ -3373,6 +3400,9 @@ class InteractiveSession:
         if self.active or (
             self.worker_thread is not None and self.worker_thread.is_alive()
         ):
+            return
+        if not self.engine_ready:
+            # No background read of an engine that was never confirmed.
             return
         try:
             lines = self.read_state()
@@ -3577,6 +3607,8 @@ class InteractiveSession:
 
     def answer(self, text: str) -> Optional[stream.Result]:
         """Read one agent answer event by event, until it ends."""
+        if not self.confirm_engine():
+            return None
         runner = stream.Runner(
             self.engine,
             self.command("say", text=text),
@@ -3753,6 +3785,12 @@ class InteractiveSession:
     def run(self) -> int:
         """Open the interactive session and keep it open until the owner leaves."""
         self.terminal.enter()
+        if self.startup_failure:
+            # An engine that is missing, too old, refusing, slow or unreadable
+            # does not close the session: what happened and what to do next is
+            # stated, and the next message is accepted as usual.
+            self.notice(redact(self.startup_failure), state=FAILED)
+            self.startup_failure = None
         self.refresh(force=True, quiet=True)
         self.paint()
         if not self.terminal.is_tty():
@@ -3804,17 +3842,18 @@ def run(
 ) -> int:
     """Open the interactive session and keep it open until the owner leaves."""
     engine = engine if engine is not None else default_engine()
-    # The same confirmation a one-shot command performs: no prompt opens on an
-    # engine that is missing, older than the minimum, or unconfirmable.
-    try:
-        compat.confirm(engine)
-    except EngineError as exc:
-        print(exc.message, file=sys.stderr)
-        return exc.returncode or 1
     session = InteractiveSession(
         engine,
         store if store is not None else Session(),
         out if out is not None else sys.stdout,
         inp if inp is not None else sys.stdin,
     )
+    # The same confirmation a one-shot command performs. Unlike a one-shot
+    # command, the session stays open: it states the failure and keeps taking
+    # input, and the next request retries the confirmation.
+    try:
+        compat.confirm(engine)
+    except EngineError as exc:
+        session.engine_ready = False
+        session.startup_failure = exc.message
     return session.run()
