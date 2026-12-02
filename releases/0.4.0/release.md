@@ -6,7 +6,7 @@
 - Release train: `20261130193855901074_forgel-code-interactive-agent-environment-with-c`
 - Preset: python
 - Version files: none
-- GitHub release: pending
+- GitHub release: https://github.com/forgel-dev/code/releases/tag/v0.4.0
 
 ## Tasks
 
