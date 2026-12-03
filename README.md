@@ -260,6 +260,16 @@ formatted as soon as it is complete, and markup that does not form a construct
 is shown as the text it was written as. The output of the parameterised
 commands and of scripted usage stays plain text.
 
+A file change written in an answer is drawn as a diff. Each file it touches is
+named above the lines the change writes for it, and those lines follow in the
+order they were written, each keeping the marker it was written with: `+` for a
+line it adds, `-` for a line it removes and a blank marker for a line it keeps
+as context. Added, removed and unchanged lines therefore stay apart in a
+terminal that shows no colour. The content of every line is shown as it was
+written, the change is a delimited region of its own, separated from the prose
+around it, and a line wider than the window continues on the next row. A change
+that cannot be read as one is shown as the text it was written as.
+
 While the agent works, the session lists what it does. Every action the agent
 performs appears as its own entry while the request is still running, in the
 order the actions happen: the entry names the action, what it acted on and how

@@ -36,6 +36,25 @@ QUOTE = "quote"
 RULE = "rule"
 TABLE = "table"
 FENCE = "fence"
+DIFF = "diff"  # a file change, shown as the diff it is written as
+
+# The markers a change writes at the start of a line: the line it adds, the
+# line it removes and the line it keeps as context for the two.
+ADDED = "+"
+REMOVED = "-"
+CONTEXT = " "
+
+# The languages under which a fenced block declares itself a file change.
+CHANGE_LANGUAGES = frozenset(
+    ("diff", "patch", "udiff", "gitdiff", "git-diff", "file-change")
+)
+
+# What a change opens with, so a block that does not declare itself one is
+# still read as a change and ordinary prose or code is never turned into one.
+_GIT_HEADER = "diff --git "
+_OLD_HEADER = "--- "
+_NEW_HEADER = "+++ "
+_HUNK = "@@"
 
 # The kinds of a token of fenced code.
 PLAIN = "plain"
@@ -97,6 +116,8 @@ class Block:
         header: Optional[Sequence[Sequence[Span]]] = None,
         align: Optional[Sequence[str]] = None,
         rows: Optional[Sequence[Sequence[Sequence[Span]]]] = None,
+        files: Optional[Sequence[str]] = None,
+        change: Optional[Sequence[Tuple[str, str]]] = None,
     ) -> None:
         self.kind = kind
         # A paragraph's own lines and a heading's one line.
@@ -116,6 +137,12 @@ class Block:
         self.align: List[str] = list(align or ())
         self.rows: List[List[List[Span]]] = [
             [list(cell) for cell in row] for row in (rows or ())
+        ]
+        # A change: the files it touches and its own lines, each with the
+        # marker it was written with, in the order it wrote them.
+        self.files: List[str] = list(files or ())
+        self.change: List[Tuple[str, str]] = [
+            (str(marker), str(text)) for marker, text in (change or ())
         ]
 
 
@@ -151,6 +178,10 @@ def _blocks(lines: Sequence[str], depth: int) -> List[Block]:
             block, index = _fence(lines, index, fence)
             blocks.append(block)
             continue
+        if _opens_change(lines, index):
+            block, index = _change_block(lines, index)
+            blocks.append(block)
+            continue
         heading = _HEADING.match(line)
         if heading is not None:
             blocks.append(
@@ -183,9 +214,12 @@ def _blocks(lines: Sequence[str], depth: int) -> List[Block]:
     return blocks
 
 
-def _starts_block(line: str) -> bool:
-    """Whether ``line`` opens a construct of its own rather than prose."""
+def _starts_block(lines: Sequence[str], index: int) -> bool:
+    """Whether the line at ``index`` opens a construct of its own, not prose."""
+    line = lines[index]
     if not line.strip():
+        return True
+    if _opens_change(lines, index):
         return True
     return any(
         pattern.match(line) is not None
@@ -200,7 +234,7 @@ def _paragraph(lines: Sequence[str], index: int) -> Tuple[Block, int]:
     text in the order it was written, and no line is joined into another.
     """
     kept: List[List[Span]] = []
-    while index < len(lines) and not _starts_block(lines[index]):
+    while index < len(lines) and not _starts_block(lines, index):
         kept.append(inline(lines[index]))
         index += 1
     return Block(PARAGRAPH, lines=kept), index
@@ -236,10 +270,132 @@ def _fence(lines: Sequence[str], index: int, match: "re.Match[str]") -> Tuple[Bl
     if code and not code[-1]:
         # The newline that ends the last line of code is not a line of its own.
         code.pop()
+    language = match.group("language")
+    change = read_change(code, language)
+    if change is not None:
+        # A block that declares itself a change, or whose own lines are one,
+        # is a diff rather than code, from the fence that opens it.
+        return change, index
+    return Block(FENCE, code=code, language=language, closed=closed), index
+
+
+# -- reading a file change ----------------------------------------------
+
+
+def is_change(language: str) -> bool:
+    """Whether a block declaring ``language`` declares itself a file change."""
+    return language.strip().lower() in CHANGE_LANGUAGES
+
+
+def read_change(code: Sequence[str], language: str = "") -> Optional[Block]:
+    """The file change ``code`` is written as, or nothing when it is not one.
+
+    A block that declares itself a change is read line by line, so its drawing
+    begins with the fence that opens it. Anything else is read as a change only
+    from the headers a change opens with, so code and prose are never turned
+    into one; a line a change never writes leaves the block as it was written.
+    """
+    files: List[str] = []
+    rows: List[Tuple[str, str]] = []
+    opened = False
+    previous = False
+    for line in code:
+        if line.startswith(_GIT_HEADER):
+            opened = True
+            _keep_file(files, _git_name(line[len(_GIT_HEADER):]))
+            continue
+        if line.startswith(_OLD_HEADER):
+            previous = True
+            _keep_file(files, _header_name(line[4:]))
+            continue
+        if line.startswith(_NEW_HEADER):
+            # A change names the file it writes beside the one it leaves
+            # behind; one header alone is not a change.
+            opened = opened or previous
+            _keep_file(files, _header_name(line[4:]))
+            continue
+        if line.startswith(_HUNK):
+            continue
+        marker = line[:1]
+        if marker in (ADDED, REMOVED):
+            rows.append((marker, line[1:]))
+            continue
+        if marker == CONTEXT:
+            rows.append((CONTEXT, line[1:]))
+            continue
+        if not line:
+            # A change writes an empty line as one it keeps as context.
+            rows.append((CONTEXT, ""))
+            continue
+        if is_change(language):
+            # A change declares itself one, so a line of it that is not a
+            # marker stays the text it was written as rather than the whole
+            # change becoming code.
+            rows.append((CONTEXT, line))
+            continue
+        return None
+    if not opened and not is_change(language):
+        return None
+    return Block(DIFF, files=files, change=rows, language=language)
+
+
+def _keep_file(files: List[str], name: str) -> None:
+    """Keep one file a change touches once, where the change first names it."""
+    if not name or name == "/dev/null" or (files and files[-1] == name):
+        return
+    files.append(name)
+
+
+def _header_name(text: str) -> str:
+    """The file one header of a change names, without its date."""
+    return _plain_name(re.split(r"\t| {2,}", text)[0])
+
+
+def _git_name(text: str) -> str:
+    """The file a git change names, the name it has after the change."""
+    parts = [part for part in text.split(" ") if part]
+    return _plain_name(parts[-1]) if parts else ""
+
+
+def _plain_name(name: str) -> str:
+    """A file name as the reader knows it, without the prefix a change adds."""
+    kept = name.strip()
+    for prefix in ("a/", "b/"):
+        if kept.startswith(prefix):
+            return kept[len(prefix):]
+    return kept
+
+
+def _opens_change(lines: Sequence[str], index: int) -> bool:
+    """Whether a file change, rather than prose, opens at ``index``."""
+    line = lines[index]
+    if line.startswith(_GIT_HEADER):
+        return True
     return (
-        Block(FENCE, code=code, language=match.group("language"), closed=closed),
-        index,
+        line.startswith(_OLD_HEADER)
+        and index + 1 < len(lines)
+        and lines[index + 1].startswith(_NEW_HEADER)
     )
+
+
+def _change_line(line: str) -> bool:
+    """Whether ``line`` is one a file change writes."""
+    if line.startswith((_GIT_HEADER, _OLD_HEADER, _NEW_HEADER, _HUNK)):
+        return True
+    return line[:1] in (ADDED, REMOVED, CONTEXT)
+
+
+def _change_block(lines: Sequence[str], index: int) -> Tuple[Block, int]:
+    """A file change written in the reply itself, and where it ends."""
+    end = index
+    while end < len(lines) and _change_line(lines[end]):
+        end += 1
+    block = read_change(lines[index:end])
+    if block is not None:
+        return block, end
+    # The markers of a change that is not one stay the text they were written
+    # as, so nothing the answer said is dropped.
+    return Block(PARAGRAPH, lines=[inline(line) for line in lines[index:end]]), end
 
 
 def _quote(lines: Sequence[str], index: int, depth: int) -> Tuple[Block, int]:

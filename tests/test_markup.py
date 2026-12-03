@@ -300,6 +300,243 @@ class StreamingTest(unittest.TestCase):
         )
 
 
+CHANGE = """\
+--- a/src/app.py
++++ b/src/app.py
+@@ -1,4 +1,5 @@
+ import os
+-print('goodbye')
++print('hello')
++print('world')
+ the end
+"""
+
+
+class FileChangeTest(unittest.TestCase):
+    """A file change in an answer, drawn as the diff it is written as."""
+
+    def rows(self, text: str, width: int = 60) -> list:
+        """The drawn lines of a change, without its delimiters or its file."""
+        lines = plain(screen.reply_lines(text, width, markup.MARKUP))
+        start = next(
+            index
+            for index, line in enumerate(lines)
+            if line.startswith(screen.FENCE_OPEN)
+        )
+        stop = max(
+            index
+            for index, line in enumerate(lines)
+            if line.startswith(screen.FENCE_CLOSE)
+        )
+        return [
+            line
+            for line in lines[start + 1:stop]
+            if not line.startswith(screen.CODE_INDENT + screen.DIFF_FILE)
+        ]
+
+    def test_a_change_in_an_answer_is_drawn_as_its_diff(self) -> None:
+        shown = "\n".join(plain(screen.reply_lines(CHANGE, 60, markup.MARKUP)))
+        self.assertIn(screen.FENCE_OPEN, shown)
+        self.assertIn("src/app.py", shown)
+        self.assertNotIn("@@", shown)
+        self.assertNotIn("--- a/", shown)
+        self.assertNotIn("+++ b/", shown)
+
+    def test_the_files_it_touches_are_named(self) -> None:
+        shown = "\n".join(plain(screen.reply_lines(CHANGE, 60, markup.MARKUP)))
+        self.assertEqual(shown.count("src/app.py"), 1)
+
+    def test_its_lines_keep_the_order_they_were_written_in(self) -> None:
+        rows = self.rows(CHANGE)
+        self.assertEqual(
+            rows,
+            [
+                screen.CODE_INDENT + "  import os",
+                screen.CODE_INDENT + "- print('goodbye')",
+                screen.CODE_INDENT + "+ print('hello')",
+                screen.CODE_INDENT + "+ print('world')",
+                screen.CODE_INDENT + "  the end",
+            ],
+        )
+
+    def test_added_removed_and_kept_lines_are_told_apart_without_colour(self) -> None:
+        rows = self.rows(CHANGE)
+        added = [row for row in rows if "print('hello')" in row][0]
+        removed = [row for row in rows if "print('goodbye')" in row][0]
+        kept = [row for row in rows if "the end" in row][0]
+        self.assertTrue(added.startswith(screen.CODE_INDENT + screen.DIFF_ADDED))
+        self.assertTrue(removed.startswith(screen.CODE_INDENT + screen.DIFF_REMOVED))
+        self.assertTrue(kept.startswith(screen.CODE_INDENT + screen.DIFF_CONTEXT))
+        self.assertFalse(kept.startswith(screen.CODE_INDENT + screen.DIFF_ADDED))
+        self.assertNotIn("\x1b", "\n".join(screen.reply_lines(CHANGE, 60, markup.MARKUP)))
+
+    def test_the_content_of_every_line_is_what_the_answer_wrote(self) -> None:
+        rows = self.rows(CHANGE)
+        written = [line for line in CHANGE.split("\n")[3:]]
+        for row, line in zip(rows, written):
+            self.assertEqual(row[len(screen.CODE_INDENT) + 2:], line[1:])
+
+    def test_a_block_that_declares_itself_a_change_is_a_diff(self) -> None:
+        text = "```diff\n" + CHANGE + "```\n"
+        rows = self.rows(text)
+        self.assertEqual(rows, self.rows(CHANGE))
+        shown = plain(screen.reply_lines(text, 60, markup.MARKUP))[0]
+        self.assertTrue(shown.startswith(screen.FENCE_OPEN + " diff "), shown)
+
+    def test_a_line_a_change_does_not_write_stays_as_written(self) -> None:
+        text = (
+            "```diff\nindex abc..def 100644\n--- a/x.py\n+++ b/x.py\n"
+            "@@ -1 +1 @@\n-old\n+new\n```\n"
+        )
+        lines = plain(screen.reply_lines(text, 60, markup.MARKUP))
+        shown = "\n".join(lines)
+        self.assertTrue(lines[0].startswith(screen.FENCE_OPEN + " diff "), lines)
+        self.assertIn("index abc..def 100644", shown)
+        self.assertIn(screen.DIFF_FILE + "x.py", shown)
+        self.assertIn(screen.CODE_INDENT + screen.DIFF_ADDED + " new", shown)
+
+    def test_a_line_wider_than_the_window_is_kept_whole(self) -> None:
+        line = "value = " + "1" * 50
+        text = "--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-" + line + "\n+x\n"
+        rows = self.rows(text, 30)
+        start = next(
+            index
+            for index, row in enumerate(rows)
+            if row.startswith(screen.CODE_INDENT + screen.DIFF_REMOVED)
+        )
+        removed = [rows[start]]
+        for row in rows[start + 1:]:
+            if row.startswith(screen.CODE_INDENT + screen.DIFF_ADDED):
+                break
+            removed.append(row)
+        self.assertGreater(len(removed), 1)
+        content = removed[0][len(screen.CODE_INDENT) + 2:]
+        content += "".join(row[len(screen.CODE_INDENT):] for row in removed[1:])
+        self.assertEqual(content, line)
+        for row in rows:
+            self.assertLessEqual(screen.cell_width(row), 30, row)
+
+    def test_a_change_never_merges_into_the_prose_around_it(self) -> None:
+        text = "before\n\n" + CHANGE + "\nafter\n"
+        lines = plain(screen.reply_lines(text, 60, markup.MARKUP))
+        self.assertEqual(lines[0], "before")
+        self.assertEqual(lines[1], "")
+        self.assertTrue(lines[2].startswith(screen.FENCE_OPEN))
+        self.assertTrue(lines[3].startswith(screen.CODE_INDENT + screen.DIFF_FILE))
+        self.assertEqual(lines[-2], "")
+        self.assertTrue(lines[-3].startswith(screen.FENCE_CLOSE))
+        self.assertEqual(lines[-1], "after")
+
+    def test_a_change_in_a_quote_is_drawn_inside_the_quote(self) -> None:
+        quoted = "\n".join("> " + line for line in CHANGE.split("\n"))
+        lines = plain(screen.reply_lines(quoted, 60, markup.MARKUP))
+        self.assertTrue(
+            all(line.startswith(screen.QUOTE_MARK) for line in lines), lines
+        )
+        self.assertIn("src/app.py", "\n".join(lines))
+        self.assertTrue(
+            any(screen.DIFF_ADDED in line for line in lines),
+            lines,
+        )
+
+    def test_a_change_of_several_files_names_each_of_them(self) -> None:
+        second = (
+            "--- a/docs/notes.md\n+++ b/docs/notes.md\n"
+            "@@ -1 +1 @@\n- old\n+ new\n"
+        )
+        lines = plain(screen.reply_lines(CHANGE + second, 60, markup.MARKUP))
+        names = [line for line in lines if screen.DIFF_FILE in line]
+        self.assertEqual(
+            names,
+            [
+                screen.CODE_INDENT + screen.DIFF_FILE + "src/app.py",
+                screen.CODE_INDENT + screen.DIFF_FILE + "docs/notes.md",
+            ],
+        )
+
+    def test_a_new_file_is_named_by_the_name_it_gets(self) -> None:
+        text = "--- /dev/null\n+++ b/src/new.py\n@@ -0,0 +1 @@\n+print('new')\n"
+        lines = plain(screen.reply_lines(text, 60, markup.MARKUP))
+        names = [line for line in lines if screen.DIFF_FILE in line]
+        self.assertEqual(names, [screen.CODE_INDENT + screen.DIFF_FILE + "src/new.py"])
+
+    def test_a_header_with_no_change_stays_as_it_was_written(self) -> None:
+        text = "--- a/src/app.py\nand then the sentence goes on\n"
+        shown = "\n".join(plain(screen.reply_lines(text, 60, markup.MARKUP)))
+        self.assertIn("--- a/src/app.py", shown)
+        self.assertIn("and then the sentence goes on", shown)
+        self.assertNotIn(screen.DIFF_FILE, shown)
+
+    def test_a_settled_change_stays_drawn_in_the_conversation(self) -> None:
+        labels = dict.fromkeys(("dialog", "answer", "state", "you"), "area")
+        comp = screen.Composition(labels, markup.MARKUP)
+        comp.add_owner("change it")
+        comp.add_answer()
+        comp.append_text("```diff\n" + CHANGE + "```\n")
+        comp.finish(screen.DONE)
+        shown = "\n".join(comp.conversation(60))
+        self.assertIn("src/app.py", shown)
+        self.assertIn(
+            screen.CODE_INDENT + screen.DIFF_ADDED + " print('hello')", shown
+        )
+        self.assertNotIn("@@", shown)
+
+    def test_a_change_is_laid_out_again_for_a_new_width(self) -> None:
+        narrow = plain(screen.reply_lines(CHANGE, 24, markup.MARKUP))
+        wide = plain(screen.reply_lines(CHANGE, 60, markup.MARKUP))
+        for row in narrow:
+            self.assertLessEqual(screen.cell_width(row), 24, row)
+        for row in wide:
+            self.assertLessEqual(screen.cell_width(row), 60, row)
+        self.assertIn("src/app.py", "\n".join(narrow))
+        self.assertIn("print('hello')", "\n".join(wide))
+
+
+class ArrivingChangeTest(unittest.TestCase):
+    """What the reader sees of a change while the answer is still arriving."""
+
+    TEXT = "```diff\n" + CHANGE + "```\n"
+
+    def test_a_change_is_drawn_as_a_diff_from_the_fence_that_opens_it(self) -> None:
+        for end in range(len("```diff\n"), len(self.TEXT) + 1):
+            lines = plain(screen.reply_lines(self.TEXT[:end], 60, markup.MARKUP))
+            self.assertTrue(lines[0].startswith(screen.FENCE_OPEN), self.TEXT[:end])
+            self.assertTrue(lines[-1].startswith(screen.FENCE_CLOSE), self.TEXT[:end])
+
+    def test_the_lines_that_arrived_never_change_once_they_are_drawn(self) -> None:
+        settled = FileChangeTest().rows(self.TEXT)
+        for end in range(len("```diff\n"), len(self.TEXT) + 1):
+            if not self.TEXT[:end].endswith("\n"):
+                # A line still arriving may still grow into what it will be.
+                continue
+            arrived = FileChangeTest().rows(self.TEXT[:end])
+            self.assertEqual(arrived, settled[:len(arrived)], self.TEXT[:end])
+
+    def test_the_files_name_never_changes_once_it_is_drawn(self) -> None:
+        for end in range(len("```diff\n"), len(self.TEXT) + 1):
+            if not self.TEXT[:end].endswith("\n"):
+                continue
+            shown = plain(screen.reply_lines(self.TEXT[:end], 60, markup.MARKUP))
+            names = [line for line in shown if screen.DIFF_FILE in line]
+            for name in names:
+                self.assertEqual(
+                    name, screen.CODE_INDENT + screen.DIFF_FILE + "src/app.py"
+                )
+
+    def test_a_settled_change_is_drawn_as_the_completed_answer(self) -> None:
+        labels = {"dialog": "dialog", "answer": "answer", "state": "state", "you": "you"}
+        comp = screen.Composition(labels, markup.MARKUP)
+        comp.add_answer()
+        for end in range(0, len(self.TEXT), 5):
+            comp.append_text(self.TEXT[end:end + 5])
+            comp.answer_lines(60)
+        comp.finish(screen.DONE)
+        self.assertEqual(
+            comp.answer_lines(60),
+            screen.reply_lines(self.TEXT, 60, markup.MARKUP),
+        )
+
+
 class CompositionPresentationTest(unittest.TestCase):
     LABELS = {
         "dialog": "dialog",

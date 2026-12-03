@@ -45,10 +45,13 @@ ACTION_NOT_COMPLETED = "not_completed"
 # What an action entry starts with, so it reads as its own kind of content.
 ACTION_MARKER = "•"
 
-# The markers a line of a proposal carries, so added and removed content stay
-# distinguishable in a terminal that shows no colour at all.
-DIFF_ADDED = "+"
-DIFF_REMOVED = "-"
+# The markers a line of a change carries, so what it adds, what it removes and
+# what it keeps as context stay distinguishable in a terminal that shows no
+# colour at all.
+DIFF_ADDED = markup.ADDED
+DIFF_REMOVED = markup.REMOVED
+DIFF_CONTEXT = markup.CONTEXT
+DIFF_FILE = "▸ "
 
 # How many rows of one file's diff are shown before the rest is stated.
 PROPOSAL_PREVIEW_ROWS = 8
@@ -135,6 +138,14 @@ SPAN_CODES = {
     markup.NUMBER: "36",
 }
 
+# The styling that carries a line of a change where the terminal shows it; the
+# markers carry the same distinction where it does not.
+DIFF_CODES = {
+    markup.ADDED: "32",
+    markup.REMOVED: "31",
+    markup.CONTEXT: "",
+}
+
 # What carries a construct where no styling is available: the structure of a
 # formatted reply stays readable from characters alone.
 BULLET = "• "
@@ -205,6 +216,8 @@ def block_lines(block: "markup.Block", width: int, style: str) -> List[str]:
         return table_lines(block, width, style)
     if block.kind == markup.FENCE:
         return fence_lines(block, width, style)
+    if block.kind == markup.DIFF:
+        return diff_lines(block, width, style)
     return []
 
 
@@ -346,6 +359,45 @@ def fence_lines(block: "markup.Block", width: int, style: str) -> List[str]:
             lines.append(CODE_INDENT + _render(row, style))
     lines.append(styled(bottom, "2", style))
     return lines
+
+
+def diff_lines(block: "markup.Block", width: int, style: str) -> List[str]:
+    """A file change as a delimited diff of its files and its own lines.
+
+    Each file the change touches is named above its lines, and every line is
+    drawn under the marker the change wrote it with, so what is added, what is
+    removed and what is kept as context stay apart on a terminal without
+    colour. No character of a line is rewritten and a line wider than the
+    window continues on the next row instead of being cut.
+    """
+    head = FENCE_OPEN
+    if block.language:
+        head += " " + block.language + " "
+    head += RULE * max(0, width - cell_width(head))
+    bottom = FENCE_CLOSE + RULE * max(0, width - 1)
+    lines = [styled(head, "2", style)]
+    room = max(1, width - cell_width(CODE_INDENT))
+    for name in block.files:
+        lines.extend(_marked_rows(DIFF_FILE, name, "1", room, style))
+    for marker, text in block.change:
+        lines.extend(
+            _marked_rows(marker + " ", text, DIFF_CODES.get(marker, ""), room, style)
+        )
+    lines.append(styled(bottom, "2", style))
+    return lines
+
+
+def _marked_rows(
+    mark: str, text: str, code: str, room: int, style: str
+) -> List[str]:
+    """One marked line of a change as the rows it takes under its marker."""
+    characters = [(character, code) for character in mark + text]
+    out: List[str] = []
+    for row in _rows_of(characters, room, words=False) or [[]]:
+        while row and row[-1][0] == " ":
+            row = row[:-1]
+        out.append(CODE_INDENT + _render(row, style))
+    return out
 
 
 def plain_spans(spans: Sequence["markup.Span"]) -> str:
