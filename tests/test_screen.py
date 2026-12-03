@@ -67,7 +67,7 @@ class CompositionTest(unittest.TestCase):
         self.assertLessEqual(cursor[0], len(lines) - 1)
         self.assertIn("line 11", lines[cursor[0]])
 
-    def test_the_view_holds_the_newest_content_and_the_journal_keeps_the_rest(self) -> None:
+    def test_moving_back_and_returning_to_the_live_tail(self) -> None:
         comp = composition()
         for index in range(20):
             comp.add_owner("message %d" % index)
@@ -75,11 +75,17 @@ class CompositionTest(unittest.TestCase):
         live, _cursor = comp.frame(40, 14, "", "forgel> ", 0)
         self.assertIn("message 19", "\n".join(live))
         self.assertNotIn("you message 0", "\n".join(live))
-        # Everything written before stays in the dialog, in the order it
-        # happened: the terminal keeps it in its own scrollback.
+        # Moving back reads rows the session already wrote, in the terminal's
+        # own scrollback: every one of them is still there, once, in the order
+        # it happened.
         kept = "\n".join(comp.conversation(40))
         positions = [kept.index("you message %d" % index) for index in range(20)]
         self.assertEqual(positions, sorted(positions))
+        self.assertEqual(kept.count("you message 0"), 1)
+        # The live tail is where the newest content is, and composing it again
+        # leaves it exactly as it was.
+        again, _cursor = comp.frame(40, 14, "", "forgel> ", 0)
+        self.assertEqual(again, live)
 
     def test_the_newest_content_is_shown_at_the_live_position(self) -> None:
         comp = composition()

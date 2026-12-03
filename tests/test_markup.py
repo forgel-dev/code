@@ -336,7 +336,7 @@ class CompositionPresentationTest(unittest.TestCase):
         comp.finish(screen.DONE)
         self.assertIn("**ready**", "\n".join(comp.conversation(60)))
 
-    def test_an_earlier_answer_stays_formatted_in_the_journal(self) -> None:
+    def test_scrolling_back_keeps_an_earlier_answer_formatted(self) -> None:
         comp = screen.Composition(dict(self.LABELS), markup.MARKUP)
         comp.add_owner("first")
         comp.add_answer()
@@ -345,6 +345,14 @@ class CompositionPresentationTest(unittest.TestCase):
         for index in range(10):
             comp.add_owner("later message %d" % index)
         comp.set_work(["state: idle"])
+        # The answer is drawn once, formatted, and stays that way in the rows
+        # the terminal keeps for scrolling back over.
+        written: list = []
+        screen.LogPainter(written.append, 40).paint(comp)
+        drawn = "".join(written)
+        self.assertIn(screen.HEADING_MARK + "Title", drawn)
+        self.assertIn(screen.BULLET + "one", drawn)
+        self.assertNotIn("# Title", drawn)
         shown = "\n".join(comp.conversation(40))
         self.assertIn(screen.HEADING_MARK + "Title", shown)
         self.assertIn(screen.BULLET + "one", shown)

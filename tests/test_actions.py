@@ -237,7 +237,7 @@ class EntryTest(unittest.TestCase):
         for reported in ("read_file", "src/app.py", "no such file"):
             self.assertIn(reported, drawn)
 
-    def test_an_incoming_entry_is_written_after_what_was_shown(self) -> None:
+    def test_an_incoming_entry_does_not_move_a_scrolled_back_view(self) -> None:
         comp = composition()
         written: list = []
         painter = screen.LogPainter(written.append, 40)
@@ -245,15 +245,19 @@ class EntryTest(unittest.TestCase):
             comp.add_owner("message %d" % index)
         painter.paint(comp)
         before = "".join(written)
+        self.assertIn("message 0", before)
         self.assertIn("message 29", before)
         written.clear()
+        # A view scrolled back reads rows the session already wrote; an entry
+        # that arrives later is written below them and rewrites none of them,
+        # so that view keeps what it holds.
         comp.add_owner("a later message")
         painter.paint(comp)
         after = "".join(written)
         self.assertIn("a later message", after)
-        # What was already shown keeps its place: nothing above it is written
-        # again, so a view scrolled back to it does not move.
         self.assertNotIn("message 0", after)
+        self.assertNotIn("message 29", after)
+        self.assertEqual(before.count("message 29"), 1)
 
 
 class RecordingOutput(io.StringIO):
@@ -618,7 +622,7 @@ class UnfinishedActionTest(StreamCase):
 
 
 class NonInterferenceTest(StreamCase):
-    def test_entries_arrive_without_touching_the_input(self) -> None:
+    def test_entries_arrive_without_touching_the_input_or_the_scroll(self) -> None:
         self.script(
             [
                 {"text": "the beginning "},
@@ -653,6 +657,17 @@ class NonInterferenceTest(StreamCase):
 
         self.assertTrue(session.wait_for_idle(20))
         self.assertIn("and the end", self.screen(session))
+
+        # Moving through what was already shown is the terminal's own
+        # scrolling: the keys write nothing and change nothing the session
+        # holds, so the rows the view is scrolled over stay as they were.
+        written = self.output()
+        drawn = self.screen(session)
+        for name in ("page-up", "dialog-top", "page-down", "dialog-bottom"):
+            session.dispatch(Key(name))
+        self.assertEqual(self.output(), written)
+        self.assertEqual(self.screen(session), drawn)
+        self.assertEqual(session.composer.text(), "next")
 
     def test_the_whole_target_is_one_key_away(self) -> None:
         self.script(
