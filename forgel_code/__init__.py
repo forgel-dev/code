@@ -1,6 +1,6 @@
 """Thin console client for Forgel over the engine's machine-readable commands."""
 
-__version__ = "0.4.0"
+__version__ = "0.5.0-alpha.1"
 
 # The oldest engine version the client supports. The declaration has exactly one
 # source: the installation enforces this value, and the startup check reads it
