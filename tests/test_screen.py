@@ -167,7 +167,7 @@ class ScreenPainterTest(unittest.TestCase):
         self.assertIn("second", drawn)
         self.assertNotIn("first", drawn)
 
-    def test_a_growing_answer_line_is_drawn_once_where_it_stands(self) -> None:
+    def test_a_growing_answer_line_is_written_once_as_it_arrives(self) -> None:
         comp = composition()
         comp.add_answer()
         comp.set_work(["state: idle"])
@@ -180,8 +180,8 @@ class ScreenPainterTest(unittest.TestCase):
         comp.append_text(" The tests around it still need work before it is complete.")
         painter.paint(comp, 40, 14, "", "forgel> ", 0)
         shown = display.text()
-        # The line grew past the window and wrapped: what was on screen is
-        # redrawn where it stands instead of being left behind as a copy.
+        # The line grew past the window and wrapped: the row continues where it
+        # stopped instead of being written over or left behind as a copy.
         self.assertEqual(shown.count("The entry point opens"), 1, shown)
         self.assertIn("still need work", shown)
         self.assertTrue(

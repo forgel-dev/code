@@ -3290,11 +3290,11 @@ class InteractiveSession:
     def paint(self) -> None:
         """Draw what changed, on whichever surface the session writes to.
 
-        A terminal keeps what it was written: the dialog is written once and
-        only the live region at the bottom is drawn again, and only when it
-        changed. Nothing is drawn for a keystroke that changed nothing, for an
-        idle session or for a window that kept its size, so the screen stays as
-        it is and a selection made on it stays selected.
+        A terminal keeps what it was written: everything the session has to say
+        is written once, and only the input line at the bottom is drawn again,
+        and only when it changed. Nothing is drawn for a keystroke that changed
+        nothing, for an idle session or for a window that kept its size, so the
+        screen stays as it is and a selection made on it stays selected.
         """
         with self.paint_lock:
             if self.terminal.is_tty():

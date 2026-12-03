@@ -225,8 +225,11 @@ length limit. The answer appears in the scrollback area while it is being
 written, so the prompt stays live: you can keep reading, scroll, type the next
 message or interrupt the run from the keyboard. A message submitted while an
 answer runs is shown as pending and delivered in order once that answer ends.
-The work state shows whether the session is ready, working or holding pending
-messages, and the screen reflows when the display changes size.
+Everything the session has shown stays on the terminal as it was written, so
+scrolling back reads every line once and selecting text over an earlier answer
+survives until you copy it. The work state shows whether the session is ready,
+working or holding pending messages, and the input line is placed for the size
+the display has.
 
 Each sentence is handed to the engine's project agent as one free-form request
 and the agent's answer is shown in the session. The session also shows the

@@ -2,18 +2,18 @@
 
 The model holds the content of the session: the dialog history, the current
 answer and the work state, and the line the owner is writing. A terminal is
-drawn as a journal with a live region at the bottom: what the dialog holds is
+drawn as a journal with the input line below it: what the session has to say is
 written once, in the order it happened, so the terminal's own scrollback keeps
-it, its own pointer selects it and its own clipboard copies it. The live
-region — the state of the work and the input line — together with the line of
-the answer still arriving are the only parts drawn again in place, and only
-when what they hold changed. An agent's answer is drawn from the text it was
-written as, so the same answer reads the same way while it arrives, in
-scrollback and after the conversation is restored.
+it, its own pointer selects it and its own clipboard copies it. The input line
+the owner is composing is the only part drawn again in place, and only when
+what it holds changed. An agent's answer is drawn from the text it was written
+as, so the same answer reads the same way while it arrives, in scrollback and
+after the conversation is restored.
 """
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -896,11 +896,11 @@ class Composition:
     def live_lines(
         self, width: int, text: str, prompt: str, caret: int
     ) -> Tuple[List[str], Tuple[int, int]]:
-        """The live region at the bottom of the screen and the caret inside it.
+        """The state of the work and the input line as they stand, and the caret.
 
-        The state of the work and the input line are the only part of the screen
-        that is drawn again in place, so they are composed on their own: what is
-        above them was written once and stays as it was written.
+        The state is written into the journal where it changed; composing it
+        here gives the whole bottom of the screen at once, for a surface that
+        is drawn in one piece rather than written as the session goes.
         """
         state = self.state_lines(width)
         if len(state) > MAX_STATE_ROWS:
@@ -919,11 +919,11 @@ class Composition:
         prompt: str,
         caret: int,
     ) -> Tuple[List[str], Tuple[int, int]]:
-        """What the screen shows: the dialog above, the live region below.
+        """The whole screen at once: the dialog above, the input line below.
 
-        The terminal scrolls the dialog it was given, so the screen holds the
-        last rows of the conversation followed by the live region. The caret is
-        given as its row in this view.
+        A surface that is drawn in one piece holds the last rows of the
+        conversation followed by the state of the work and the input line. The
+        caret is given as its row in this view.
         """
         live, cursor = fit_region(*self.live_lines(width, text, prompt, caret), height)
         room = max(0, height - len(live))
@@ -962,35 +962,41 @@ class LogPainter:
 
     What is new is written once and in order, so a redirected run reads like
     the screen did: the owner's message, then the answer as it grows, the
-    agent's actions with it, then the state. A line that is still growing is
-    held back until it settles, so a partly arrived paragraph is never shown
-    twice. An action whose outcome is not known yet is written once it is
-    known, so a starting entry is never shown as its final one. The state is
-    written where the surface has no region of its own for it.
+    agent's actions with it, then the state. A row of a text that is still
+    growing is written where it has reached and continues where it stopped, so
+    no row is ever written twice and no character is written over. An action
+    whose outcome is not known yet is written once it is known, so a starting
+    entry is never shown as its final one. The state of the work is written
+    where it changed and is not repeated while it says the same.
     """
 
     def __init__(
         self,
         write,
         width: int = 80,
-        show_work: bool = True,
-        floating_tail: bool = False,
+        drawn: bool = False,
     ) -> None:
         self.write = write
         self.width = width
-        self.show_work = show_work
-        # Whether the line still growing is held out of the written text, so a
-        # surface that can draw in place redraws that one line instead of
-        # writing a second copy of it.
-        self.floating_tail = floating_tail
+        # Whether the surface draws what it writes in place: a row that is
+        # still growing then continues where it stopped, instead of being held
+        # out of the text and written again from its start.
+        self.drawn = drawn
         self.open_text = ""
         self.block = 0
         self.item = 0
         self.lines = 0
+        # The row a text is still growing: what of it is written, and what of
+        # that stands on the row the surface is writing.
+        self.partial = ""
+        self.row_text = ""
         self.tail = ""
         self.dialog_shown = False
         self.titled = False
+        # The state of the work as it was last written, and whether it has a
+        # title of its own yet.
         self.work = ""
+        self.stated = False
         # The actions whose outcome was not known when their turn came, kept
         # in the order they happened and written once their outcome is known.
         self.pending: list = []
@@ -1013,26 +1019,57 @@ class LogPainter:
             self.block += 1
             self.item = 0
             self.lines = 0
+            self.partial = ""
             self.titled = False
         self._settle_pending(composition)
-        if not self.show_work:
+        self._work(composition.work, composition.labels["state"])
+
+    def _work(self, lines: Sequence[str], title: str = "") -> None:
+        """Write the state of the work where it changed.
+
+        The state is written once, under its own title the first time, so the
+        session shows what it is doing beside the conversation. A state that
+        says what the one already written says is not written again, so an idle
+        session adds nothing; a state that changed while a row was still being
+        written is stated once that row has ended.
+        """
+        if self.row_text:
             return
-        self._flush_open()
-        work = "\n".join(composition.work)
-        if work != self.work:
-            self.work = work
-            if work:
-                self.write(work + "\n")
+        stated = "\n".join(lines)
+        if stated == self.work:
+            return
+        if not self.stated:
+            self.stated = True
+            self.write(_title(title, self.width) + "\n")
+        self.work = stated
+        if stated:
+            self.write(stated + "\n")
+
+    def open_row(self) -> str:
+        """The row the session is still writing, as the surface holds it, or ``""``."""
+        return self.row_text
+
+    def close_row(self) -> None:
+        """End the row the session is still writing, where it has reached."""
+        self._end_row()
 
     def _flush_open(self) -> None:
-        """Write the line held out for redrawing, so it becomes written text.
+        """End the line held out or still growing, so what comes next is below it.
 
-        Only a surface that draws in place holds a line out; on a captured
-        stream nothing is held out and this writes nothing.
+        Only a text that is still growing leaves a line open in either way: a
+        surface that captures text holds the line out of the written text, and
+        a surface that draws in place has written it where it stands.
         """
         if self.open_text:
             self.write(self.open_text + "\n")
             self.open_text = ""
+        self._end_row()
+
+    def _end_row(self) -> None:
+        """End the row standing without its end; what comes next starts below it."""
+        if self.row_text:
+            self.write("\n")
+            self.row_text = ""
 
     def _settle_pending(self, composition: "Composition") -> None:
         """Write the actions that have settled since their turn was passed.
@@ -1041,7 +1078,7 @@ class LogPainter:
         written once its outcome is known, at the point the journal reached;
         its whole entry keeps its own place in what the session holds.
         """
-        if self.tail or self.open_text:
+        if self.tail or self.open_text or self.row_text:
             # A line is still growing; the entry joins the journal after it.
             return
         waiting = []
@@ -1089,24 +1126,20 @@ class LogPainter:
                     self.write(line + "\n")
             self.item += 1
             self.lines = 0
+            self.partial = ""
 
     def _text(self, text: str, live: bool, style: str) -> None:
-        """Write the part of a text that is already settled, then its last line.
+        """Write the rows of a text, its last row continuing where it stopped.
 
-        The last line of a growing text is written as it stands and completed
-        on the next step, so a partly arrived answer is visible while it is
-        still arriving and no line is shown twice. A surface that draws in place
-        holds that last line out: it redraws the one line itself, so a line that
-        rewraps as the answer grows never stays behind as a second copy.
+        The rows a text has settled are written once and stay as they were
+        written. A surface that captures text writes the row still growing as
+        far as it stands and completes it on the next step; a surface that
+        draws in place continues that row instead, so no row is written twice.
         """
-        rendered = reply_lines(text, self.width, style)
-        if self.floating_tail:
-            settled = rendered[:-1] if live else rendered
-            while self.lines < len(settled):
-                self.write(settled[self.lines] + "\n")
-                self.lines += 1
-            self.open_text = rendered[-1] if live and rendered else ""
+        if self.drawn:
+            self._rows(text, live, style)
             return
+        rendered = reply_lines(text, self.width, style)
         settled = rendered[:-1] if live else rendered
         if self.lines < len(settled):
             if self.tail:
@@ -1133,6 +1166,63 @@ class LogPainter:
             self.write("\n")
             self.tail = ""
 
+    def _rows(self, text: str, live: bool, style: str) -> None:
+        """Write the rows a text has settled and the row still being written.
+
+        A row the text has moved past is written once and stays as it was
+        written. The row of the line still being written is continued where it
+        stopped, so the newest words read as they arrive; a line that has ended
+        is written once the text has moved past it, because what ended may yet
+        turn out to be part of a construct that is drawn as a whole.
+        """
+        rendered = reply_lines(text, self.width, style)
+        finished = rendered[:-1] if live else rendered
+        while self.lines < len(finished):
+            self._finish_row(finished[self.lines])
+        if live and rendered and not text.endswith("\n"):
+            self._grow_row(rendered[-1])
+
+    def _write_text(self, text: str) -> None:
+        """Write text on the row being written, which stays open."""
+        if text:
+            self.write(text)
+            self.row_text += text
+
+    def _finish_row(self, row: str) -> None:
+        """Write the rest of a row that has settled, then move below it."""
+        rest, beyond = self._beyond(row)
+        self.write(rest + "\n")
+        self.row_text = ""
+        self.partial = beyond
+        self.lines += 1
+
+    def _grow_row(self, row: str) -> None:
+        """Write what a growing row has of settled, continuing the row in place."""
+        rest, beyond = self._beyond(row)
+        self._write_text(rest)
+        self.partial = beyond or row
+
+    def _beyond(self, row: str) -> Tuple[str, str]:
+        """What of ``row`` is not written yet, and what is written past its end.
+
+        A row that grows after a wrap may end before what was already written,
+        or start after it; both follow from the characters both share. Only the
+        space a wrap dropped is allowed to differ, and it is not written twice.
+        """
+        written = self.partial
+        while written.startswith(" ") and not row.startswith(" "):
+            written = written[1:]
+        shared = 0
+        while (
+            shared < len(written)
+            and shared < len(row)
+            and written[shared] == row[shared]
+        ):
+            shared += 1
+        if shared == len(row):
+            return "", written[shared:]
+        return row[shared:], ""
+
 
 # The escapes the screen is drawn with. The cursor moves inside the line being
 # written and nothing above that line is touched, so the terminal keeps its own
@@ -1143,29 +1233,32 @@ START_OF_ROW = "\r"
 ERASE_BELOW = "\x1b[J"
 NEXT_ROW = "\r\n"
 
+# The styling a written piece carries, which takes no cells of its own.
+STYLE = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def visible_width(text: str) -> int:
+    """The cells ``text`` takes on the terminal, the styling around it not counted."""
+    return cell_width(STYLE.sub("", text))
+
 
 class ScreenPainter:
-    """The composition drawn on a terminal: a journal above, a live region below.
+    """The session drawn on a terminal: a journal above, the input line below.
 
-    Everything the dialog holds is written once, in the order it happened, so
-    the terminal's own scrollback keeps it and its own pointer selects it. The
-    only parts drawn again are the line of the answer still arriving and the
-    live region below it — the state of the work and the input line — and they
-    are drawn again only when what they hold changed: an idle session, a
-    scrolled or selected screen and a window that did not change size write
-    nothing at all.
+    Everything the session has to say — the turns of the conversation, the
+    agent's answers as they arrive and the state of the work — is written once,
+    in the order it happened, so the terminal's own scrollback keeps it, its own
+    pointer selects it and its own clipboard copies it. The only part drawn
+    again in place is the input line the owner is composing, and it is drawn
+    again only when what it holds changed: an idle session, a scrolled or
+    selected screen and a window that kept its size write nothing at all.
     """
 
     def __init__(self, write, width: int = 80) -> None:
         self.write = write
-        self.journal = LogPainter(
-            self._collect, width, show_work=False, floating_tail=True
-        )
+        self.journal = LogPainter(self._collect, width, drawn=True)
         self.pending = ""
-        # The line the journal is still growing, if one is; it is drawn in
-        # place, so a line that rewraps never stays behind as a second copy.
-        self.open_line: Optional[str] = None
-        # The live region as it stands on the screen, and the caret inside it.
+        # The input line as it stands on the screen, and the caret inside it.
         self.region: List[str] = []
         self.caret = (0, 0)
 
@@ -1181,58 +1274,78 @@ class ScreenPainter:
         prompt: str,
         caret: int,
     ) -> None:
-        """Write what is new, then draw the live region if it changed."""
-        self.journal.width = max(1, width)
+        """Write what is new, then draw the input line if it changed."""
+        width = max(1, width)
         self.pending = ""
+        if width != self.journal.width:
+            # The rows were written at another width: the row still growing
+            # ends where it stopped instead of being continued at a new place.
+            self.journal.close_row()
+        self.journal.width = width
+        open_row = self.journal.open_row()
         self.journal.paint(composition)
-        open_text = self.journal.open_text
-        region, place = composition.live_lines(width, text, prompt, caret)
+        region, place = composition.input_lines(width, text, prompt, caret)
         region, place = fit_region(region, place, height)
-        if (
-            not self.pending
-            and open_text == (self.open_line or "")
-            and region == self.region
-            and place == self.caret
-        ):
+        if not self.pending and region == self.region and place == self.caret:
+            # Nothing arrived and the input line holds what it held: the screen
+            # stays as it is, with a selection on it untouched.
             return
-        self.draw(open_text, region, place)
+        self.draw(open_row, region, place)
 
     def draw(
-        self, open_text: str, region: List[str], caret: Tuple[int, int]
+        self, open_row: str, region: List[str], caret: Tuple[int, int]
     ) -> None:
-        """Erase what may still change, write the journal, draw the live part.
+        """Write what is new above, then draw the input line under it.
 
-        The journalled lines are written once; the line still growing and the
-        live region below it are the only rows drawn again, and only from the
-        row the growing line starts on, so nothing written earlier is touched.
-        A key that changed only the line being typed draws only the rows that
-        changed, so the state of the work above it is not written again.
+        What the journal grew is written where the session stopped writing, and
+        only the rows of the input line are written again, from the row it
+        starts on. Every row the session has finished keeps its content, so a
+        selection made over it stays while the pointer moves and after it is
+        released, and the terminal's own copy of the text is never destroyed.
         """
         out: List[str] = []
-        changed = bool(self.pending) or open_text != (self.open_line or "")
-        if changed:
-            # The journal gained something or the growing line changed: draw
-            # again from the row the growing line starts on.
-            if self.region:
-                up = self.caret[0] + (1 if self.open_line is not None else 0)
-                if up:
-                    out.append(UP_ROW % up)
-                out.append(START_OF_ROW + ERASE_BELOW)
-            else:
+        if self.pending:
+            if not self.region:
                 # The first drawing of the session starts where the cursor is.
                 out.append(START_OF_ROW)
-            if self.pending:
-                # A line break in the journal returns to the start of the next
-                # row, which a terminal in raw mode does not do for a bare
-                # newline.
                 out.append(self.pending.replace("\n", NEXT_ROW))
-            if open_text:
-                out.append(open_text)
-                # The live region never starts on the line the journal is on.
-                out.append(NEXT_ROW)
+                if not self.pending.endswith("\n"):
+                    out.append(NEXT_ROW)
+            elif open_row:
+                # The row the journal is still growing takes what continues it.
+                out.append(UP_ROW % (self.caret[0] + 1))
+                out.append(START_OF_ROW)
+                width = visible_width(open_row)
+                if width < self.journal.width:
+                    if width:
+                        out.append(FORWARD % width)
+                    head, end, rest = self.pending.partition("\n")
+                else:
+                    # The row filled its line: what continues it starts below.
+                    head, end, rest = "", "\n", self.pending
+                out.append(head)
+                if end:
+                    # The row ends here; everything below is written afresh.
+                    out.append(NEXT_ROW + START_OF_ROW + ERASE_BELOW)
+                    out.append(rest.replace("\n", NEXT_ROW))
+                if not self.pending.endswith("\n"):
+                    # The input line never starts on the row the journal is on.
+                    out.append(NEXT_ROW)
+                out.append(START_OF_ROW + ERASE_BELOW)
+            else:
+                # The journal is written where the input line stood.
+                if self.caret[0]:
+                    out.append(UP_ROW % self.caret[0])
+                out.append(START_OF_ROW + ERASE_BELOW)
+                # A line break in the journal returns to the start of the next
+                # row, which a terminal in raw mode does not do for a newline.
+                out.append(self.pending.replace("\n", NEXT_ROW))
+                if not self.pending.endswith("\n"):
+                    out.append(NEXT_ROW)
+                out.append(START_OF_ROW + ERASE_BELOW)
             start = 0
         else:
-            # Only the live region changed: keep the rows of it that did not.
+            # Only the input line changed: keep the rows of it that did not.
             start = 0
             if self.region:
                 while (
@@ -1241,13 +1354,14 @@ class ScreenPainter:
                     and self.region[start] == region[start]
                 ):
                     start += 1
+                if start > self.caret[0]:
+                    # The caret sits above the rows that changed: draw them all
+                    # from the top of the input line instead.
+                    start = 0
                 up = self.caret[0] - start
                 if up > 0:
                     out.append(UP_ROW % up)
-                out.append(START_OF_ROW + ERASE_BELOW)
-            else:
-                # The first drawing of the session starts where the cursor is.
-                out.append(START_OF_ROW)
+            out.append(START_OF_ROW + ERASE_BELOW)
         for index in range(start, len(region)):
             if index > start:
                 out.append(NEXT_ROW)
@@ -1258,7 +1372,6 @@ class ScreenPainter:
         out.append(START_OF_ROW)
         if caret[1] > 0:
             out.append(FORWARD % caret[1])
-        self.open_line = open_text or None
         self.region = region
         self.caret = caret
         self.write("".join(out))
