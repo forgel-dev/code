@@ -189,7 +189,7 @@ class JoinedFrenchRetentionTest(unittest.TestCase):
 
     def test_the_joined_state_is_retained_masked(self) -> None:
         session = self.open_session(REPLY_ENGINE, "joined_state")
-        session.refresh(force=True)
+        session.refresh()
 
         self.assertIsNotNone(session.last_state)
         self.assertNotIn("swordfish", session.last_state)
@@ -199,15 +199,15 @@ class JoinedFrenchRetentionTest(unittest.TestCase):
 
     def test_a_joined_error_is_masked_before_display_and_retention(self) -> None:
         session = self.open_session(ERROR_ENGINE, "joined_error")
-        session.idle_refresh()
+        session.refresh()
 
-        self.assertIsNotNone(session.idle_failure)
-        self.assertNotIn("hunter2", session.idle_failure)
-        self.assertIn("mot-de-passe: [redacted]", session.idle_failure)
+        self.assertIsNotNone(session.state_failure)
+        self.assertNotIn("hunter2", session.state_failure)
+        self.assertIn("mot-de-passe: [redacted]", session.state_failure)
         self.assertNotIn("hunter2", self.out.getvalue())
         self.assertIn("[redacted]", self.out.getvalue())
         self.assertEqual(
-            interactive.redact(session.idle_failure), session.idle_failure
+            interactive.redact(session.state_failure), session.state_failure
         )
 
 

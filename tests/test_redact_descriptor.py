@@ -170,7 +170,7 @@ class DescriptorRetentionTest(unittest.TestCase):
 
     def test_the_retained_state_hides_the_credential(self) -> None:
         session = self.open_session(DESCRIPTOR_STATE_ENGINE)
-        session.refresh(force=True)
+        session.refresh()
 
         self.assertIsNotNone(session.last_state)
         self.assertNotIn("hunter2", session.last_state)
@@ -178,17 +178,17 @@ class DescriptorRetentionTest(unittest.TestCase):
         self.assertNotIn("hunter2", self.out.getvalue())
         self.assertEqual(interactive.redact(session.last_state), session.last_state)
 
-    def test_the_retained_idle_failure_hides_the_credential(self) -> None:
+    def test_the_retained_state_read_failure_hides_the_credential(self) -> None:
         session = self.open_session(DESCRIPTOR_ERROR_ENGINE)
-        session.idle_refresh()
+        session.refresh()
 
-        self.assertIsNotNone(session.idle_failure)
-        self.assertNotIn("hunter2", session.idle_failure)
-        self.assertIn("token value is [redacted]", session.idle_failure)
+        self.assertIsNotNone(session.state_failure)
+        self.assertNotIn("hunter2", session.state_failure)
+        self.assertIn("token value is [redacted]", session.state_failure)
         self.assertNotIn("hunter2", self.out.getvalue())
         self.assertIn("[redacted]", self.out.getvalue())
         self.assertEqual(
-            interactive.redact(session.idle_failure), session.idle_failure
+            interactive.redact(session.state_failure), session.state_failure
         )
 
 

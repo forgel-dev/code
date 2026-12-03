@@ -201,7 +201,7 @@ class SessionFlowTest(InteractiveCase):
         self.assertIn("t-2", text)
         self.assertIn("done", text)
 
-    def test_task_and_release_state_refresh_without_being_asked(self) -> None:
+    def test_task_and_release_state_are_read_when_the_session_opens(self) -> None:
         _, text = self.run_session(["", ""])
         self.assertIn("tasks:", text)
         self.assertIn("release: 0.1.1 open", text)

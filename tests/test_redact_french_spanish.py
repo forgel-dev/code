@@ -352,7 +352,7 @@ class FrenchAndSpanishSessionTest(unittest.TestCase):
     def test_the_french_state_is_retained_masked(self) -> None:
         session = self.open_session(STATE_ENGINE, "french_state")
         session.lang = "fr"
-        session.refresh(force=True)
+        session.refresh()
 
         self.assertIsNotNone(session.last_state)
         self.assertNotIn("hunter2", session.last_state)
@@ -363,7 +363,7 @@ class FrenchAndSpanishSessionTest(unittest.TestCase):
     def test_the_spanish_state_is_retained_masked(self) -> None:
         session = self.open_session(STATE_ENGINE, "spanish_state")
         session.lang = "es"
-        session.refresh(force=True)
+        session.refresh()
 
         self.assertIsNotNone(session.last_state)
         self.assertNotIn("abc123", session.last_state)
@@ -373,28 +373,28 @@ class FrenchAndSpanishSessionTest(unittest.TestCase):
 
     def test_a_french_error_is_masked_before_display_and_retention(self) -> None:
         session = self.open_session(FRENCH_ERROR_ENGINE, "french_error")
-        session.idle_refresh()
+        session.refresh()
 
-        self.assertIsNotNone(session.idle_failure)
-        self.assertNotIn("hunter2", session.idle_failure)
-        self.assertIn("mot de passe: [redacted]", session.idle_failure)
+        self.assertIsNotNone(session.state_failure)
+        self.assertNotIn("hunter2", session.state_failure)
+        self.assertIn("mot de passe: [redacted]", session.state_failure)
         self.assertNotIn("hunter2", self.out.getvalue())
         self.assertIn("[redacted]", self.out.getvalue())
         self.assertEqual(
-            interactive.redact(session.idle_failure), session.idle_failure
+            interactive.redact(session.state_failure), session.state_failure
         )
 
     def test_a_spanish_error_is_masked_before_display_and_retention(self) -> None:
         session = self.open_session(SPANISH_ERROR_ENGINE, "spanish_error")
-        session.idle_refresh()
+        session.refresh()
 
-        self.assertIsNotNone(session.idle_failure)
-        self.assertNotIn("hunter2", session.idle_failure)
-        self.assertIn("contraseña: [redacted]", session.idle_failure)
+        self.assertIsNotNone(session.state_failure)
+        self.assertNotIn("hunter2", session.state_failure)
+        self.assertIn("contraseña: [redacted]", session.state_failure)
         self.assertNotIn("hunter2", self.out.getvalue())
         self.assertIn("[redacted]", self.out.getvalue())
         self.assertEqual(
-            interactive.redact(session.idle_failure), session.idle_failure
+            interactive.redact(session.state_failure), session.state_failure
         )
 
 

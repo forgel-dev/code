@@ -218,13 +218,17 @@ session instead of printing usage text. It stays open across many messages
 until you leave, so you work by writing sentences rather than by translating
 every intent into a command.
 
-The prompt is a normal line editor: the arrow keys move the caret and recall
-earlier messages, editing works anywhere in the line or word, a message may
-span several lines, and a pasted block keeps its text without a practical
-length limit. The answer appears in the scrollback area while it is being
-written, so the prompt stays live: you can keep reading, scroll, type the next
-message or interrupt the run from the keyboard. A message submitted while an
-answer runs is shown as pending and delivered in order once that answer ends.
+The prompt is a normal line editor: every character you type appears in the
+input line as you press it, whatever the session is doing — an answer arriving,
+a slow or failing engine, a notice, a redrawn screen — and the line you are
+writing is never taken away from you by anything the session shows. The arrow
+keys move the caret and recall earlier messages, editing works anywhere in the
+line or word, a message may span several lines, and a pasted block keeps its
+text without a practical length limit. The answer appears in the scrollback
+area while it is being written, so the prompt stays live: you can keep reading,
+scroll, type the next message or interrupt the run from the keyboard. A message
+submitted while an answer runs is shown as pending and delivered in order once
+that answer ends.
 Everything the session has shown stays on the terminal as it was written, so
 scrolling back reads every line once and selecting text over an earlier answer
 survives until you copy it. The work state shows whether the session is ready,
@@ -233,9 +237,11 @@ the display has.
 
 Each sentence is handed to the engine's project agent as one free-form request
 and the agent's answer is shown in the session. The session also shows the
-project it is working on, and re-reads the task and release state from the
-engine on its own, so progress becomes visible without asking for a status
-again.
+project it is working on, and reads the task and release state from the engine
+when it opens and after each of your requests, so what a request produced —
+including a change made elsewhere in the meantime — is shown with that request
+and never earlier. While you are not asking anything, the session asks the
+engine for nothing and writes nothing of its own.
 
 An answer is read as the plain-text markup it is written in. Headings,
 unordered and ordered lists including nested ones, bold and italic emphasis,

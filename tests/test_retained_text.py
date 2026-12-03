@@ -120,9 +120,9 @@ class RetainedStateTest(RetainedTextCase):
         self.assertEqual(session.last_state, interactive.redact("\n".join(lines)))
         self.assertNotIn("hunter2", self.out.getvalue())
 
-    def test_a_forced_refresh_retains_the_masked_state(self) -> None:
+    def test_a_state_read_retains_the_masked_state(self) -> None:
         session = self.open_session(SECRET_STATE_ENGINE)
-        session.refresh(force=True)
+        session.refresh()
 
         self.assertNotIn("hunter2", session.last_state)
         self.assertIn("password=[redacted]", session.last_state)
@@ -130,7 +130,7 @@ class RetainedStateTest(RetainedTextCase):
 
     def test_repeating_a_retained_state_display_shows_the_mask(self) -> None:
         session = self.open_session(SECRET_STATE_ENGINE)
-        session.refresh(force=True)
+        session.refresh()
         self.out.seek(0)
         self.out.truncate(0)
 
@@ -151,33 +151,33 @@ class RetainedStateTest(RetainedTextCase):
 
 
 class RetainedFailureTest(RetainedTextCase):
-    def test_the_idle_failure_is_masked_before_it_is_retained(self) -> None:
+    def test_a_state_read_failure_is_masked_before_it_is_retained(self) -> None:
         session = self.open_session(SECRET_ERROR_ENGINE)
-        session.idle_refresh()
+        session.refresh()
 
-        self.assertIsNotNone(session.idle_failure)
-        self.assertNotIn("hunter2", session.idle_failure)
-        self.assertIn("[redacted]", session.idle_failure)
+        self.assertIsNotNone(session.state_failure)
+        self.assertNotIn("hunter2", session.state_failure)
+        self.assertIn("[redacted]", session.state_failure)
         self.assertNotIn("hunter2", self.out.getvalue())
 
     def test_repeating_a_retained_failure_display_shows_the_mask(self) -> None:
         session = self.open_session(SECRET_ERROR_ENGINE)
-        session.idle_refresh()
+        session.refresh()
         first = self.out.getvalue()
         self.assertIn("[redacted]", first)
 
         # The same outage is stated once, and repeating it reveals nothing.
         self.out.seek(0)
         self.out.truncate(0)
-        session.idle_refresh()
+        session.refresh()
         self.assertEqual(self.out.getvalue(), "")
 
-        session.write(session.idle_failure)
+        session.write(session.state_failure)
         repeated = self.out.getvalue()
         self.assertNotIn("hunter2", repeated)
         self.assertIn("[redacted]", repeated)
         self.assertEqual(
-            interactive.redact(session.idle_failure), session.idle_failure
+            interactive.redact(session.state_failure), session.state_failure
         )
 
 

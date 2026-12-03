@@ -1,7 +1,9 @@
-"""The session refreshes task and release state on its own while the owner waits.
+"""An idle session asks the engine for nothing and writes nothing of its own.
 
-The supplying side of the input stays silent for the whole observation, so the
-refresh is proven by the engine's reported state changing without a sentence.
+The session reads the task and release state when it opens and after a request
+the owner made, so an owner who pauses costs nothing: while the supplying side
+of the input stays silent and nothing changes, no engine process runs and no
+output appears. What the engine reports is shown with the owner's own request.
 """
 
 from __future__ import annotations
@@ -27,8 +29,8 @@ from forgel_code.engine import Engine  # noqa: E402
 from forgel_code.session import Session  # noqa: E402
 
 # The stand-in engine reads its task and release state from a file the test
-# changes while the session waits, so a change is visible without any input.
-# ``IDLE_STUB_FAIL`` names a marker: while it exists the state commands fail.
+# changes while the session waits. ``IDLE_STUB_FAIL`` names a marker: while it
+# exists the state commands fail.
 STUB_ENGINE = textwrap.dedent(
     """\
     import json
@@ -74,15 +76,6 @@ STATE_TWO = {
         {"id": "t-2", "state": "done", "title": "write the docs"},
     ],
     "release": {"version": "0.1.2", "state": "closed"},
-}
-
-STATE_THREE = {
-    "ok": True,
-    "tasks": [
-        {"id": "t-1", "state": "done", "title": "add a login screen"},
-        {"id": "t-9", "state": "planned", "title": "show the release"},
-    ],
-    "release": {"version": "0.2.0", "state": "open"},
 }
 
 
@@ -207,98 +200,112 @@ class IdleCase(unittest.TestCase):
         return self.code[0]
 
 
-class IdleRefreshTest(IdleCase):
-    def test_changes_while_the_owner_waits_show_without_a_sentence(self) -> None:
+class IdleSessionTest(IdleCase):
+    def test_the_state_is_shown_when_the_session_opens(self) -> None:
         self.set_state(STATE_ONE)
         _, thread = self.start()
         output = self.out.getvalue
         self.assertTrue(
             wait_for(lambda: "release: 0.1.1 open" in output()),
-            "the first state never appeared: %r" % output(),
+            "the opening state never appeared: %r" % output(),
         )
-
-        # The supplying side stays silent; the engine's state changes twice.
-        self.set_state(STATE_TWO)
-        self.assertTrue(
-            wait_for(lambda: "release: 0.1.2 closed" in output()),
-            "the first idle change never appeared: %r" % output(),
-        )
-        first = output().index("release: 0.1.2 closed")
-
-        self.set_state(STATE_THREE)
-        self.assertTrue(
-            wait_for(lambda: "t-9  planned" in output()),
-            "the second idle change never appeared: %r" % output(),
-        )
-        second = output().index("t-9  planned")
-
-        self.assertLess(first, second)
-        self.assertIn("release: 0.2.0 open", output())
-        self.assertEqual(
-            [call for call in self.calls() if call and call[0] == "say"],
-            [],
-            "an idle refresh must not depend on a sentence",
-        )
-
-        # A sentence half typed survives a refresh that happens meanwhile.
-        self.type("sta")
-        time.sleep(1.0)
-        self.set_state(STATE_ONE)
-        self.assertTrue(
-            wait_for(lambda: output().count("release: 0.1.1 open") == 2),
-            "the refresh did not run while the owner was typing: %r" % output(),
-        )
-        self.type("tus\n")
-        self.assertTrue(
-            wait_for(lambda: "the agent answered" in output()),
-            "the typed sentence never reached the engine: %r" % output(),
-        )
-
-        code = self.wait_for_exit(thread)
-        self.assertEqual(code, 0)
+        self.assertIn("t-1  ready", output())
+        self.assertEqual(self.wait_for_exit(thread), 0)
         self.assertIn("session ended", output())
-        self.assertIn(["say", "--text", "status", "--json"], self.calls())
 
-    def test_an_unchanged_state_is_not_repeated_while_the_owner_waits(self) -> None:
+    def test_an_idle_session_asks_the_engine_for_nothing(self) -> None:
         self.set_state(STATE_ONE)
         _, thread = self.start()
         output = self.out.getvalue
         self.assertTrue(wait_for(lambda: "release: 0.1.1 open" in output()))
 
-        before = len(self.calls())
+        # Nobody types and nothing changes: the session does no work of its own
+        # and says nothing of its own.
+        before_calls = len(self.calls())
+        before_output = output()
         time.sleep(3.0)
-        after = len(self.calls())
-        text = output()
-        self.assertEqual(text.count("release: 0.1.1 open"), 1)
-        self.assertEqual(text.count("tasks:"), 1)
-        self.assertEqual(text.count("t-1"), 1)
-        self.assertGreater(
-            after - before, 2, "the idle refresh did not keep reading the state"
+        self.assertEqual(
+            len(self.calls()), before_calls, "an idle session asked the engine"
         )
+        self.assertEqual(output(), before_output, "an idle session wrote on its own")
+
         self.assertEqual(self.wait_for_exit(thread), 0)
         self.assertIn("session ended", output())
 
-    def test_an_engine_failure_while_idle_keeps_the_session_usable(self) -> None:
+    def test_a_change_made_elsewhere_appears_with_the_next_request(self) -> None:
+        self.set_state(STATE_ONE)
+        _, thread = self.start()
+        output = self.out.getvalue
+        self.assertTrue(wait_for(lambda: "release: 0.1.1 open" in output()))
+
+        self.set_state(STATE_TWO)
+        time.sleep(1.0)
+        self.assertNotIn(
+            "release: 0.1.2 closed",
+            output(),
+            "a state read while the owner was idle",
+        )
+
+        self.type("status\n")
+        self.assertTrue(
+            wait_for(lambda: "release: 0.1.2 closed" in output()),
+            "the owner's request did not show the state that changed: %r"
+            % output(),
+        )
+        self.assertIn("t-1  done", output())
+        self.assertIn(["say", "--text", "status", "--json"], self.calls())
+        self.assertEqual(self.wait_for_exit(thread), 0)
+
+    def test_a_half_written_sentence_is_kept_and_sent_whole(self) -> None:
+        self.set_state(STATE_ONE)
+        _, thread = self.start()
+        output = self.out.getvalue
+        self.assertTrue(wait_for(lambda: "release: 0.1.1 open" in output()))
+
+        # A sentence begun while the session waits stays as it was written and
+        # is sent whole once it is finished.
+        self.type("sta")
+        time.sleep(1.0)
+        self.type("tus\n")
+        self.assertTrue(
+            wait_for(lambda: "the agent answered" in output()),
+            "the sentence never reached the engine: %r" % output(),
+        )
+        self.assertIn(["say", "--text", "status", "--json"], self.calls())
+        self.assertEqual(self.wait_for_exit(thread), 0)
+        self.assertIn("session ended", output())
+
+    def test_a_failure_is_stated_when_the_owner_asks_and_the_session_goes_on(
+        self,
+    ) -> None:
         self.set_state(STATE_ONE)
         self.fail_marker.write_text("down", encoding="utf-8")
         _, thread = self.start()
         output = self.out.getvalue
+        time.sleep(1.0)
+        self.assertNotIn(
+            "the engine is down",
+            output(),
+            "a failure was stated while the owner was idle",
+        )
+
+        self.type("status\n")
         self.assertTrue(
             wait_for(lambda: "the engine is down" in output()),
-            "the idle failure was never stated: %r" % output(),
+            "the owner's request never stated the failure: %r" % output(),
         )
         self.assertIn("failed:", output())
         self.assertIn("next step:", output())
 
+        # The engine comes back: the same session answers the next request.
+        self.fail_marker.unlink()
         self.type("status\n")
         self.assertTrue(
             wait_for(lambda: "the agent answered" in output()),
-            "the session stopped answering after an idle failure: %r" % output(),
+            "the session stopped answering after a failure: %r" % output(),
         )
-        code = self.wait_for_exit(thread)
-        self.assertEqual(code, 0)
+        self.assertEqual(self.wait_for_exit(thread), 0)
         self.assertIn("session ended", output())
-        self.assertIn(["say", "--text", "status", "--json"], self.calls())
 
     def test_input_that_ends_at_once_still_prompts_and_ends_cleanly(self) -> None:
         self.set_state(STATE_ONE)

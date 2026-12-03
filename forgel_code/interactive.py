@@ -1,11 +1,11 @@
 """The interactive session of Forgel Code.
 
 The owner writes sentences. The client turns one sentence into at most one of
-the engine's own commands, shows what the engine answered, and re-reads the
-task and release state from the engine after every request, before every
-prompt, and repeatedly while the owner waits for a sentence, so progress shows
-up without the owner asking for a status. It never calls a model, never reads a
-project and never runs a check.
+the engine's own commands, shows what the engine answered, and reads the task
+and release state from the engine when the session opens and after every
+request, so what a request produced is shown with it and nothing is read while
+the owner is idle. It never calls a model, never reads a project and never runs
+a check.
 
 The session speaks the owner's language: its own wording exists in English,
 Russian, French and Spanish, and the owner's sentence reaches the engine
@@ -66,11 +66,6 @@ CONTEXT_LEFT_OUT = "%d earlier turn(s) of this conversation are not carried here
 # send, and the message itself always travels whole.
 CONTEXT_BUDGET_BYTES = 96 * 1024
 CONTEXT_ENVELOPE_BYTES = 256
-
-# How long the session waits for the owner before it re-reads the task and
-# release state from the engine on its own. The read happens beside the input,
-# never in the way of it, and what it finds is shown only when it changed.
-IDLE_REFRESH_SECONDS = 0.5
 
 # The width a captured stream is written at: not a screen, so a line of the
 # session is one line of the output.
@@ -2873,9 +2868,9 @@ class InteractiveSession:
         # signal of its own keeps it even while an earlier answer still runs.
         self.next_lang = "en"
         self.last_state: Optional[str] = None
-        # The failure an idle refresh reported last, so one outage is stated
-        # once instead of on every cycle.
-        self.idle_failure: Optional[str] = None
+        # The state-read failure stated last, so one outage is stated once
+        # instead of on every read.
+        self.state_failure: Optional[str] = None
         # The four regions and the composed input.
         self.composition = Composition(_screen_labels(self.lang), self.reply_style())
         self.composer = Composer()
@@ -2910,11 +2905,10 @@ class InteractiveSession:
         self.active = False
         self.queued: List[Dict[str, Any]] = []
         self.leave_requested = False
-        # The state is read beside the input: a request asks for a read at once
-        # and the reader waits for the next one, so no read ever delays a key.
-        self.refresh_wanted = threading.Event()
-        self.refresh_stop = threading.Event()
-        self.refresher: Optional[threading.Thread] = None
+        # The one read that starts the session: it happens beside the input, so
+        # a typed character is never held behind it. Nothing reads the state
+        # while the owner is idle.
+        self.state_reader: Optional[threading.Thread] = None
         # The proposal the agent is waiting for an answer to, and whether the
         # request that carried it has already been answered.
         self.proposal: Optional[Dict[str, Any]] = None
@@ -3418,21 +3412,32 @@ class InteractiveSession:
     def state_lines(self, quiet: bool = False) -> Optional[List[str]]:
         """Read the task and release state from the engine.
 
-        ``quiet`` swallows a failure: a refresh must never turn into a wall of
-        text when the engine is briefly unreachable.
+        ``quiet`` states nothing: the state read at the start of the session
+        runs beside the input, and the session's opening line is the only thing
+        it has to say. A failure that is stated is stated once per distinct
+        message, and the message is masked before it is kept, so one outage is
+        never repeated as a wall of text.
         """
         if self.stopped:
             return None
         if not self.engine_ready:
             # The startup failure is already stated and each request retries it;
-            # an unconfirmed engine is not asked again by a background refresh.
+            # an engine that was never confirmed is not asked for its state.
             return None
         try:
-            return self.read_state()
+            lines = self.read_state()
         except EngineError as exc:
+            failure = redact(exc.message)
+            repeated = failure == self.state_failure
+            # A quiet read states nothing and keeps the stated failure as it
+            # is: only a message the owner was shown counts as repeated.
             if not quiet:
-                self.show_failure(exc)
+                self.state_failure = failure
+                if not repeated:
+                    self.show_failure(exc)
             return None
+        self.state_failure = None
+        return lines
 
     def show_state(self, lines: Sequence[str]) -> None:
         """Keep the state masked and show it in the work state region.
@@ -3449,85 +3454,50 @@ class InteractiveSession:
         self.sync_work()
         self.paint()
 
-    def refresh(self, force: bool = False, quiet: bool = False) -> None:
-        """Re-read the state and show it, without being asked."""
+    def refresh(self, quiet: bool = False) -> None:
+        """Read the task and release state and show it.
+
+        The state is read when the session starts and after a request the owner
+        made, so what the owner sees of the project is what their own request
+        produced, and a change made elsewhere appears with the next request. A
+        session nobody is asking anything of reads nothing.
+        """
         if self.stopped:
             return
         lines = self.state_lines(quiet=quiet)
         if lines is None:
             return
-        self.show_state(lines)
-
-    def idle_refresh(self) -> None:
-        """Re-read the state while the owner waits and show a change.
-
-        A failure never ends the session: it is stated once per distinct
-        message, and the owner can still send the next sentence. The message
-        is masked before it is kept, so the retained failure is the text the
-        screen showed.
-        """
-        if self.stopped:
-            return
-        if self.active or (
-            self.worker_thread is not None and self.worker_thread.is_alive()
-        ):
-            return
-        if not self.engine_ready:
-            # No background read of an engine that was never confirmed.
-            return
-        try:
-            lines = self.read_state()
-        except EngineError as exc:
-            failure = redact(exc.message)
-            if failure != self.idle_failure:
-                self.idle_failure = failure
-                self.show_failure(exc)
-            return
-        self.idle_failure = None
         if self.stopped:
             # The session ended while the read was beside the input; a terminal
             # the session gave back is not drawn on again.
             return
         self.show_state(lines)
 
-    def refresh_loop(self) -> None:
-        """Read the state beside the input and show it when it changed.
+    def read_state_beside_input(self) -> None:
+        """Read the state of the session's first moment beside the input.
 
-        The read is an engine request, so it never runs where the keys are
-        read: a typed character is echoed by the session while this loop waits
-        on the engine. The state shown is the one the engine reports, and a
-        report that says the same thing as the previous one draws nothing.
+        The session paints its input line before it asks the engine anything,
+        and the one read that opens the session happens where it cannot hold a
+        key back: a typed character is echoed while the read is still running.
         """
-        while not self.refresh_stop.is_set():
-            self.refresh_wanted.wait(IDLE_REFRESH_SECONDS)
-            self.refresh_wanted.clear()
-            if self.refresh_stop.is_set():
-                return
-            try:
-                self.idle_refresh()
-            except Exception:  # pragma: no cover - a read never ends the session
-                continue
-            if self.stopped:
-                # The session may have ended while the read waited beside the
-                # input; nothing is drawn on a terminal the session gave back.
-                return
-
-    def start_refreshing(self) -> None:
-        """Start reading the state beside the input, and read it at once."""
-        self.refresh_stop.clear()
-        self.refresh_wanted.set()
-        thread = threading.Thread(target=self.refresh_loop, daemon=True)
-        self.refresher = thread
+        if self.stopped or not self.engine_ready:
+            return
+        thread = threading.Thread(target=self._read_state_once, daemon=True)
+        self.state_reader = thread
         thread.start()
 
-    def stop_refreshing(self) -> None:
-        """Stop reading the state; the session ends."""
-        self.refresh_stop.set()
-        self.refresh_wanted.set()
-        thread = self.refresher
+    def _read_state_once(self) -> None:
+        try:
+            self.refresh(quiet=True)
+        except Exception:  # pragma: no cover - a read never ends the session
+            return
+
+    def join_state_reader(self) -> None:
+        """Let the opening read finish; the session is ending."""
+        thread = self.state_reader
         if thread is not None:
             thread.join(2.0)
-        self.refresher = None
+        self.state_reader = None
 
     # -- input ----------------------------------------------------------
 
@@ -3909,7 +3879,9 @@ class InteractiveSession:
         self.active = False
         self.forget_proposal()
         self.worker = None
-        self.refresh(force=True, quiet=True)
+        # The state the request produced is read now, after the answer ended:
+        # a change made elsewhere appears with this request and not before it.
+        self.refresh()
         with self.queue_lock:
             self.worker_thread = None
         self.sync_work()
@@ -3932,12 +3904,13 @@ class InteractiveSession:
             self.notice(redact(self.startup_failure), state=FAILED)
             self.startup_failure = None
         # The input line is drawn before the engine is asked anything, so the
-        # session takes a typed character from its first moment. The state is
-        # read beside the input and shown when it arrives.
+        # session takes a typed character from its first moment. The one read
+        # that opens the session happens beside the input and is shown when it
+        # arrives.
         self.paint()
         if not self.terminal.is_tty():
             self._log_write(PROMPT)
-        self.start_refreshing()
+        self.read_state_beside_input()
         last_size = self.terminal.size()
         try:
             while not self.leave_requested and not self.stopped:
@@ -3958,7 +3931,7 @@ class InteractiveSession:
         except KeyboardInterrupt:  # pragma: no cover - interactive convenience
             pass
         finally:
-            self.stop_refreshing()
+            self.join_state_reader()
             if self.leave_requested:
                 # Leaving ends the session at once: nothing further is sent.
                 with self.queue_lock:
