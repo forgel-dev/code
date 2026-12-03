@@ -9,7 +9,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from forgel_code import screen  # noqa: E402
+from forgel_code import markup, screen  # noqa: E402
+from tests.display import Display  # noqa: E402
 
 LABELS = {
     "dialog": "dialog",
@@ -66,20 +67,19 @@ class CompositionTest(unittest.TestCase):
         self.assertLessEqual(cursor[0], len(lines) - 1)
         self.assertIn("line 11", lines[cursor[0]])
 
-    def test_moving_back_and_returning_to_the_live_tail(self) -> None:
+    def test_the_view_holds_the_newest_content_and_the_journal_keeps_the_rest(self) -> None:
         comp = composition()
         for index in range(20):
             comp.add_owner("message %d" % index)
         comp.set_work(["state: idle"])
         live, _cursor = comp.frame(40, 14, "", "forgel> ", 0)
         self.assertIn("message 19", "\n".join(live))
-        comp.scroll_by(4)
-        moved, _cursor = comp.frame(40, 14, "", "forgel> ", 0)
-        self.assertNotIn("message 19", "\n".join(moved))
-        self.assertIn("… ", moved[0])
-        comp.to_live()
-        again, _cursor = comp.frame(40, 14, "", "forgel> ", 0)
-        self.assertIn("message 19", "\n".join(again))
+        self.assertNotIn("you message 0", "\n".join(live))
+        # Everything written before stays in the dialog, in the order it
+        # happened: the terminal keeps it in its own scrollback.
+        kept = "\n".join(comp.conversation(40))
+        positions = [kept.index("you message %d" % index) for index in range(20)]
+        self.assertEqual(positions, sorted(positions))
 
     def test_the_newest_content_is_shown_at_the_live_position(self) -> None:
         comp = composition()
@@ -113,6 +113,102 @@ class CompositionTest(unittest.TestCase):
         text = "\n".join(comp.frame(50, 20, "", "forgel> ", 0)[0])
         self.assertIn("the part that arrived", text)
         self.assertIn("(interrupted)", text)
+
+
+class ScreenPainterTest(unittest.TestCase):
+    """What a terminal is written, and what it is not written again."""
+
+    def painter(self):
+        written = []
+        return screen.ScreenPainter(written.append, 40), written
+
+    def test_an_unchanged_screen_is_not_drawn_again(self) -> None:
+        comp = composition()
+        comp.add_owner("hello")
+        comp.set_work(["state: idle"])
+        painter, written = self.painter()
+        painter.paint(comp, 40, 12, "", "forgel> ", 0)
+        first = "".join(written)
+        self.assertIn("you hello", first)
+        self.assertIn("state: idle", first)
+        written.clear()
+        painter.paint(comp, 40, 12, "", "forgel> ", 0)
+        self.assertEqual("".join(written), "")
+
+    def test_a_keystroke_draws_the_input_without_rewriting_the_dialog(self) -> None:
+        comp = composition()
+        comp.add_owner("the earlier question")
+        comp.set_work(["state: idle"])
+        painter, written = self.painter()
+        painter.paint(comp, 40, 12, "", "forgel> ", 0)
+        written.clear()
+        painter.paint(comp, 40, 12, "a", "forgel> ", 1)
+        drawn = "".join(written)
+        self.assertIn("forgel> a", drawn)
+        self.assertNotIn("the earlier question", drawn)
+        self.assertNotIn("state: idle", drawn)
+
+    def test_a_new_entry_is_written_once_below_what_was_shown(self) -> None:
+        comp = composition()
+        comp.add_owner("first")
+        comp.set_work(["state: idle"])
+        painter, written = self.painter()
+        painter.paint(comp, 40, 12, "", "forgel> ", 0)
+        written.clear()
+        comp.add_owner("second")
+        painter.paint(comp, 40, 12, "", "forgel> ", 0)
+        drawn = "".join(written)
+        self.assertIn("second", drawn)
+        self.assertNotIn("first", drawn)
+
+    def test_a_growing_answer_line_is_drawn_once_where_it_stands(self) -> None:
+        comp = composition()
+        comp.add_answer()
+        comp.set_work(["state: idle"])
+        display = Display(40, 14)
+        painter = screen.ScreenPainter(display.write, 40)
+        comp.append_text(
+            "The entry point opens the settings file and hands it to the session."
+        )
+        painter.paint(comp, 40, 14, "", "forgel> ", 0)
+        comp.append_text(" The tests around it still need work before it is complete.")
+        painter.paint(comp, 40, 14, "", "forgel> ", 0)
+        shown = display.text()
+        # The line grew past the window and wrapped: what was on screen is
+        # redrawn where it stands instead of being left behind as a copy.
+        self.assertEqual(shown.count("The entry point opens"), 1, shown)
+        self.assertIn("still need work", shown)
+        self.assertTrue(
+            any(line.startswith("forgel> ") for line in shown.split("\n")), shown
+        )
+
+    def test_answer_text_is_drawn_as_the_session_holds_it(self) -> None:
+        comp = screen.Composition(dict(LABELS), markup.MARKUP)
+        comp.add_answer()
+        comp.append_text("# Release notes")
+        comp.finish(screen.DONE)
+        display = Display(60, 14)
+        painter = screen.ScreenPainter(display.write, 60)
+        painter.paint(comp, 60, 14, "", "forgel> ", 0)
+        shown = display.text()
+        self.assertIn(screen.HEADING_MARK + "Release notes", shown)
+        self.assertNotIn("# Release notes", shown)
+
+    def test_a_resize_draws_the_live_part_without_repeating_the_journal(self) -> None:
+        comp = composition()
+        comp.add_owner("an earlier question")
+        comp.set_work(["state: idle"])
+        display = Display(40, 14)
+        painter = screen.ScreenPainter(display.write, 40)
+        painter.paint(comp, 40, 14, "", "forgel> ", 0)
+
+        # The window narrows: the live part is drawn at the width in effect,
+        # and what was already written is not written again.
+        display.columns = 30
+        painter.paint(comp, 30, 14, "a longer message", "forgel> ", 16)
+        shown = display.text()
+        self.assertEqual(shown.count("an earlier question"), 1, shown)
+        self.assertIn("forgel> a longer message", shown)
 
 
 class LogPainterTest(unittest.TestCase):

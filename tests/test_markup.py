@@ -336,7 +336,7 @@ class CompositionPresentationTest(unittest.TestCase):
         comp.finish(screen.DONE)
         self.assertIn("**ready**", "\n".join(comp.conversation(60)))
 
-    def test_scrolling_back_keeps_an_earlier_answer_formatted(self) -> None:
+    def test_an_earlier_answer_stays_formatted_in_the_journal(self) -> None:
         comp = screen.Composition(dict(self.LABELS), markup.MARKUP)
         comp.add_owner("first")
         comp.add_answer()
@@ -345,9 +345,7 @@ class CompositionPresentationTest(unittest.TestCase):
         for index in range(10):
             comp.add_owner("later message %d" % index)
         comp.set_work(["state: idle"])
-        comp.frame(40, 12, "", "forgel> ", 0)
-        comp.scroll_by(1000)
-        shown = "\n".join(comp.frame(40, 12, "", "forgel> ", 0)[0])
+        shown = "\n".join(comp.conversation(40))
         self.assertIn(screen.HEADING_MARK + "Title", shown)
         self.assertIn(screen.BULLET + "one", shown)
         self.assertNotIn("# Title", shown)

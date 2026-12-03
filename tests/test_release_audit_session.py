@@ -31,7 +31,6 @@ import fcntl
 import json
 import os
 import pty
-import re
 import shlex
 import struct
 import subprocess
@@ -42,6 +41,7 @@ import time
 import unittest
 from pathlib import Path
 
+from tests.display import Display
 from tests.test_install import ROOT, _run
 from tests.test_release_audit_installed import InstalledCase
 
@@ -56,16 +56,6 @@ PROMPT = "forgel> "
 DIALOG_TITLE = "── dialog"
 ANSWER_TITLE = "── answer"
 STATE_TITLE = "── state"
-
-# The terminal control the session uses to take the screen and give it back.
-ENTER_SCREEN = "\x1b[?1049h"
-LEAVE_SCREEN = "\x1b[?1049l"
-CLEAR_SCREEN = "\x1b[H\x1b[2J"
-
-# Every escape sequence a frame may carry (styling, cursor placement, cursor
-# visibility, the screen switch): the proof reads the characters left on the
-# terminal, which is what an owner reads, not the control around them.
-ESCAPE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 
 # The constructs a marked-up reply is drawn as, and the markup that must not be
 # shown once it is drawn.
@@ -98,9 +88,9 @@ class TerminalSession:
     """One session on an ordinary terminal: its screen, its keys and its process.
 
     The terminal is a real pseudo-terminal with a keyboard, a display and a
-    window size, so the client takes the screen, reads single keys and draws the
-    same composition an owner sees. The proof reads that display by keeping the
-    last frame the client painted, with only the terminal control removed.
+    window size, so the client reads single keys and draws the same journal and
+    live region an owner sees. The proof reads that display: what the terminal
+    shows, and the rows the client wrote that scrolled off the top.
     """
 
     def __init__(self, argv, cwd, env, size=(100, 100)) -> None:
@@ -123,6 +113,7 @@ class TerminalSession:
             close_fds=True,
         )
         self.buffer = ""
+        self.display = Display(size[1], size[0])
         self.lock = threading.Lock()
         self.decoder = codecs.getincrementaldecoder("utf-8")("replace")
         self.reader = threading.Thread(target=self._read, daemon=True)
@@ -141,6 +132,7 @@ class TerminalSession:
             text = self.decoder.decode(data)
             with self.lock:
                 self.buffer += text
+                self.display.write(text)
 
     def attributes(self):
         """The terminal's current settings, read from an end that is a terminal."""
@@ -157,9 +149,9 @@ class TerminalSession:
             return self.buffer
 
     def screen(self) -> str:
-        """What the terminal shows now, with the control characters removed."""
-        frame = self.raw().split(CLEAR_SCREEN)[-1]
-        return ESCAPE.sub("", frame).replace("\r\n", "\n")
+        """What the terminal shows now, and the rows that scrolled off it."""
+        with self.lock:
+            return self.display.text()
 
     def stable(self) -> str:
         """The screen once no further output is arriving."""
@@ -303,21 +295,21 @@ class WholeSessionProofTest(InstalledCase):
         return session
 
     def leaves_the_terminal_as_it_found_it(self, session: TerminalSession) -> None:
-        """The screen and the cursor are given back, and nothing stays behind."""
+        """The keyboard is given back, and the output it showed stays readable."""
         raw = session.raw()
-        self.assertIn(
-            ENTER_SCREEN, raw, "the session never took the terminal's own screen"
-        )
         self.assertTrue(
-            raw.endswith("\x1b[?25h" + LEAVE_SCREEN),
-            "the session left the cursor hidden or left something on the "
-            "terminal after giving it back: %r" % raw[-120:],
+            raw.endswith("\x1b[0m\x1b[?25h\r\n"),
+            "the session left the cursor hidden or the terminal mid-line: %r"
+            % raw[-120:],
         )
         self.assertEqual(
             session.attributes(),
             session.found,
             "the terminal was not given back in the state it was found in",
         )
+        # The session does not take the terminal's screen away from the owner:
+        # what it wrote stays on the terminal, in its own scrollback.
+        self.assertIn(PROMPT, session.screen())
 
     def say_requests(self):
         return _record(self.say_log)
@@ -480,7 +472,7 @@ class WholeSessionProofTest(InstalledCase):
         self.assertIn(QUOTE_MARK + " a quoted line of advice", marked)
         # Emphasis and inline code were carried by the terminal's styling, not
         # only by their words.
-        frame = session.raw().split(CLEAR_SCREEN)[-1]
+        frame = session.raw()
         self.assertIn("\x1b[3memphasis\x1b[0m", frame)
         self.assertIn("\x1b[1mstructured\x1b[0m", frame)
         self.assertIn("\x1b[36mforgel-code\x1b[0m", frame)

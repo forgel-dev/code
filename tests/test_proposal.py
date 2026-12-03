@@ -206,14 +206,11 @@ class ProposalDrawingTest(unittest.TestCase):
         self.assertEqual(len(hidden), 1, compact)
         self.assertIn("%d" % (40 - screen.PROPOSAL_PREVIEW_ROWS), hidden[0])
 
-        comp.toggle_diff_details()
-        expanded = comp.item_lines(self.proposal([{"name": "big.py", "rows": rows}]), 80)
-        self.assertIn("+ line 39", "\n".join(expanded))
-        self.assertNotIn("not shown", "\n".join(expanded))
-
-        comp.toggle_diff_details()
-        collapsed = comp.item_lines(self.proposal([{"name": "big.py", "rows": rows}]), 80)
-        self.assertNotIn("+ line 39", "\n".join(collapsed))
+        whole = comp.proposal_file_lines(
+            {"name": "big.py", "rows": rows}, 80, whole=True
+        )
+        self.assertIn("+ line 39", "\n".join(whole))
+        self.assertNotIn("not shown", "\n".join(whole))
 
     def test_a_part_that_cannot_be_shown_is_named_instead_of_hidden(self) -> None:
         comp = composition()
@@ -401,6 +398,22 @@ class LiveProposalTest(StreamCase):
         self.assertIsNone(session.pending_proposal())
         self.assertNotIn("decide:", shown)
 
+    def test_the_conversation_continues_after_the_whole_diff_is_asked_for(self) -> None:
+        self.propose()
+        session = self.session()
+        session.submit("change those two files")
+        self.assertTrue(wait_for(lambda: "src/app.py" in self.screen(session)))
+        session.dispatch(Key("char", "a"))
+        self.assertTrue(session.wait_for_idle(20))
+
+        # The whole diff, asked for after the turn ended, is written below what
+        # was already shown, and the next message is shown after it.
+        session.dispatch(Key("action-details"))
+        self.script([{"text": "the next answer"}, {"final": {"ok": True}}])
+        session.submit("what next")
+        self.assertTrue(session.wait_for_idle(20))
+        self.assertIn("the next answer", self.output())
+
     def test_a_rejection_is_delivered_and_reads_differently(self) -> None:
         self.propose()
         session = self.session()
@@ -458,11 +471,10 @@ class LiveProposalTest(StreamCase):
         self.assertEqual(self.said(), ["change those two files"])
         self.assertIsNotNone(session.pending_proposal())
 
-        # The earlier dialog still scrolls while the proposal waits.
+        # A detached screen key changes nothing while the decision waits.
         session.dispatch(Key("page-up"))
-        self.assertGreaterEqual(session.composition.scroll, 0)
         session.dispatch(Key("dialog-bottom"))
-        self.assertEqual(session.composition.scroll, 0)
+        self.assertEqual(self.said(), ["change those two files"])
         self.assertIsNotNone(session.pending_proposal())
 
         session.dispatch(Key("char", "a"))
@@ -501,8 +513,10 @@ class LiveProposalTest(StreamCase):
         self.assertIn("added 39", self.screen(session))
         self.assertIsNotNone(session.pending_proposal())
 
+        # The whole diff is written once; asking again does not write it twice.
+        once = self.output().count("added 39")
         session.dispatch(Key("action-details"))
-        self.assertNotIn("added 39", self.screen(session))
+        self.assertEqual(self.output().count("added 39"), once)
 
         session.dispatch(Key("char", "a"))
         self.assertTrue(session.wait_for_idle(20))

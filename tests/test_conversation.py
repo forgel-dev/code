@@ -635,7 +635,7 @@ class AppearanceTest(ConversationCase):
         self.assertIn("the first part, the second part, the last part", shown)
         self.assertEqual(shown.count("the last part"), 1)
 
-    def test_the_whole_history_scrolls_back_past_the_screen(self) -> None:
+    def test_the_whole_history_stays_on_the_terminal(self) -> None:
         self.keep_turns(
             [
                 turn
@@ -656,13 +656,13 @@ class AppearanceTest(ConversationCase):
         frame, _ = session.composition.frame(80, 24, "", interactive.PROMPT, 0)
         self.assertFalse(any("question 00" in line for line in frame))
 
-        session.composition.scroll_by(10 ** 6)
-        frame, _ = session.composition.frame(80, 24, "", interactive.PROMPT, 0)
-        self.assertTrue(any("question 00" in line for line in frame))
-        self.assertTrue(any("answer 00" in line or "question 01" in line for line in frame))
-
-        session.composition.to_live()
-        frame, _ = session.composition.frame(80, 24, "", interactive.PROMPT, 0)
+        # Every turn that was shown stays in the dialog, in the order it
+        # happened, so the terminal keeps it in its own scrollback.
+        kept = "\n".join(lines)
+        self.assertIn("question 00", kept)
+        self.assertIn("answer 39", kept)
+        positions = [kept.index("question %02d" % index) for index in range(40)]
+        self.assertEqual(positions, sorted(positions))
         self.assertTrue(any("answer 39" in line for line in frame))
 
 

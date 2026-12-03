@@ -234,11 +234,6 @@ class NonSerialTest(StreamCase):
         session.dispatch(Key("char", "e"))
         self.assertEqual(session.composer.text(), "nexet")
 
-        session.dispatch(Key("page-up"))
-        self.assertGreaterEqual(session.composition.scroll, 0)
-        session.dispatch(Key("dialog-bottom"))
-        self.assertEqual(session.composition.scroll, 0)
-
         self.assertTrue(session.wait_for_idle(20))
         self.assertIn("the answer ends", self.output())
 

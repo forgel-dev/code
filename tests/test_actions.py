@@ -195,7 +195,9 @@ class EntryTest(unittest.TestCase):
         self.assertLessEqual(screen.cell_width(entry), 60)
 
         # The whole target is still in the session, one key away.
-        comp.toggle_action_details()
+        item = comp.details_item()
+        self.assertIsNotNone(item)
+        comp.add(item)
         expanded = "".join("\n".join(comp.conversation(60)).split())
         self.assertIn("".join(LONG_TARGET.split()), expanded)
 
@@ -235,16 +237,23 @@ class EntryTest(unittest.TestCase):
         for reported in ("read_file", "src/app.py", "no such file"):
             self.assertIn(reported, drawn)
 
-    def test_an_incoming_entry_does_not_move_a_scrolled_back_view(self) -> None:
+    def test_an_incoming_entry_is_written_after_what_was_shown(self) -> None:
         comp = composition()
+        written: list = []
+        painter = screen.LogPainter(written.append, 40)
         for index in range(30):
             comp.add_owner("message %d" % index)
-        comp.frame(40, 10, "", "forgel> ", 0)
-        comp.scroll_by(6)
-        before = comp.frame(40, 10, "", "forgel> ", 0)[0]
+        painter.paint(comp)
+        before = "".join(written)
+        self.assertIn("message 29", before)
+        written.clear()
         comp.add_owner("a later message")
-        after = comp.frame(40, 10, "", "forgel> ", 0)[0]
-        self.assertEqual(before, after)
+        painter.paint(comp)
+        after = "".join(written)
+        self.assertIn("a later message", after)
+        # What was already shown keeps its place: nothing above it is written
+        # again, so a view scrolled back to it does not move.
+        self.assertNotIn("message 0", after)
 
 
 class RecordingOutput(io.StringIO):
@@ -609,7 +618,7 @@ class UnfinishedActionTest(StreamCase):
 
 
 class NonInterferenceTest(StreamCase):
-    def test_entries_arrive_without_touching_the_input_or_the_scroll(self) -> None:
+    def test_entries_arrive_without_touching_the_input(self) -> None:
         self.script(
             [
                 {"text": "the beginning "},
@@ -633,24 +642,15 @@ class NonInterferenceTest(StreamCase):
         for character in "next":
             session.dispatch(Key("char", character))
         self.assertEqual(session.composer.text(), "next")
-
-        session.dispatch(Key("page-up"))
-        scrolled = session.composition.scroll
         before = self.screen(session)
         self.assertIn("forgel> next", before)
 
-        # The entry settles while the owner reads the dialog and types on.
+        # The entry settles while the owner types on.
         self.assertTrue(wait_for(lambda: "src/app.py" in self.output()))
         self.assertEqual(session.composer.text(), "next")
         after = self.screen(session)
         self.assertIn("forgel> next", after)
-        if scrolled:
-            self.assertEqual(
-                session.composition.scroll, scrolled, "the scroll position moved"
-            )
 
-        session.dispatch(Key("dialog-bottom"))
-        self.assertEqual(session.composition.scroll, 0)
         self.assertTrue(session.wait_for_idle(20))
         self.assertIn("and the end", self.screen(session))
 

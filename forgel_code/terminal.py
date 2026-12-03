@@ -1,11 +1,16 @@
 """The terminal the session composes its screen on.
 
 A terminal is the ordinary one the client was started from. When both its input
-and its output are terminals the session takes the whole screen, paints the
-composition in place and reads single keys as they are pressed. When they are
-not — a redirected run, a test — the same composition is written as text and the
-keys are read from the stream, so the session behaves the same way without a
-terminal attached.
+and its output are terminals the session reads single keys as they are pressed
+and draws on the terminal it was started on, leaving the terminal's own
+scrollback, pointer and clipboard to do what they do for any other output. When
+they are not — a redirected run, a test — the same composition is written as
+text and the keys are read from the stream, so the session behaves the same way
+without a terminal attached.
+
+The screen of the session is the terminal's own screen: it takes no alternate
+screen of its own and never clears what it has written, so earlier output stays
+in the terminal's scrollback and a selection of it stays selected.
 """
 
 from __future__ import annotations
@@ -15,15 +20,11 @@ import os
 import shutil
 import sys
 import threading
-from typing import IO, List, Optional, Tuple
+from typing import IO, Optional, Tuple
 
-# The escape that enters and leaves a screen of the session's own.
-ENTER_SCREEN = "\x1b[?1049h"
-LEAVE_SCREEN = "\x1b[?1049l"
-HIDE_CURSOR = "\x1b[?25l"
-SHOW_CURSOR = "\x1b[?25h"
-CLEAR = "\x1b[H\x1b[2J"
+# What the session asks of the terminal it draws on.
 RESET = "\x1b[0m"
+SHOW_CURSOR = "\x1b[?25h"
 
 # The width and height of a screen the terminal does not report.
 FALLBACK_SIZE = (80, 24)
@@ -86,32 +87,22 @@ class Terminal:
             self.out.flush()
 
     def enter(self) -> None:
-        """Take the screen for the composition."""
+        """Take the keyboard and draw on the terminal as it is."""
         if not self.is_tty():
             return
         self._raw()
         self.entered = True
-        self.write(ENTER_SCREEN + CLEAR + HIDE_CURSOR)
 
     def leave(self) -> None:
-        """Give the terminal back exactly as it was found."""
+        """Give the terminal back with its settings as they were found."""
         if not self.entered:
             return
-        self.write(RESET + SHOW_CURSOR + LEAVE_SCREEN)
+        # The session ends on a line of its own, so the next output of the
+        # terminal starts below what the session showed, and its styling is
+        # given back as it was found.
+        self.write(RESET + SHOW_CURSOR + "\r\n")
         self.entered = False
         self._cooked()
-
-    def paint(self, lines: List[str], cursor: Optional[Tuple[int, int]] = None) -> None:
-        """Draw the whole composition, then put the cursor where the caret is."""
-        if not self.is_tty():
-            return
-        frame = "\r\n".join(lines)
-        text = HIDE_CURSOR + CLEAR + frame
-        if cursor is not None:
-            row, column = cursor
-            text += "\x1b[%d;%dH" % (row + 1, column + 1)
-        text += SHOW_CURSOR
-        self.write(text)
 
     # -- reading keys ---------------------------------------------------
 

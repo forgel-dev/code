@@ -1,14 +1,15 @@
 """The composed screen of the session and the model behind it.
 
-The screen is one composition of four regions: the dialog history, the current
-answer, the work state and the input line. The model holds the content of each
-region and the composition draws them without one overwriting another: the
-answer grows while the owner types, the state is redrawn in place and the input
-line stays at the bottom, reachable and legible. Moving through the dialog
-shifts the conversation window and returning to the live tail shows the newest
-content again. An agent's answer is drawn from the text it was written as, so the
-same answer reads the same way while it arrives, in scrollback and after the
-conversation is restored.
+The model holds the content of the session: the dialog history, the current
+answer and the work state, and the line the owner is writing. A terminal is
+drawn as a journal with a live region at the bottom: what the dialog holds is
+written once, in the order it happened, so the terminal's own scrollback keeps
+it, its own pointer selects it and its own clipboard copies it. The live
+region — the state of the work and the input line — together with the line of
+the answer still arriving are the only parts drawn again in place, and only
+when what they hold changed. An agent's answer is drawn from the text it was
+written as, so the same answer reads the same way while it arrives, in
+scrollback and after the conversation is restored.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ TEXT = "text"
 NOTICE = "notice"
 ACTION = "action"
 PROPOSAL = "proposal"
+DETAIL = "detail"
 
 # How the regions are laid out at most.
 MAX_INPUT_ROWS = 6
@@ -457,7 +459,7 @@ class Block:
 
 
 class Composition:
-    """What the four regions show, independent of how they are drawn."""
+    """What the session holds, independent of how it is drawn."""
 
     def __init__(
         self, labels: Dict[str, str], style: str = markup.RAW
@@ -468,18 +470,10 @@ class Composition:
         self.style = style
         self.blocks: List[Block] = []
         self.work: List[str] = []
-        # How many conversation lines the owner has moved back from the tail.
-        self.scroll = 0
-        # The first conversation line the owner moved back to, kept in place
-        # while content arrives at the tail.
-        self.pinned: Optional[int] = None
-        # Whether the entries of the actions show their whole target and result.
-        self.action_details = False
-        # Whether a proposal shows every line of its diff instead of a preview.
-        self.diff_details = False
+        # The turn whose shortened content was already shown whole, so the
+        # owner asking for it again does not show it twice.
+        self.detailed: Optional[Tuple[int, int]] = None
         self.revision = 0
-        # How many lines the conversation took when it was last drawn.
-        self.last_total = 0
 
     # -- content --------------------------------------------------------
 
@@ -541,9 +535,14 @@ class Composition:
         self.touch()
         return block
 
-    def set_work(self, lines: Sequence[str]) -> None:
-        self.work = list(lines)
+    def set_work(self, lines: Sequence[str]) -> bool:
+        """Show ``lines`` as the state of the work; ``False`` when unchanged."""
+        wanted = list(lines)
+        if wanted == self.work:
+            return False
+        self.work = wanted
         self.touch()
+        return True
 
     def set_labels(self, labels: Dict[str, str]) -> None:
         self.labels = labels
@@ -598,11 +597,26 @@ class Composition:
             self.touch()
         return bool(pending)
 
-    def toggle_action_details(self) -> bool:
-        """Show the whole target and result of every entry, or the compact form."""
-        self.action_details = not self.action_details
-        self.touch()
-        return self.action_details
+    def details_item(self) -> Optional[Item]:
+        """The whole of what the current turn shortened, as one entry, once.
+
+        A compact entry shortens a long target and a proposal shows a preview of
+        its diff; the whole of both stays one request away. Because the journal
+        is written once and never rewritten, the whole content is offered as an
+        entry of its own, and the same turn is never shown whole twice.
+        """
+        block = self.answer_before()
+        if block is None:
+            return None
+        actions = [item.data for item in block.items if item.kind == ACTION]
+        proposals = [item.data for item in block.items if item.kind == PROPOSAL]
+        if not actions and not proposals:
+            return None
+        marker = (id(block), len([item for item in block.items if item.kind != DETAIL]))
+        if self.detailed == marker:
+            return None
+        self.detailed = marker
+        return Item(DETAIL, {"actions": actions, "proposals": proposals})
 
     # -- proposals ------------------------------------------------------
 
@@ -619,12 +633,6 @@ class Composition:
                     removed += 1
         return added, removed
 
-    def toggle_diff_details(self) -> bool:
-        """Show every line of every proposal, or the stated preview again."""
-        self.diff_details = not self.diff_details
-        self.touch()
-        return self.diff_details
-
     # -- drawing --------------------------------------------------------
 
     def item_lines(self, item: Item, width: int) -> List[str]:
@@ -638,9 +646,33 @@ class Composition:
             return self.action_lines(item, width)
         if item.kind == PROPOSAL:
             return self.proposal_lines(item, width)
+        if item.kind == DETAIL:
+            return self.detail_lines(item, width)
         if item.kind == TEXT:
             return reply_lines(item.data.get("text", ""), width, self.style)
         return plain_lines(item.data.get("text", ""), width)
+
+    def detail_lines(self, item: Item, width: int) -> List[str]:
+        """One entry holding the whole of what the turn above shortened.
+
+        Every action's target and result is shown in full and every proposal
+        shows its whole diff, so nothing the agent reported is out of reach.
+        """
+        lines: List[str] = []
+        for data in item.data.get("actions") or []:
+            lines.extend(
+                self.action_detail_lines(
+                    str(data.get("name") or "") or self.labels.get("action_unknown", "?"),
+                    str(data.get("target") or ""),
+                    str(data.get("reason") or ""),
+                    self.action_outcome(data),
+                    width,
+                )
+            )
+        for data in item.data.get("proposals") or []:
+            for entry in data.get("files") or []:
+                lines.extend(self.proposal_file_lines(entry, width, whole=True))
+        return lines
 
     def action_outcome(self, data: Dict[str, Any]) -> str:
         """The session's own word for the state one action ended in."""
@@ -653,17 +685,14 @@ class Composition:
         """One action entry: what was done, on what, and how it ended.
 
         The compact entry stays on one line: a long target is shortened so the
-        action and its outcome remain legible beside it. The expanded entry
-        shows the whole target and the whole result, so nothing the run
-        reported is lost.
+        action and its outcome remain legible beside it. The whole target and
+        the whole result stay one request away, in the entry of details.
         """
         data = item.data
         name = str(data.get("name") or "") or self.labels.get("action_unknown", "?")
         target = str(data.get("target") or "")
         reason = str(data.get("reason") or "")
         outcome = self.action_outcome(data)
-        if self.action_details:
-            return self.action_detail_lines(name, target, reason, outcome, width)
         head = ACTION_MARKER + " " + name
         tail = "  " + outcome
         if reason and data.get("outcome") in (ACTION_FAILED, ACTION_NOT_COMPLETED):
@@ -715,13 +744,15 @@ class Composition:
         lines.extend(plain_lines(self.labels["proposal_total"] % counts, width))
         return lines
 
-    def proposal_file_lines(self, entry: Dict[str, Any], width: int) -> List[str]:
+    def proposal_file_lines(
+        self, entry: Dict[str, Any], width: int, whole: bool = False
+    ) -> List[str]:
         """One file of a proposal: its name, its counts and its own diff.
 
         A diff taller than the preview is never shortened silently: the rows it
-        does not show are counted and the whole diff stays one key away. A part
-        of a proposal that cannot be displayed is named instead of being shown
-        as complete.
+        does not show are counted and the whole diff stays one key away, in the
+        entry of details. A part of a proposal that cannot be displayed is named
+        instead of being shown as complete.
         """
         rows = list(entry.get("rows") or [])
         added = sum(1 for row in rows if row[0] == DIFF_ADDED)
@@ -738,7 +769,7 @@ class Composition:
         drawn: List[str] = []
         for row in rows:
             drawn.extend(plain_lines(row[0] + " " + row[1], width))
-        if self.diff_details:
+        if whole:
             lines.extend(drawn)
             if len(drawn) > PROPOSAL_PREVIEW_ROWS:
                 lines.extend(
@@ -797,7 +828,6 @@ class Composition:
         if answer:
             out.append(_title(self.labels["answer"], width))
             out.extend(answer)
-        self.last_total = len(out)
         return out
 
     def answer_lines_of(self, block: Block, width: int) -> List[str]:
@@ -863,6 +893,24 @@ class Composition:
         )
         return rendered, cursor
 
+    def live_lines(
+        self, width: int, text: str, prompt: str, caret: int
+    ) -> Tuple[List[str], Tuple[int, int]]:
+        """The live region at the bottom of the screen and the caret inside it.
+
+        The state of the work and the input line are the only part of the screen
+        that is drawn again in place, so they are composed on their own: what is
+        above them was written once and stays as it was written.
+        """
+        state = self.state_lines(width)
+        if len(state) > MAX_STATE_ROWS:
+            state = state[-MAX_STATE_ROWS:]
+        input_region, cursor = self.input_lines(width, text, prompt, caret)
+        lines = [_title(self.labels["state"], width)]
+        lines.extend(state)
+        lines.extend(input_region)
+        return lines, (len(lines) - len(input_region) + cursor[0], cursor[1])
+
     def frame(
         self,
         width: int,
@@ -871,64 +919,37 @@ class Composition:
         prompt: str,
         caret: int,
     ) -> Tuple[List[str], Tuple[int, int]]:
-        """The whole composition and the place the caret goes."""
-        input_region, cursor = self.input_lines(width, text, prompt, caret)
-        state = self.state_lines(width)
-        if len(state) > MAX_STATE_ROWS:
-            state = state[-MAX_STATE_ROWS:]
-        # The input and the state never push the composition past the display:
-        # the window around the caret is kept, then the state, then the dialog.
-        available = max(1, height - 1)
-        input_budget = max(1, available - 1)
-        if len(input_region) > input_budget:
-            start = min(
-                max(0, cursor[0] - input_budget + 1),
-                len(input_region) - input_budget,
-            )
-            input_region = input_region[start:start + input_budget]
-            cursor = (cursor[0] - start, cursor[1])
-        state_budget = max(0, available - len(input_region) - 1)
-        if len(state) > state_budget:
-            state = state[-state_budget:] if state_budget else []
+        """What the screen shows: the dialog above, the live region below.
+
+        The terminal scrolls the dialog it was given, so the screen holds the
+        last rows of the conversation followed by the live region. The caret is
+        given as its row in this view.
+        """
+        live, cursor = fit_region(*self.live_lines(width, text, prompt, caret), height)
+        room = max(0, height - len(live))
         conversation = self.conversation(width)
-        reserved = len(input_region) + len(state) + 1
-        room = max(0, height - reserved)
-        total = len(conversation)
-        self.scroll = max(0, min(self.scroll, max(0, total - 1)))
-        if self.scroll == 0:
-            # At the live tail the window follows the newest content.
-            self.pinned = None
-            start = max(0, total - room)
-        elif self.pinned is None:
-            # Moving back chooses the lines the owner wants to keep in view.
-            start = max(0, total - room - self.scroll)
-            self.pinned = start
-        else:
-            # Content that arrives at the tail never moves that view.
-            start = min(self.pinned, max(0, total - 1))
-        window = conversation[start:start + room]
-        if start > 0 and window:
-            window[0] = self.labels["above"] % (start,)
-        lines = list(window)
-        lines.append(_title(self.labels["state"], width))
-        lines.extend(state)
-        lines.extend(input_region)
-        return lines, (len(lines) - len(input_region) + cursor[0], cursor[1])
-
-    def scroll_by(self, lines: int) -> None:
-        """Move through the dialog by ``lines``; zero is the live tail."""
-        self.scroll = max(0, min(self.scroll + lines, max(0, self.last_total - 1)))
-        # A new place in the dialog is chosen from the live tail again.
-        self.pinned = None
-        self.touch()
-
-    def to_live(self) -> None:
-        self.scroll = 0
-        self.pinned = None
-        self.touch()
+        kept = conversation[-room:] if room else []
+        lines = list(kept) + live
+        return lines, (len(kept) + cursor[0], cursor[1])
 
 
 # -- drawing one piece --------------------------------------------------
+
+
+def fit_region(
+    region: List[str], caret: Tuple[int, int], height: int
+) -> Tuple[List[str], Tuple[int, int]]:
+    """The live region cut to the rows a window of ``height`` keeps, and the caret.
+
+    The window keeps the rows nearest the caret, so a message longer than the
+    window still shows the line being edited and the caret inside it.
+    """
+    budget = max(1, height - 1)
+    if len(region) <= budget:
+        return region, caret
+    start = min(max(0, caret[0] - budget + 1), len(region) - budget)
+    kept = region[start:start + budget]
+    return kept, (max(0, min(caret[0] - start, len(kept) - 1)), caret[1])
 
 
 def _title(text: str, width: int) -> str:
@@ -937,44 +958,100 @@ def _title(text: str, width: int) -> str:
 
 
 class LogPainter:
-    """The composition written as text for output that is not a terminal.
+    """The composition written as text, once and in order.
 
     What is new is written once and in order, so a redirected run reads like
     the screen did: the owner's message, then the answer as it grows, the
-    agent's actions with it, then the state. A line that is still growing, and
-    an action that is still running, are held back until they settle, so a
-    partly arrived paragraph or a starting entry is never shown twice.
+    agent's actions with it, then the state. A line that is still growing is
+    held back until it settles, so a partly arrived paragraph is never shown
+    twice. An action whose outcome is not known yet is written once it is
+    known, so a starting entry is never shown as its final one. The state is
+    written where the surface has no region of its own for it.
     """
 
-    def __init__(self, write, width: int = 80) -> None:
+    def __init__(
+        self,
+        write,
+        width: int = 80,
+        show_work: bool = True,
+        floating_tail: bool = False,
+    ) -> None:
         self.write = write
         self.width = width
+        self.show_work = show_work
+        # Whether the line still growing is held out of the written text, so a
+        # surface that can draw in place redraws that one line instead of
+        # writing a second copy of it.
+        self.floating_tail = floating_tail
+        self.open_text = ""
         self.block = 0
         self.item = 0
         self.lines = 0
         self.tail = ""
         self.dialog_shown = False
+        self.titled = False
         self.work = ""
+        # The actions whose outcome was not known when their turn came, kept
+        # in the order they happened and written once their outcome is known.
+        self.pending: list = []
 
     def paint(self, composition: "Composition") -> None:
         while self.block < len(composition.blocks):
             block = composition.blocks[self.block]
-            if block.role == "agent" and block.items and self.item == 0 and not self.tail:
+            if block.role == "agent" and block.items and not self.titled:
+                self._flush_open()
+                self.titled = True
                 self.write(_title(composition.labels["answer"], self.width) + "\n")
             elif block.role == "owner" and not self.dialog_shown:
+                self._flush_open()
                 self.dialog_shown = True
                 self.write(_title(composition.labels["dialog"], self.width) + "\n")
             self._block(block, composition)
             if block.role == "agent" and block.state == LIVE:
                 break
+            self._flush_open()
             self.block += 1
             self.item = 0
             self.lines = 0
+            self.titled = False
+        self._settle_pending(composition)
+        if not self.show_work:
+            return
+        self._flush_open()
         work = "\n".join(composition.work)
         if work != self.work:
             self.work = work
             if work:
                 self.write(work + "\n")
+
+    def _flush_open(self) -> None:
+        """Write the line held out for redrawing, so it becomes written text.
+
+        Only a surface that draws in place holds a line out; on a captured
+        stream nothing is held out and this writes nothing.
+        """
+        if self.open_text:
+            self.write(self.open_text + "\n")
+            self.open_text = ""
+
+    def _settle_pending(self, composition: "Composition") -> None:
+        """Write the actions that have settled since their turn was passed.
+
+        An action that was still being carried out when the answer moved on is
+        written once its outcome is known, at the point the journal reached;
+        its whole entry keeps its own place in what the session holds.
+        """
+        if self.tail or self.open_text:
+            # A line is still growing; the entry joins the journal after it.
+            return
+        waiting = []
+        for block, item in self.pending:
+            if block.state == LIVE and item.data.get("outcome") == ACTION_STARTED:
+                waiting.append((block, item))
+                continue
+            for line in composition.item_lines(item, self.width):
+                self.write(line + "\n")
+        self.pending = waiting
 
     def _block(self, block: Block, composition: "Composition") -> None:
         if block.role == "owner":
@@ -986,41 +1063,50 @@ class LogPainter:
             return
         while self.item < len(block.items):
             item = block.items[self.item]
-            if (
-                item.kind == ACTION
-                and block.state == LIVE
-                and self.item == len(block.items) - 1
-                and item.data.get("outcome") == ACTION_STARTED
-            ):
-                # The entry is written once its outcome is known, so a
-                # started entry never stays behind a settled one.
-                return
+            if item.kind == ACTION and item.data.get("outcome") == ACTION_STARTED:
+                # The entry is written once its outcome is known; what comes
+                # after it is shown as it arrives, so the answer never waits
+                # for an action that has not reported an outcome yet.
+                if (block, item) not in self.pending:
+                    self.pending.append((block, item))
+                self.item += 1
+                continue
             live = (
                 block.state == LIVE
                 and self.item == len(block.items) - 1
                 and item.kind == TEXT
             )
             if item.kind == TEXT:
-                self._text(item.data.get("text", ""), live)
+                self._text(item.data.get("text", ""), live, composition.style)
                 if live:
                     return
             else:
                 if self.tail:
                     self.write("\n")
                     self.tail = ""
+                self._flush_open()
                 for line in composition.item_lines(item, self.width):
                     self.write(line + "\n")
             self.item += 1
             self.lines = 0
 
-    def _text(self, text: str, live: bool) -> None:
+    def _text(self, text: str, live: bool, style: str) -> None:
         """Write the part of a text that is already settled, then its last line.
 
         The last line of a growing text is written as it stands and completed
         on the next step, so a partly arrived answer is visible while it is
-        still arriving and no line is shown twice.
+        still arriving and no line is shown twice. A surface that draws in place
+        holds that last line out: it redraws the one line itself, so a line that
+        rewraps as the answer grows never stays behind as a second copy.
         """
-        rendered = plain_lines(text, self.width)
+        rendered = reply_lines(text, self.width, style)
+        if self.floating_tail:
+            settled = rendered[:-1] if live else rendered
+            while self.lines < len(settled):
+                self.write(settled[self.lines] + "\n")
+                self.lines += 1
+            self.open_text = rendered[-1] if live and rendered else ""
+            return
         settled = rendered[:-1] if live else rendered
         if self.lines < len(settled):
             if self.tail:
@@ -1046,3 +1132,133 @@ class LogPainter:
         if self.tail:
             self.write("\n")
             self.tail = ""
+
+
+# The escapes the screen is drawn with. The cursor moves inside the line being
+# written and nothing above that line is touched, so the terminal keeps its own
+# scrollback, its own selection and its own clipboard.
+UP_ROW = "\x1b[%dA"
+FORWARD = "\x1b[%dC"
+START_OF_ROW = "\r"
+ERASE_BELOW = "\x1b[J"
+NEXT_ROW = "\r\n"
+
+
+class ScreenPainter:
+    """The composition drawn on a terminal: a journal above, a live region below.
+
+    Everything the dialog holds is written once, in the order it happened, so
+    the terminal's own scrollback keeps it and its own pointer selects it. The
+    only parts drawn again are the line of the answer still arriving and the
+    live region below it — the state of the work and the input line — and they
+    are drawn again only when what they hold changed: an idle session, a
+    scrolled or selected screen and a window that did not change size write
+    nothing at all.
+    """
+
+    def __init__(self, write, width: int = 80) -> None:
+        self.write = write
+        self.journal = LogPainter(
+            self._collect, width, show_work=False, floating_tail=True
+        )
+        self.pending = ""
+        # The line the journal is still growing, if one is; it is drawn in
+        # place, so a line that rewraps never stays behind as a second copy.
+        self.open_line: Optional[str] = None
+        # The live region as it stands on the screen, and the caret inside it.
+        self.region: List[str] = []
+        self.caret = (0, 0)
+
+    def _collect(self, text: str) -> None:
+        self.pending += text
+
+    def paint(
+        self,
+        composition: "Composition",
+        width: int,
+        height: int,
+        text: str,
+        prompt: str,
+        caret: int,
+    ) -> None:
+        """Write what is new, then draw the live region if it changed."""
+        self.journal.width = max(1, width)
+        self.pending = ""
+        self.journal.paint(composition)
+        open_text = self.journal.open_text
+        region, place = composition.live_lines(width, text, prompt, caret)
+        region, place = fit_region(region, place, height)
+        if (
+            not self.pending
+            and open_text == (self.open_line or "")
+            and region == self.region
+            and place == self.caret
+        ):
+            return
+        self.draw(open_text, region, place)
+
+    def draw(
+        self, open_text: str, region: List[str], caret: Tuple[int, int]
+    ) -> None:
+        """Erase what may still change, write the journal, draw the live part.
+
+        The journalled lines are written once; the line still growing and the
+        live region below it are the only rows drawn again, and only from the
+        row the growing line starts on, so nothing written earlier is touched.
+        A key that changed only the line being typed draws only the rows that
+        changed, so the state of the work above it is not written again.
+        """
+        out: List[str] = []
+        changed = bool(self.pending) or open_text != (self.open_line or "")
+        if changed:
+            # The journal gained something or the growing line changed: draw
+            # again from the row the growing line starts on.
+            if self.region:
+                up = self.caret[0] + (1 if self.open_line is not None else 0)
+                if up:
+                    out.append(UP_ROW % up)
+                out.append(START_OF_ROW + ERASE_BELOW)
+            else:
+                # The first drawing of the session starts where the cursor is.
+                out.append(START_OF_ROW)
+            if self.pending:
+                # A line break in the journal returns to the start of the next
+                # row, which a terminal in raw mode does not do for a bare
+                # newline.
+                out.append(self.pending.replace("\n", NEXT_ROW))
+            if open_text:
+                out.append(open_text)
+                # The live region never starts on the line the journal is on.
+                out.append(NEXT_ROW)
+            start = 0
+        else:
+            # Only the live region changed: keep the rows of it that did not.
+            start = 0
+            if self.region:
+                while (
+                    start < len(self.region)
+                    and start < len(region)
+                    and self.region[start] == region[start]
+                ):
+                    start += 1
+                up = self.caret[0] - start
+                if up > 0:
+                    out.append(UP_ROW % up)
+                out.append(START_OF_ROW + ERASE_BELOW)
+            else:
+                # The first drawing of the session starts where the cursor is.
+                out.append(START_OF_ROW)
+        for index in range(start, len(region)):
+            if index > start:
+                out.append(NEXT_ROW)
+            out.append(region[index])
+        back = len(region) - 1 - caret[0]
+        if back > 0:
+            out.append(UP_ROW % back)
+        out.append(START_OF_ROW)
+        if caret[1] > 0:
+            out.append(FORWARD % caret[1])
+        self.open_line = open_text or None
+        self.region = region
+        self.caret = caret
+        self.write("".join(out))

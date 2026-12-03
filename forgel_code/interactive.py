@@ -39,6 +39,7 @@ from .screen import (
     Composition,
     Item,
     LogPainter,
+    ScreenPainter,
 )
 from .session import Session
 from .terminal import READ_TIMEOUT, Terminal
@@ -67,7 +68,8 @@ CONTEXT_BUDGET_BYTES = 96 * 1024
 CONTEXT_ENVELOPE_BYTES = 256
 
 # How long the session waits for the owner before it re-reads the task and
-# release state from the engine on its own.
+# release state from the engine on its own. The read happens beside the input,
+# never in the way of it, and what it finds is shown only when it changed.
 IDLE_REFRESH_SECONDS = 0.5
 
 # The width a captured stream is written at: not a screen, so a line of the
@@ -482,6 +484,10 @@ REJECT_KEYS = frozenset(["r"])
 DECISION_PASSTHROUGH_KEYS = frozenset(
     ["page-up", "page-down", "dialog-top", "dialog-bottom", "redraw", "action-details"]
 )
+
+# Keys the terminal itself acts on: it scrolls what the session wrote, so the
+# session acts on none of them and writes nothing for them.
+SCREEN_KEYS = frozenset(["page-up", "page-down", "dialog-top", "dialog-bottom"])
 
 # Leading words that select another project; the rest of the line is the key.
 SWITCH_PREFIXES = tuple(
@@ -2885,8 +2891,14 @@ class InteractiveSession:
         # Output that is not a terminal is a captured stream: each line is
         # written as it is, without being re-wrapped for a screen width.
         self.log_painter = LogPainter(self._log_write, LOG_WIDTH)
+        # A terminal is drawn as a journal with a live region below it; it is
+        # made when the session first draws on one.
+        self.screen_painter: Optional[ScreenPainter] = None
         self.decoder = KeyDecoder()
         self.paint_lock = threading.RLock()
+        # A read of the state and a request that changes what it reports never
+        # overlap, so the state shown is never one the session already left.
+        self.state_lock = threading.RLock()
         self.queue_lock = threading.Lock()
         # The answer that is arriving and the messages accepted behind it.
         self.worker: Optional[stream.Runner] = None
@@ -2898,7 +2910,11 @@ class InteractiveSession:
         self.active = False
         self.queued: List[Dict[str, Any]] = []
         self.leave_requested = False
-        self.last_idle = 0.0
+        # The state is read beside the input: a request asks for a read at once
+        # and the reader waits for the next one, so no read ever delays a key.
+        self.refresh_wanted = threading.Event()
+        self.refresh_stop = threading.Event()
+        self.refresher: Optional[threading.Thread] = None
         # The proposal the agent is waiting for an answer to, and whether the
         # request that carried it has already been answered.
         self.proposal: Optional[Dict[str, Any]] = None
@@ -2910,6 +2926,9 @@ class InteractiveSession:
         # confirmation instead of ending the session.
         self.engine_ready = True
         self.startup_failure: Optional[str] = None
+        # The state region states what the session already knows, from its
+        # first moment, and the engine's own state follows when it is read.
+        self.sync_work()
 
     # -- output ---------------------------------------------------------
 
@@ -3269,18 +3288,29 @@ class InteractiveSession:
     # -- drawing ---------------------------------------------------------
 
     def paint(self) -> None:
-        """Draw the composition on whichever surface the session writes to."""
+        """Draw what changed, on whichever surface the session writes to.
+
+        A terminal keeps what it was written: the dialog is written once and
+        only the live region at the bottom is drawn again, and only when it
+        changed. Nothing is drawn for a keystroke that changed nothing, for an
+        idle session or for a window that kept its size, so the screen stays as
+        it is and a selection made on it stays selected.
+        """
         with self.paint_lock:
             if self.terminal.is_tty():
+                painter = self.screen_painter
+                if painter is None:
+                    painter = ScreenPainter(self.terminal.write)
+                    self.screen_painter = painter
                 width, height = self.terminal.size()
-                lines, cursor = self.composition.frame(
+                painter.paint(
+                    self.composition,
                     width,
                     height,
                     self.composer.text(),
                     PROMPT,
                     self.composer.caret(),
                 )
-                self.terminal.paint(lines, cursor)
             else:
                 self.log_painter.paint(self.composition)
 
@@ -3297,12 +3327,14 @@ class InteractiveSession:
             return _message("state_queued", self.lang) % len(self.queued)
         return _message("state_idle", self.lang)
 
-    def sync_work(self) -> None:
+    def sync_work(self) -> bool:
         """Redraw the work state from the engine state and the current work.
 
         The composed screen carries the state of the work as its own region: a
         captured stream shows the engine state alone, so a run that is read as
-        text has the same sentences it always had.
+        text has the same sentences it always had. A state that did not change
+        is not drawn again, so nothing on the screen is repeated while the state
+        stays the same.
         """
         base = (
             self.last_state.split("\n")
@@ -3322,7 +3354,7 @@ class InteractiveSession:
                     _message("accepted_message", self.lang)
                     % " ".join(message.split())[:200]
                 )
-        self.composition.set_work(lines)
+        return self.composition.set_work(lines)
 
     # -- engine ---------------------------------------------------------
 
@@ -3362,9 +3394,15 @@ class InteractiveSession:
     # -- state ----------------------------------------------------------
 
     def read_state(self) -> List[str]:
-        """Read the task and release state from the engine, or raise for it."""
-        tasks = self.engine.run(self.command("tasks"))
-        status = self.engine.run(self.command("status"))
+        """Read the task and release state from the engine, or raise for it.
+
+        The read asks for the state of the project the session is on, so it
+        never runs while a request that changes the project is being carried
+        out: the state shown is always the one the session is actually on.
+        """
+        with self.state_lock:
+            tasks = self.engine.run(self.command("tasks"))
+            status = self.engine.run(self.command("status"))
 
         lines = [self.project_line(), _message("tasks", self.lang)]
         entries = task_entries(tasks)
@@ -3400,9 +3438,14 @@ class InteractiveSession:
         """Keep the state masked and show it in the work state region.
 
         The text is masked before it is kept, so the copy the session holds is
-        exactly what the screen showed and a later repeat stays masked.
+        exactly what the screen showed and a later repeat stays masked. A state
+        that did not change is not drawn again: the region states the state it
+        describes once, and again only when that state actually changed.
         """
-        self.last_state = redact("\n".join(lines))
+        text = redact("\n".join(lines))
+        if text == self.last_state:
+            return
+        self.last_state = text
         self.sync_work()
         self.paint()
 
@@ -3441,7 +3484,50 @@ class InteractiveSession:
                 self.show_failure(exc)
             return
         self.idle_failure = None
+        if self.stopped:
+            # The session ended while the read was beside the input; a terminal
+            # the session gave back is not drawn on again.
+            return
         self.show_state(lines)
+
+    def refresh_loop(self) -> None:
+        """Read the state beside the input and show it when it changed.
+
+        The read is an engine request, so it never runs where the keys are
+        read: a typed character is echoed by the session while this loop waits
+        on the engine. The state shown is the one the engine reports, and a
+        report that says the same thing as the previous one draws nothing.
+        """
+        while not self.refresh_stop.is_set():
+            self.refresh_wanted.wait(IDLE_REFRESH_SECONDS)
+            self.refresh_wanted.clear()
+            if self.refresh_stop.is_set():
+                return
+            try:
+                self.idle_refresh()
+            except Exception:  # pragma: no cover - a read never ends the session
+                continue
+            if self.stopped:
+                # The session may have ended while the read waited beside the
+                # input; nothing is drawn on a terminal the session gave back.
+                return
+
+    def start_refreshing(self) -> None:
+        """Start reading the state beside the input, and read it at once."""
+        self.refresh_stop.clear()
+        self.refresh_wanted.set()
+        thread = threading.Thread(target=self.refresh_loop, daemon=True)
+        self.refresher = thread
+        thread.start()
+
+    def stop_refreshing(self) -> None:
+        """Stop reading the state; the session ends."""
+        self.refresh_stop.set()
+        self.refresh_wanted.set()
+        thread = self.refresher
+        if thread is not None:
+            thread.join(2.0)
+        self.refresher = None
 
     # -- input ----------------------------------------------------------
 
@@ -3453,7 +3539,7 @@ class InteractiveSession:
         return self.decoder.feed(data)
 
     def dispatch(self, key: Key) -> None:
-        """Act on one key: decide a proposal, move through the dialog, edit or submit."""
+        """Act on one key: decide a proposal, ask for details, edit or submit."""
         name = key.name
         if name == "newline" and not self.terminal.is_tty():
             # A stream that is not a terminal supplies lines, not keystrokes:
@@ -3468,31 +3554,19 @@ class InteractiveSession:
             if self.worker is not None and self.worker.running():
                 self.interrupt()
             return
-        if name == "page-up":
-            self.composition.scroll_by(5)
-            self.paint()
-            return
-        if name == "page-down":
-            self.composition.scroll_by(-5)
-            self.paint()
-            return
-        if name == "dialog-top":
-            self.composition.scroll_by(10 ** 6)
-            self.paint()
-            return
-        if name == "dialog-bottom":
-            self.composition.to_live()
-            self.paint()
+        if name == "action-details":
+            # The compact entries shorten a long target and a proposal shows a
+            # preview of its diff; the whole of both stays one key away.
+            self.show_details()
             return
         if name == "redraw":
+            # The screen is written, not repainted: a redraw only draws the
+            # live region again, and only if it changed.
             self.paint()
             return
-        if name == "action-details":
-            # The compact entries hide a long target and a proposal hides the
-            # rows below its preview; the whole of both stays one key away.
-            self.composition.toggle_action_details()
-            self.composition.toggle_diff_details()
-            self.paint()
+        if name in SCREEN_KEYS:
+            # The terminal scrolls its own scrollback; the session writes
+            # nothing for a key it does not act on.
             return
         if name == "enter":
             text = self.composer.text()
@@ -3501,6 +3575,25 @@ class InteractiveSession:
             return
         if self.composer.handle(key) == "leave":
             self.leave_requested = True
+        self.paint()
+
+    def show_details(self) -> None:
+        """Show the whole of what the turn above shortened, once.
+
+        The journal is written once and never rewritten, so the whole of the
+        shortened content is written below what was already shown, as one entry
+        of its own.
+        """
+        item = self.composition.details_item()
+        if item is None:
+            return
+        created = self.composition.live() is None
+        self.composition.add(item)
+        if created:
+            # An entry shown after a turn ended is complete in itself, not an
+            # answer that is still arriving.
+            self.composition.finish(DONE)
+        self.keep()
         self.paint()
 
     def submit(self, text: str) -> None:
@@ -3544,7 +3637,6 @@ class InteractiveSession:
         if kind in ("sensitive", "clarify"):
             self._use_language(lang, fresh=idle)
             self.composition.add_owner(redact(text))
-            self.composition.to_live()
             if kind == "sensitive":
                 # The refusal is the session's own wording, so it is shown as
                 # it is written; the masking pass is for text that may carry a
@@ -3560,7 +3652,6 @@ class InteractiveSession:
             self._use_language(lang, fresh=True)
         with self.queue_lock:
             self.queued.append(intent)
-        self.composition.to_live()
         self.sync_work()
         self.paint()
         self.start_worker()
@@ -3578,14 +3669,6 @@ class InteractiveSession:
             runner.interrupt()
             self.sync_work()
             self.paint()
-
-    def idle_tick(self) -> None:
-        """Re-read the state on its own while the owner has not typed."""
-        now = time.monotonic()
-        if now - self.last_idle < IDLE_REFRESH_SECONDS:
-            return
-        self.last_idle = now
-        self.idle_refresh()
 
     def wait_for_idle(self, timeout: float = 30.0) -> bool:
         """Wait until nothing is running and nothing is queued."""
@@ -3773,7 +3856,17 @@ class InteractiveSession:
             self.worker_thread.start()
 
     def work(self, intent: Dict[str, Any]) -> None:
-        """Run one accepted request to its end, keeping the screen live."""
+        """Run one accepted request to its end, keeping the screen live.
+
+        The request holds the state it reads and changes while it runs, so a
+        read made beside the input never reports a state this request is about
+        to change.
+        """
+        with self.state_lock:
+            self._work(intent)
+
+    def _work(self, intent: Dict[str, Any]) -> None:
+        """Carry one accepted request out to its end."""
         self._use_language(str(intent.get("lang") or self.lang))
         self.active = True
         self.forget_proposal()
@@ -3783,7 +3876,6 @@ class InteractiveSession:
         earlier = list(self.composition.blocks)
         if owner:
             self.composition.add_owner(redact(owner))
-            self.composition.to_live()
         self.composition.add_answer(LIVE)
         self.sync_work()
         self.paint()
@@ -3839,10 +3931,13 @@ class InteractiveSession:
             # stated, and the next message is accepted as usual.
             self.notice(redact(self.startup_failure), state=FAILED)
             self.startup_failure = None
-        self.refresh(force=True, quiet=True)
+        # The input line is drawn before the engine is asked anything, so the
+        # session takes a typed character from its first moment. The state is
+        # read beside the input and shown when it arrives.
         self.paint()
         if not self.terminal.is_tty():
             self._log_write(PROMPT)
+        self.start_refreshing()
         last_size = self.terminal.size()
         try:
             while not self.leave_requested and not self.stopped:
@@ -3855,14 +3950,15 @@ class InteractiveSession:
                     break
                 size = self.terminal.size()
                 if size != last_size:
-                    # The display changed size: compose the whole screen again
-                    # from the text being edited, which is never lost.
+                    # The window changed size: the text being edited is drawn
+                    # again at the width it now has, and the terminal rewraps
+                    # what it was already given. Nothing is written twice.
                     last_size = size
                     self.paint()
-                self.idle_tick()
         except KeyboardInterrupt:  # pragma: no cover - interactive convenience
             pass
         finally:
+            self.stop_refreshing()
             if self.leave_requested:
                 # Leaving ends the session at once: nothing further is sent.
                 with self.queue_lock:
@@ -3877,9 +3973,8 @@ class InteractiveSession:
             self.paint()
             self.terminal.leave()
             if not self.terminal.is_tty():
-                # A terminal is given back showing what it showed before the
-                # session, so the parting line belongs to a captured stream,
-                # which has no screen to keep.
+                # A terminal keeps what the session showed, so the parting line
+                # belongs to a captured stream, which has no screen to keep.
                 self._log_write(_message("left", self.lang) + "\n")
         return 0
 
