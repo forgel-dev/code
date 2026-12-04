@@ -188,6 +188,39 @@ class ScreenPainterTest(unittest.TestCase):
             any(line.startswith("forgel> ") for line in shown.split("\n")), shown
         )
 
+    def test_a_growing_answer_line_is_written_once_as_it_arrives(self) -> None:
+        comp = composition()
+        comp.add_answer()
+        comp.set_work(["state: idle"])
+        display = Display(40, 14)
+        written = []
+
+        def write(text: str) -> None:
+            written.append(text)
+            display.write(text)
+
+        painter = screen.ScreenPainter(write, 40)
+        comp.append_text(
+            "The entry point opens the settings file and hands it to the session."
+        )
+        painter.paint(comp, 40, 14, "", "forgel> ", 0)
+        self.assertIn("The entry point opens", "".join(written))
+        written.clear()
+        comp.append_text(" The tests around it still need work before it is complete.")
+        painter.paint(comp, 40, 14, "", "forgel> ", 0)
+        # The arrival continues the line where it stopped: what already stood
+        # is not written again, so it keeps the content it was first shown with.
+        self.assertNotIn("The entry point opens", "".join(written))
+        shown = display.text()
+        self.assertEqual(shown.count("The entry point opens"), 1, shown)
+        self.assertIn("still need work", shown)
+        self.assertLess(
+            shown.index("The entry point opens"), shown.index("still need work")
+        )
+        self.assertTrue(
+            any(line.startswith("forgel> ") for line in shown.split("\n")), shown
+        )
+
     def test_answer_text_is_drawn_as_the_session_holds_it(self) -> None:
         comp = screen.Composition(dict(LABELS), markup.MARKUP)
         comp.add_answer()
