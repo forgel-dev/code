@@ -98,6 +98,12 @@ promise to produce them:
   installer reads this report;
 - trailing zero components omitted or added (`0.4`, `0.4.0.0`), which the
   project's numeric ordering treats as the same version;
+- an internal pre-release suffix in the semver form (`0.4.0-alpha.1`,
+  `0.4.0-beta.2`, `0.4.0-rc.1`) or the PEP 440 form (`0.4.0a1`, `0.4.0b2`,
+  `0.4.0rc1`). A pre-release sorts below the final version with the same
+  components; alpha sorts below beta, and beta below rc. The client accepts an
+  internal pre-release above its declared minimum, because the engine reports
+  one while a release is being built;
 - the object preceded or followed by other lines of engine output, which the
   engine's own installer tolerates while reading this report.
 
@@ -106,7 +112,7 @@ Not permitted — an answer carrying any of these has no usable version:
 - the version nested inside another object, or in any field other than the
   top-level `version`;
 - a value that is not a string, or is empty;
-- a value with a non-numeric component, such as `0.4.0rc1` or `banana`.
+- a value that is not a version, such as `banana`.
 
 A refused report is a failure: non-zero exit status, `"ok": false`, and no
 usable version in the answer.

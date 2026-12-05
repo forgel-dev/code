@@ -158,28 +158,44 @@ CHECK_STATUS=0
 CHECK_OUTPUT=
 
 # How two engine versions are ordered. The ordering is numeric component by
-# component, ignores one leading version marker and trailing zero components, so
-# ``v1.2.0``, ``1.2`` and ``1.2.0.0`` are the same version. A version with a
-# component that is not a number cannot be ordered at all: the helper exits with
-# status 2 and the caller treats that version as not satisfying a minimum.
-# ``ge`` and ``gt`` compare; both exit 0 only for a true answer.
+# component and ignores one leading version marker, trailing zero components
+# and a build suffix, so ``v1.2.0``, ``1.2`` and ``1.2.0.0`` are the same
+# version. An internal pre-release (``X.Y.Z-alpha.N`` and the other forms)
+# sorts below the final version with the same components; alpha sorts below
+# beta, and beta below rc. A version that carries no such form cannot be
+# ordered at all: the helper exits with status 2 and the caller treats that
+# version as not satisfying a minimum. ``ge`` and ``gt`` compare; both exit 0
+# only for a true answer.
 VERSION_HELPER='
+import re
 import sys
+
+PRERELEASE = re.compile(
+    r"^(?P<base>\d+(?:\.\d+)*)"
+    r"(?:-(?P<kind>alpha|beta|rc)\.?(?P<num>\d+)"
+    r"|(?P<pep>a|b|rc)(?P<pep_num>\d+))?$"
+)
+STAGES = {"alpha": 0, "a": 0, "beta": 1, "b": 1, "rc": 2}
+FINAL_STAGE = 3
 
 def parse(text):
     text = text.strip()
     if text[:1] in ("v", "V"):
         text = text[1:]
+    text = text.split("+", 1)[0]
     if not text:
         return None
-    numbers = []
-    for part in text.split("."):
-        if not part.isdigit() or not part.isascii():
-            return None
-        numbers.append(int(part))
-    while len(numbers) > 1 and numbers[-1] == 0:
-        numbers.pop()
-    return numbers
+    match = PRERELEASE.match(text)
+    if match is None:
+        return None
+    numbers = [int(part) for part in match.group("base").split(".")]
+    while len(numbers) < 3:
+        numbers.append(0)
+    kind = match.group("kind") or match.group("pep")
+    number = match.group("num") or match.group("pep_num")
+    if kind is None:
+        return (tuple(numbers), FINAL_STAGE, 0)
+    return (tuple(numbers), STAGES[kind], int(number or 0))
 
 if len(sys.argv) < 4:
     sys.exit(2)
@@ -188,13 +204,15 @@ first = parse(left)
 second = parse(right)
 if first is None or second is None:
     sys.exit(2)
-width = max(len(first), len(second))
-first = first + [0] * (width - len(first))
-second = second + [0] * (width - len(second))
+width = max(len(first[0]), len(second[0]))
+one = list(first[0]) + [0] * (width - len(first[0]))
+two = list(second[0]) + [0] * (width - len(second[0]))
+one_key = tuple(one) + (first[1], first[2])
+two_key = tuple(two) + (second[1], second[2])
 if operator == "ge":
-    sys.exit(0 if first >= second else 1)
+    sys.exit(0 if one_key >= two_key else 1)
 if operator == "gt":
-    sys.exit(0 if first > second else 1)
+    sys.exit(0 if one_key > two_key else 1)
 sys.exit(2)
 '
 

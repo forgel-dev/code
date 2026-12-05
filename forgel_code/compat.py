@@ -62,14 +62,19 @@ PRERELEASE = re.compile(
     r"(?:-(?P<kind>alpha|beta|rc)\.?(?P<num>\d+)"
     r"|(?P<pep>a|b|rc)(?P<pep_num>\d+))?$"
 )
+# The stage of a pre-release. A final release sorts above every pre-release
+# with the same components; alpha sorts below beta, and beta below rc.
+STAGES = {"alpha": 0, "a": 0, "beta": 1, "b": 1, "rc": 2}
+FINAL_STAGE = 3
 
 
 def version_key(value: Any) -> Optional[Tuple[int, ...]]:
     """An ordered key for a final or internal pre-release version.
 
     The engine may report an internal alpha while a release is being built.
-    An alpha sorts below the final release with the same base version; the
-    key also accepts the PEP 440 form of the same alpha.
+    An alpha sorts below beta, beta below rc, and every pre-release below the
+    final release with the same base version; the key also accepts the PEP 440
+    form of the same pre-release.
     """
 
     if not isinstance(value, str):
@@ -83,10 +88,11 @@ def version_key(value: Any) -> Optional[Tuple[int, ...]]:
     parts = [int(part) for part in match.group("base").split(".")]
     while len(parts) < 3:
         parts.append(0)
+    kind = match.group("kind") or match.group("pep")
     number = match.group("num") or match.group("pep_num")
-    if number is not None:
-        return (parts[0], parts[1], parts[2], 0, int(number))
-    return (parts[0], parts[1], parts[2], 1, 0)
+    if kind is None:
+        return (parts[0], parts[1], parts[2], FINAL_STAGE, 0)
+    return (parts[0], parts[1], parts[2], STAGES[kind], int(number or 0))
 
 
 def reported_version(payload: Any) -> Optional[str]:
@@ -175,7 +181,7 @@ def confirm(engine: Engine) -> str:
     found = reported_version(payload)
     if found is None:
         raise EngineError(unconfirmed_message(), 1)
-    if numeric_version(found) is None:
+    if version_key(found) is None:
         raise EngineError(unconfirmed_message(found), 1)
     if not supported(found):
         raise EngineError(outdated_message(found), 1)

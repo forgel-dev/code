@@ -25,7 +25,12 @@ STUB = Path(__file__).resolve().parent / "stub_engine.py"
 sys.path.insert(0, str(ROOT))
 
 from forgel_code import MIN_ENGINE_VERSION  # noqa: E402
-from forgel_code.compat import numeric_version, reported_version  # noqa: E402
+from forgel_code.compat import (  # noqa: E402
+    numeric_version,
+    reported_version,
+    supported,
+    version_key,
+)
 
 
 class ConfirmationCase(unittest.TestCase):
@@ -234,6 +239,11 @@ class PermittedReportFormTest(ConfirmationCase):
                     json.dumps({"ok": True, "version": version}) + "\n"
                 )
 
+    def test_an_internal_prerelease_above_the_minimum_is_accepted(self) -> None:
+        self.assert_accepted(
+            json.dumps({"ok": True, "version": "0.2.0-alpha.1"}) + "\n"
+        )
+
     def test_a_report_among_other_lines_is_accepted(self) -> None:
         self.assert_accepted(
             "engine starting\n"
@@ -290,8 +300,17 @@ class UnusableVersionTest(ConfirmationCase):
         self.assertIn(MIN_ENGINE_VERSION, payload["error"])
         self.assertIn("install.sh", payload["error"])
 
-    def test_a_version_with_a_suffix_is_refused(self) -> None:
-        self.assert_refused({"ok": True, "version": "0.1.0rc1"})
+    def test_a_prerelease_below_the_minimum_is_refused(self) -> None:
+        self.engine_answering(
+            json.dumps({"ok": True, "version": "0.1.0rc1"}) + "\n"
+        )
+        completed = self.run_client("status", "--json")
+
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn(MIN_ENGINE_VERSION, completed.stderr)
+        self.assertIn("but the engine reports", completed.stderr)
+        self.assertIn("0.1.0rc1", completed.stderr)
+        self.assertIn("install.sh", completed.stderr)
 
     def test_an_answer_without_a_version_is_refused(self) -> None:
         self.engine_without_version()
@@ -325,6 +344,35 @@ class EngineReportReaderTest(unittest.TestCase):
         self.assertIsNone(numeric_version("0.1.0rc1"))
         self.assertIsNone(numeric_version("banana"))
         self.assertIsNone(numeric_version(None))
+
+
+class PreReleaseOrderingTest(unittest.TestCase):
+    """An internal pre-release is ordered below its final, stage by stage."""
+
+    def test_the_stages_order_alpha_beta_rc_final(self) -> None:
+        ordered = [
+            "1.2.3-alpha.9",
+            "1.2.3-beta.1",
+            "1.2.3-rc.1",
+            "1.2.3",
+        ]
+        self.assertEqual(sorted(ordered, key=version_key), ordered)
+
+    def test_prerelease_numbers_order_numerically(self) -> None:
+        self.assertLess(
+            version_key("1.2.3-alpha.2"), version_key("1.2.3-alpha.10")
+        )
+
+    def test_the_pep_440_spellings_are_the_same_versions(self) -> None:
+        self.assertEqual(version_key("1.2.3a4"), version_key("1.2.3-alpha.4"))
+        self.assertEqual(version_key("1.2.3b2"), version_key("1.2.3-beta.2"))
+        self.assertEqual(version_key("1.2.3rc1"), version_key("1.2.3-rc.1"))
+
+    def test_a_prerelease_below_the_minimum_is_not_supported(self) -> None:
+        self.assertFalse(supported("0.1.0rc1"))
+        self.assertTrue(supported("0.2.0-alpha.1"))
+        self.assertTrue(supported("0.5.0-alpha.4"))
+        self.assertIsNone(version_key("banana"))
 
 
 class MissingEngineJsonTest(ConfirmationCase):
