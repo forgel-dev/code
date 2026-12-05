@@ -478,9 +478,9 @@ Before a command that changes work — `say`, `plan`, `accept`, `rework`,
 running and starts one in the background when it is not. The daemon holds a
 single lock with a heartbeat every five minutes; a lock whose heartbeat is ten
 minutes old belongs to a dead process and is taken over. Two clients asking at
-the same moment therefore leave exactly one daemon working. An environment
-that drives the client as a test sets `FORGEL_CODE_NO_DAEMON` and owns the
-runtime itself.
+the same moment therefore leave exactly one daemon working. A client started by
+an environment that owns its runtime starts no daemon of its own, so starting
+and supervising the runtime stays with that environment.
 
 `--json` and `--engine` are parsed as options of their own and are
 never substituted inside argument text, so a phrase or remark that mentions
