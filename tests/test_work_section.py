@@ -475,6 +475,38 @@ class OpeningScreenTest(SectionCase):
         self.assertIn("project: acme", shown)
         self.assertIn("forgel>", shown)
 
+    def test_the_first_screen_is_drawn_before_the_engine_is_asked_for_a_daemon(
+        self,
+    ) -> None:
+        self.store.save_project("acme")
+        self.set_state(
+            state([{"id": "t-1", "state": "running", "title": "the work"}])
+        )
+        self.screen = Screen(*self.size)
+        session = interactive.InteractiveSession(
+            Engine(str(self.engine_path)),
+            self.store,
+            self.screen,
+            self.screen,
+            terminal=Terminal(self.screen, self.screen, size=self.size),
+        )
+        self.session = session
+        seen = {}
+
+        def ensure_daemon():
+            seen["screen"] = self.screen.text()
+
+        session.engine.ensure_daemon = ensure_daemon
+        session.terminal.eof = True
+        self.assertEqual(session.run(), 0)
+        # The session's first moment is on screen before the engine is asked
+        # anything, so an engine that is slow to answer does not keep the owner
+        # from seeing where the work stands and typing.
+        first = seen.get("screen")
+        self.assertIsNotNone(first, "the session never asked for a daemon")
+        self.assertIn("forgel>", first)
+        self.assertIn("in progress: t-1 the work", self.screen.text())
+
     def test_the_section_is_masked_before_it_is_kept(self) -> None:
         self.open(
             state(

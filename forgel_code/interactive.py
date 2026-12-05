@@ -4066,6 +4066,10 @@ class InteractiveSession:
             # stated, and the next message is accepted as usual.
             self.notice(redact(self.startup_failure), state=FAILED)
             self.startup_failure = None
+        # The input line is drawn before the engine is asked anything, so the
+        # session takes a typed character from its first moment and its first
+        # screen never waits for the engine to be ready.
+        self.paint()
         # One runtime works the queue: make sure a daemon is there for the
         # work this session will ask for. The engine holds the single lock,
         # so a daemon that is already running is left alone. An engine that
@@ -4073,13 +4077,10 @@ class InteractiveSession:
         # state is not read while it is unconfirmed.
         if self.engine_ready:
             self.engine.ensure_daemon()
-        # The input line is drawn before the engine is asked anything, so the
-        # session takes a typed character from its first moment. The one read
-        # that opens the session happens beside the input and is shown when it
-        # arrives.
-        self.paint()
         if not self.terminal.is_tty():
             self._log_write(PROMPT)
+        # The one read that opens the session happens beside the input and is
+        # shown when it arrives.
         self.read_state_beside_input()
         last_size = self.terminal.size()
         try:
