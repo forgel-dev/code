@@ -8,6 +8,7 @@ JSON object.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from typing import Any, Dict, Optional, Sequence
 
@@ -132,8 +133,17 @@ class Engine:
 
         The daemon takes a single lock with a heartbeat, so a second request
         never leaves two daemons working; the engine decides that, not the
-        client. A failure here never blocks the request itself.
+        client. A failure here never blocks the request itself. An
+        environment that drives the client as a test sets
+        FORGEL_CODE_NO_DAEMON and owns the runtime itself.
         """
+        if os.environ.get("FORGEL_CODE_NO_DAEMON", "").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        }:
+            return None
         try:
             return self._run(["daemon", "--ensure"])
         except EngineError:
