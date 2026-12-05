@@ -6,7 +6,7 @@
 - Release train: `20261202180122204305_forgel-code-usable-terminal-session-and-real-ter`
 - Preset: python
 - Version files: none
-- GitHub release: pending
+- GitHub release: https://github.com/forgel-dev/code/releases/tag/v0.5.0
 
 ## Tasks
 
