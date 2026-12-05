@@ -101,7 +101,7 @@ class StreamCase(unittest.TestCase):
         self.use_environment()
         self.out = RecordingOutput()
         session = interactive.InteractiveSession(
-            Engine(str(self.engine_path), 30),
+            Engine(str(self.engine_path)),
             Session(self.home / "config" / "session.json"),
             self.out,
             io.StringIO(inp),

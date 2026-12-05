@@ -172,7 +172,7 @@ class JoinedFrenchRetentionTest(unittest.TestCase):
         launcher = _launcher(self.home, script, name)
         self.out = io.StringIO()
         return interactive.InteractiveSession(
-            Engine(str(launcher), 30),
+            Engine(str(launcher)),
             Session(self.home / "session" / "session.json"),
             self.out,
             io.StringIO(""),

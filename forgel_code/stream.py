@@ -506,18 +506,12 @@ class Runner:
         if process is None or process.stdout is None:  # pragma: no cover
             return
         descriptor = process.stdout.fileno()
-        deadline = time.monotonic() + self.engine.timeout
         while True:
             if self.interrupted:
                 break
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                self.timed_out = True
-                self._kill()
-                break
             try:
                 ready, _writable, _failed = select.select(
-                    [descriptor], [], [], min(remaining, READ_SLICE)
+                    [descriptor], [], [], READ_SLICE
                 )
             except (OSError, ValueError):  # pragma: no cover - closed pipe
                 break
@@ -585,18 +579,6 @@ class Runner:
         if self.interrupted:
             self._report(
                 Result(payload=payload, interrupted=True, returncode=returncode)
-            )
-            return
-        if self.timed_out:
-            self._report(
-                Result(
-                    payload=payload,
-                    error=self.engine.failure(
-                        "timed out after %g seconds" % self.engine.timeout, 124
-                    ).message,
-                    timed_out=True,
-                    returncode=124,
-                )
             )
             return
         if returncode != 0:

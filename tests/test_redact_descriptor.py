@@ -162,7 +162,7 @@ class DescriptorRetentionTest(unittest.TestCase):
         )
         self.out = io.StringIO()
         return interactive.InteractiveSession(
-            Engine(str(launcher), 30),
+            Engine(str(launcher)),
             Session(self.home / "session" / "session.json"),
             self.out,
             io.StringIO(""),

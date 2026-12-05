@@ -355,7 +355,7 @@ class SessionRedrawTest(unittest.TestCase):
         self.display = Watched(40, 14)
         self.screen = _Screen(self.display)
         self.session = interactive.InteractiveSession(
-            Engine("forgel", 30),
+            Engine("forgel"),
             Session(home / "session.json"),
             self.screen,
             self.screen,

@@ -36,7 +36,7 @@ sys.path.insert(0, str(ROOT))
 #   * ``garbage``             - output with no decodable JSON object;
 #   * ``non-ascii``           - UTF-8 text in the answer;
 #   * ``stdin``               - records whatever arrives on stdin;
-#   * ``sleep``               - never answers before the timeout.
+#   * ``sleep``               - never answers until it is stopped.
 STUB_ENGINE = textwrap.dedent(
     """\
     import json
@@ -261,7 +261,6 @@ class ClientTestCase(unittest.TestCase):
         for name in (
             "FORGEL_STUB_MODE",
             "FORGEL_ENGINE",
-            "FORGEL_CODE_TIMEOUT",
             "FORGEL_STUB_SLEEP",
         ):
             self.env.pop(name, None)
@@ -348,7 +347,6 @@ class HelpTest(unittest.TestCase):
         lines = [line.strip() for line in text.splitlines()]
         self.assertEqual(lines.count('"--json",'), 1, text)
         self.assertEqual(lines.count('"--engine",'), 1, text)
-        self.assertEqual(lines.count('"--timeout",'), 1, text)
 
 
 class CliSmokeTests(unittest.TestCase):
@@ -500,7 +498,6 @@ class ArgumentParseErrorTest(ClientTestCase):
         ("unknown-cmd", "--json"),
         ("status", "extra-argument", "--json"),
         ("status", "--no-such-flag", "--json"),
-        ("--timeout", "soon", "status", "--json"),
         ("task", "--json"),
     ]
 
@@ -528,43 +525,6 @@ class ArgumentParseErrorTest(ClientTestCase):
         self.assertNotEqual(code, 0)
         self.assertEqual(stdout, "")
         self.assertIn("unknown-cmd", stderr)
-
-
-class TimeoutTest(ClientTestCase):
-    def test_default_timeout_is_ten_minutes(self) -> None:
-        from forgel_code.engine import DEFAULT_TIMEOUT
-
-        self.assertEqual(DEFAULT_TIMEOUT, 600)
-
-    def test_option_then_environment_then_default(self) -> None:
-        from forgel_code.cli import resolve_timeout
-
-        try:
-            os.environ.pop("FORGEL_CODE_TIMEOUT", None)
-            self.assertEqual(resolve_timeout(None), 600)
-            os.environ["FORGEL_CODE_TIMEOUT"] = "42"
-            self.assertEqual(resolve_timeout(None), 42)
-            self.assertEqual(resolve_timeout(7), 7)
-        finally:
-            os.environ.pop("FORGEL_CODE_TIMEOUT", None)
-
-    def test_option_times_out_a_slow_engine(self) -> None:
-        self.env["FORGEL_STUB_MODE"] = "sleep"
-        self.env["FORGEL_STUB_SLEEP"] = "1.5"
-        code, _, stderr = self.run_client("--timeout", "0.2", "status")
-        self.assertNotEqual(code, 0)
-        self.assertIn("timed out", stderr)
-        self.assertIn("0.2", stderr)
-
-    def test_environment_times_out_a_slow_engine_with_json(self) -> None:
-        self.env["FORGEL_STUB_MODE"] = "sleep"
-        self.env["FORGEL_STUB_SLEEP"] = "1.5"
-        self.env["FORGEL_CODE_TIMEOUT"] = "0.2"
-        code, stdout, stderr = self.run_client("status", "--json")
-        self.assertNotEqual(code, 0)
-        self.assertIn("timed out", stderr)
-        parsed = self.assert_single_json_error(stdout)
-        self.assertIn("timed out", parsed["error"])
 
 
 class EngineCallTest(ClientTestCase):

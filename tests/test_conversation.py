@@ -163,7 +163,7 @@ class ConversationCase(unittest.TestCase):
 
     def session(self, inp: str = "", place=None):
         return interactive.InteractiveSession(
-            Engine(str(self.engine_path), 30),
+            Engine(str(self.engine_path)),
             self.store,
             self.out,
             io.StringIO(inp),
@@ -269,7 +269,7 @@ class RestoreTest(ConversationCase):
         # A session that is not told its place works in the directory the
         # client was started in, so that place is the one it keeps.
         plain = interactive.InteractiveSession(
-            Engine(str(self.engine_path), 30), self.store, self.out, io.StringIO("")
+            Engine(str(self.engine_path)), self.store, self.out, io.StringIO("")
         )
         self.assertEqual(plain.transcript.place, os.getcwd())
 

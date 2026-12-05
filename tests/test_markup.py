@@ -644,7 +644,7 @@ class SurfaceTest(unittest.TestCase):
 
     def session(self, tty: bool, colour: bool = True):
         return interactive.InteractiveSession(
-            Engine("forgel", 30),
+            Engine("forgel"),
             self.store,
             io.StringIO(),
             io.StringIO(),

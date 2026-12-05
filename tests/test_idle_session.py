@@ -160,7 +160,7 @@ class IdleCase(unittest.TestCase):
         reader = os.fdopen(read_fd, "r", encoding="utf-8")
         self.out = RecordingOutput()
         session = interactive.InteractiveSession(
-            Engine(str(self.engine_path), 30),
+            Engine(str(self.engine_path)),
             self.store,
             self.out,
             reader,

@@ -451,15 +451,22 @@ passes `--project <key>`. `forgel-code projects` lists what the engine knows
 about. Until you pick a key no `--project` argument is sent, so the engine's own
 active project is used. Set `FORGEL_CODE_HOME` to move the session file.
 
-### Timeout
+### Engine calls and the daemon
 
-The engine call is bounded. `--timeout SECONDS` sets the limit for one call,
-`$FORGEL_CODE_TIMEOUT` sets it for the environment, and the default is 600
-seconds. When the limit elapses the client kills the engine and fails with a
-structured error instead of blocking. The engine's stdout is always decoded as
-UTF-8 and the child process does not receive the client's stdin.
+The client waits for an engine call to end; it puts no wall-clock limit on it.
+The engine decides when a call is over: its liveness judge stops a call that
+cannot finish, and its model budget ends a call the provider has not answered
+for an hour. The engine's stdout is always decoded as UTF-8 and the child
+process does not receive the client's stdin.
 
-`--json`, `--engine` and `--timeout` are parsed as options of their own and are
+Before a command that changes work — `say`, `plan`, `accept`, `rework`,
+`retry`, `resume` — the client asks the engine to make sure its daemon is
+running and starts one in the background when it is not. The daemon holds a
+single lock with a heartbeat every five minutes; a lock whose heartbeat is ten
+minutes old belongs to a dead process and is taken over. Two clients asking at
+the same moment therefore leave exactly one daemon working.
+
+`--json` and `--engine` are parsed as options of their own and are
 never substituted inside argument text, so a phrase or remark that mentions
 such a word reaches the engine unchanged. Put `--` before a remark that itself
 begins with a hyphen.

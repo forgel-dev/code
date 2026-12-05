@@ -400,7 +400,7 @@ class ScreenMaskingTest(unittest.TestCase):
         launcher = _launcher(self.home, script)
         out = io.StringIO()
         session = interactive.InteractiveSession(
-            Engine(str(launcher), 30),
+            Engine(str(launcher)),
             Session(self.home / "session" / "session.json"),
             out,
             io.StringIO("".join(line + "\n" for line in lines)),

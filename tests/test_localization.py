@@ -195,7 +195,7 @@ class LocalizationCase(unittest.TestCase):
         out = io.StringIO()
         try:
             session = interactive.InteractiveSession(
-                Engine(str(self.engine_path), 30),
+                Engine(str(self.engine_path)),
                 self.store,
                 out,
                 io.StringIO("".join(line + "\n" for line in lines)),

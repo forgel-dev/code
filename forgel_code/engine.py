@@ -11,19 +11,12 @@ import json
 import subprocess
 from typing import Any, Dict, Optional, Sequence
 
-# Seconds to wait for one engine call before giving up. ``--timeout`` and
-# ``$FORGEL_CODE_TIMEOUT`` override it.
-DEFAULT_TIMEOUT = 600.0
+# Commands that change work: before one of them the client makes sure the
+# daemon is running, so the work the engine queues has an executor.
+WORK_COMMANDS = frozenset({"say", "plan", "accept", "rework", "retry", "resume"})
 
 # How much of an unreadable engine answer an error message quotes.
 EXCERPT_LIMIT = 300
-
-# Exit code the client uses when the engine did not answer in time.
-TIMEOUT_EXIT_CODE = 124
-
-
-def _format_seconds(value: float) -> str:
-    return "%g" % float(value)
 
 
 def _excerpt(text: str) -> str:
@@ -112,9 +105,8 @@ def parse_json_object(output: str) -> Dict[str, Any]:
 class Engine:
     """A handle on the ``forgel`` executable."""
 
-    def __init__(self, binary: str = "forgel", timeout: float = DEFAULT_TIMEOUT) -> None:
+    def __init__(self, binary: str = "forgel") -> None:
         self.binary = binary
-        self.timeout = float(timeout)
 
     def label(self) -> str:
         """How this engine is named in a report: its identity is its path."""
@@ -135,25 +127,35 @@ class Engine:
         """Return the child argv: ``forgel <command> --json``."""
         return [self.binary, *arguments, "--json"]
 
+    def ensure_daemon(self) -> Optional[Dict[str, Any]]:
+        """Start the engine's daemon in the background when none is running.
+
+        The daemon takes a single lock with a heartbeat, so a second request
+        never leaves two daemons working; the engine decides that, not the
+        client. A failure here never blocks the request itself.
+        """
+        try:
+            return self._run(["daemon", "--ensure"])
+        except EngineError:
+            return None
+
     def run(self, arguments: Sequence[str]) -> Dict[str, Any]:
         """Run one engine command and return its JSON object."""
+        if arguments and arguments[0] in WORK_COMMANDS:
+            self.ensure_daemon()
+        return self._run(arguments)
+
+    def _run(self, arguments: Sequence[str]) -> Dict[str, Any]:
         argv = self.command(arguments)
         try:
             completed = subprocess.run(
                 argv,
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
-                timeout=self.timeout,
             )
         except FileNotFoundError:
             raise self.failure(
                 "executable not found: %s" % self.binary, 127
-            ) from None
-        except subprocess.TimeoutExpired:
-            raise self.failure(
-                "timed out after %s seconds"
-                % _format_seconds(self.timeout),
-                TIMEOUT_EXIT_CODE,
             ) from None
         except OSError as exc:
             raise self.failure("cannot run: %s" % exc, 126) from None

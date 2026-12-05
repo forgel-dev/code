@@ -22,7 +22,7 @@ from typing import Any, Dict, List, Optional, Sequence, TextIO, Tuple
 
 from . import commands, compat, markup, stream
 from .editor import Composer
-from .engine import DEFAULT_TIMEOUT, Engine, EngineError
+from .engine import Engine, EngineError
 from .keys import Key, KeyDecoder
 from .render import render_human
 from .screen import (
@@ -2737,16 +2737,9 @@ def resolve(text: str) -> Dict[str, Any]:
 
 
 def default_engine() -> Engine:
-    """The engine the environment names, with the bounded call limit."""
+    """The engine the environment names."""
     binary = os.environ.get("FORGEL_ENGINE") or "forgel"
-    raw = os.environ.get("FORGEL_CODE_TIMEOUT")
-    timeout = DEFAULT_TIMEOUT
-    if raw is not None and raw.strip():
-        try:
-            timeout = float(raw)
-        except ValueError:
-            timeout = DEFAULT_TIMEOUT
-    return Engine(binary, timeout)
+    return Engine(binary)
 
 
 def _field(entry: Dict[str, Any], names: Sequence[str]) -> Optional[str]:
@@ -3903,6 +3896,10 @@ class InteractiveSession:
             # stated, and the next message is accepted as usual.
             self.notice(redact(self.startup_failure), state=FAILED)
             self.startup_failure = None
+        # One runtime works the queue: make sure a daemon is there for the
+        # work this session will ask for. The engine holds the single lock,
+        # so a daemon that is already running is left alone.
+        self.engine.ensure_daemon()
         # The input line is drawn before the engine is asked anything, so the
         # session takes a typed character from its first moment. The one read
         # that opens the session happens beside the input and is shown when it

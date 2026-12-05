@@ -15,7 +15,7 @@ import sys
 from typing import Any, Dict, List, Optional, Sequence
 
 from . import MIN_ENGINE_VERSION, __version__, compat
-from .engine import DEFAULT_TIMEOUT, Engine, EngineError
+from .engine import Engine, EngineError
 from .render import render_human
 from .session import Session
 
@@ -107,8 +107,8 @@ class _Parser(argparse.ArgumentParser):
 def _global_options() -> argparse.ArgumentParser:
     """The parser that declares the global options exactly once.
 
-    Every command parser inherits it through ``parents``, so ``--json``,
-    ``--engine`` and ``--timeout`` are accepted before and after the command
+    Every command parser inherits it through ``parents``, so ``--json`` and
+    ``--engine`` are accepted before and after the command
     while being declared in a single place. ``SUPPRESS`` keeps a subparser from
     overwriting a value the main parser already stored.
     """
@@ -125,16 +125,6 @@ def _global_options() -> argparse.ArgumentParser:
         metavar="PATH",
         default=argparse.SUPPRESS,
         help="engine executable to run (default: $FORGEL_ENGINE or 'forgel')",
-    )
-    parser.add_argument(
-        "--timeout",
-        metavar="SECONDS",
-        type=float,
-        default=argparse.SUPPRESS,
-        help=(
-            "seconds to wait for the engine "
-            "(default: $FORGEL_CODE_TIMEOUT or %g)" % DEFAULT_TIMEOUT
-        ),
     )
     return parser
 
@@ -329,21 +319,6 @@ def _report_failure(
     return returncode
 
 
-def resolve_timeout(option: Optional[float]) -> float:
-    """Option, then ``$FORGEL_CODE_TIMEOUT``, then the default."""
-    if option is not None:
-        return option
-    raw = os.environ.get("FORGEL_CODE_TIMEOUT")
-    if raw is None or not raw.strip():
-        return DEFAULT_TIMEOUT
-    try:
-        return float(raw)
-    except ValueError:
-        raise ValueError(
-            "FORGEL_CODE_TIMEOUT must be a number of seconds, got %r" % raw
-        ) from None
-
-
 def _json_requested(raw: Sequence[str]) -> bool:
     """Whether the caller asked for JSON even when parsing did not get that far.
 
@@ -393,7 +368,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return run_interactive()
     if version_requested(raw):
         # The report is the client's own declaration: no engine is discovered or
-        # run, and no session, timeout or project takes part in it.
+        # run, and no session or project takes part in it.
         return report_version()
 
     parser = build_parser()
@@ -414,18 +389,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     engine_project = session.project() if session.selected() else None
 
     try:
-        timeout = resolve_timeout(getattr(args, "timeout", None))
-    except ValueError as exc:
-        return _report_failure(command, engine_project, str(exc), as_json, 2)
-
-    try:
         arguments = engine_arguments(args, engine_project)
     except ValueError as exc:
         return _report_failure(command, engine_project, str(exc), as_json, 2)
 
     configured = getattr(args, "engine", None)
     binary = configured or os.environ.get("FORGEL_ENGINE") or "forgel"
-    engine = Engine(binary, timeout)
+    engine = Engine(binary)
     # The project the JSON envelope reports: the key actually handed to the
     # engine, never the client's local session label.
     reported_project = engine_project

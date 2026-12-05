@@ -90,7 +90,6 @@ class ClientProcessTest(unittest.TestCase):
 
         self.env = dict(os.environ)
         for name in (
-            "FORGEL_CODE_TIMEOUT",
             "FAKE_ENGINE_MODE",
             "FAKE_ENGINE_SLEEP",
             "FORGEL_STUB_MODE",
@@ -168,22 +167,6 @@ class ExactPhraseTest(ClientProcessTest):
         )
 
 
-class TimeoutBoundTest(ClientProcessTest):
-    """AC-5: the client returns within the limit plus a margin."""
-
-    def test_client_returns_within_the_limit_plus_a_margin(self) -> None:
-        self.env["FAKE_ENGINE_SLEEP"] = "5"
-        started = time.monotonic()
-        completed = self.run_client("--timeout", "0.3", "status", "--json")
-        elapsed = time.monotonic() - started
-
-        self.assertNotEqual(completed.returncode, 0)
-        self.assertLess(elapsed, 0.3 + 2.0, elapsed)
-        payload = json.loads(completed.stdout)
-        self.assertFalse(payload["ok"])
-        self.assertIn("timed out", payload["error"])
-
-
 class StructuredErrorPassthroughTest(ClientProcessTest):
     """AC-6: a non-zero exit with an error object delivers its fields."""
 
@@ -221,12 +204,6 @@ class EngineIdentityTest(ClientProcessTest):
         self.assertIn(str(self.engine), completed.stderr)
         self.assertIn("engine refused", completed.stderr)
 
-    def test_timeout_names_the_engine(self) -> None:
-        self.env["FAKE_ENGINE_SLEEP"] = "5"
-        completed = self.run_client("--timeout", "0.3", "status")
-
-        self.assertNotEqual(completed.returncode, 0)
-        self.assertIn(str(self.engine), completed.stderr)
 
 
 if __name__ == "__main__":

@@ -642,7 +642,7 @@ class CapabilityNoticeTest(InstalledCase):
         out = io.StringIO()
         try:
             code = interactive.run(
-                engine=Engine(str(engine), 30),
+                engine=Engine(str(engine)),
                 store=Session(self.home / "config" / "session.json"),
                 out=out,
                 inp=io.StringIO("".join(line + "\n" for line in lines)),

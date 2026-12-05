@@ -146,7 +146,7 @@ class MinimumCase(unittest.TestCase):
         self.use_env()
         self.out = RecordingOutput()
         return interactive.InteractiveSession(
-            Engine(str(self.engine_path), 30),
+            Engine(str(self.engine_path)),
             Session(self.home / "config" / "session.json"),
             self.out,
             io.StringIO(""),
@@ -191,7 +191,7 @@ class StartAtTheMinimumTest(MinimumCase):
         self.use_env()
 
         self.assertEqual(
-            compat.confirm(Engine(str(self.engine_path), 30)), MIN_ENGINE_VERSION
+            compat.confirm(Engine(str(self.engine_path))), MIN_ENGINE_VERSION
         )
 
     def test_the_session_starts_and_answers_with_no_compatibility_notice(self) -> None:
@@ -357,7 +357,7 @@ class BelowTheMinimumTest(unittest.TestCase):
         out = io.StringIO()
         try:
             code = interactive.run(
-                engine=Engine(str(self.engine_path), 5),
+                engine=Engine(str(self.engine_path)),
                 store=self.store,
                 out=out,
                 inp=io.StringIO("what is the state here\n"),

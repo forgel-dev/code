@@ -112,7 +112,7 @@ class InteractiveCase(unittest.TestCase):
         out = io.StringIO()
         try:
             session = interactive.InteractiveSession(
-                Engine(str(self.engine_path), 30),
+                Engine(str(self.engine_path)),
                 self.store,
                 out,
                 io.StringIO("".join(line + "\n" for line in lines)),
@@ -294,7 +294,7 @@ class EngineTroubleTest(InteractiveCase):
         return launcher
 
     def test_a_missing_engine_keeps_the_session_open_and_accepting_input(self) -> None:
-        engine = Engine(str(self.home / "no-such-forgel"), 5)
+        engine = Engine(str(self.home / "no-such-forgel"))
         out = io.StringIO()
 
         code = interactive.run(
@@ -316,7 +316,7 @@ class EngineTroubleTest(InteractiveCase):
     def test_a_too_old_engine_keeps_the_session_open_and_accepting_input(
         self,
     ) -> None:
-        engine = Engine(str(self.engine_reporting("0.0.1")), 5)
+        engine = Engine(str(self.engine_reporting("0.0.1")))
         out = io.StringIO()
 
         code = interactive.run(
@@ -445,7 +445,7 @@ class LeaveTest(InteractiveCase):
 
     def test_no_request_continues_after_leaving(self) -> None:
         session = interactive.InteractiveSession(
-            Engine(str(self.engine_path), 30),
+            Engine(str(self.engine_path)),
             self.store,
             io.StringIO(),
             io.StringIO(""),

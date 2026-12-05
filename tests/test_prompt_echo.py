@@ -69,7 +69,7 @@ class PromptEchoTest(unittest.TestCase):
         os.environ["NO_COLOR"] = "1"
         self.screen = Screen()
         self.session = interactive.InteractiveSession(
-            Engine("forgel", 30),
+            Engine("forgel"),
             Session(home / "session.json"),
             self.screen,
             self.screen,
@@ -254,7 +254,7 @@ class TypingWhileTheEngineWorksTest(unittest.TestCase):
         )
         self.screen = Screen()
         self.session = interactive.InteractiveSession(
-            Engine(str(self.launcher()), 30),
+            Engine(str(self.launcher())),
             Session(self.home / "config" / "session.json"),
             self.screen,
             self.screen,
