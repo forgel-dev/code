@@ -188,9 +188,9 @@ class PromptEchoTest(unittest.TestCase):
         def slow_read():
             entered.set()
             release.wait(10)
-            return ["state: the engine answered"]
+            return (["state: the engine answered"], [], [])
 
-        self.session.read_state = slow_read
+        self.session.read_work = slow_read
         reader = threading.Thread(target=self.session.refresh, daemon=True)
         self.addCleanup(release.set)
         reader.start()
@@ -203,13 +203,14 @@ class PromptEchoTest(unittest.TestCase):
 
     def test_a_state_read_that_finds_the_same_state_writes_nothing(self) -> None:
         settled = ["project: acme", "state: idle"]
-        self.session.show_state(settled)
+        journal = ["project: acme", "state: idle"]
+        self.session.show_state(settled, journal)
         self.session.paint()
         before = self.screen.getvalue()
 
         # A read that finds the state the session already shows, however often
         # it runs, adds nothing to the display.
-        self.session.read_state = lambda: list(settled)
+        self.session.read_work = lambda: (list(settled), list(journal), [])
         for _ in range(5):
             self.session.refresh()
         self.session.paint()

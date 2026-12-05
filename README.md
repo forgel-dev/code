@@ -243,6 +243,20 @@ including a change made elsewhere in the meantime — is shown with that request
 and never earlier. While you are not asking anything, the session asks the
 engine for nothing and writes nothing of its own.
 
+The session summarises the task state beside the input line as one compact
+working-state section of at most two rows, for the project you are working on:
+the task in progress, the last completed task with the number of completed tasks
+and the next queued task with the number still queued. A part with nothing to
+count is left out rather than shown as a zero, and a project with no task at all
+says so instead of borrowing another project's work. When no project is selected
+the section says that plainly and names no task of any project. The
+completed-task history is no longer printed as a list — only the last completed
+task appears — so the section takes the same room whether one task or a hundred
+are finished. When the work moves, those same rows are updated in place: the
+task now in progress, the newly last completed task and the new next task with
+their counts, with no line added and nothing else on the screen moving; a
+section that would say what it already says is not shown again.
+
 An answer is read as the plain-text markup it is written in. Headings,
 unordered and ordered lists including nested ones, bold and italic emphasis,
 inline code, block quotes, horizontal rules, links and tables appear as

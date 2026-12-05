@@ -29,6 +29,8 @@ DETAIL = "detail"
 # How the regions are laid out at most.
 MAX_INPUT_ROWS = 6
 MAX_STATE_ROWS = 8
+# The working-state section says what it says in at most two rows.
+MAX_SECTION_ROWS = 2
 
 # The state of one answer.
 LIVE = "live"
@@ -522,6 +524,10 @@ class Composition:
         self.style = style
         self.blocks: List[Block] = []
         self.work: List[str] = []
+        # The compact working-state section: at most two rows, drawn in place
+        # above the input line so its own rows change without a line being
+        # added.
+        self.section: List[str] = []
         # The turn whose shortened content was already shown whole, so the
         # owner asking for it again does not show it twice.
         self.detailed: Optional[Tuple[int, int]] = None
@@ -593,6 +599,19 @@ class Composition:
         if wanted == self.work:
             return False
         self.work = wanted
+        self.touch()
+        return True
+
+    def set_section(self, lines: Sequence[str]) -> bool:
+        """Show ``lines`` as the working-state section; ``False`` when unchanged.
+
+        The section says what it says in at most two rows. A section that would
+        repeat what it already says is not set, so the screen writes nothing.
+        """
+        wanted = list(lines)
+        if wanted == self.section:
+            return False
+        self.section = wanted
         self.touch()
         return True
 
@@ -898,6 +917,14 @@ class Composition:
             out.extend(plain_lines(line, width))
         return out
 
+    def section_lines(self, width: int) -> List[str]:
+        """The working-state section as rows: one row per line, at most two.
+
+        A line longer than the display is shortened to it, so the section keeps
+        its own rows instead of wrapping into more of them.
+        """
+        return [shorten(line, width) for line in self.section[:MAX_SECTION_ROWS]]
+
     def input_lines(
         self, width: int, text: str, prompt: str, caret: int
     ) -> Tuple[List[str], Tuple[int, int]]:
@@ -948,11 +975,12 @@ class Composition:
     def live_lines(
         self, width: int, text: str, prompt: str, caret: int
     ) -> Tuple[List[str], Tuple[int, int]]:
-        """The state of the work and the input line as they stand, and the caret.
+        """The state of the work, the section and the input line, and the caret.
 
         The state is written into the journal where it changed; composing it
         here gives the whole bottom of the screen at once, for a surface that
-        is drawn in one piece rather than written as the session goes.
+        is drawn in one piece rather than written as the session goes. The
+        working-state section keeps its place between the state and the input.
         """
         state = self.state_lines(width)
         if len(state) > MAX_STATE_ROWS:
@@ -960,6 +988,7 @@ class Composition:
         input_region, cursor = self.input_lines(width, text, prompt, caret)
         lines = [_title(self.labels["state"], width)]
         lines.extend(state)
+        lines.extend(self.section_lines(width))
         lines.extend(input_region)
         return lines, (len(lines) - len(input_region) + cursor[0], cursor[1])
 
@@ -1295,22 +1324,24 @@ def visible_width(text: str) -> int:
 
 
 class ScreenPainter:
-    """The session drawn on a terminal: a journal above, the input line below.
+    """The session drawn on a terminal: a journal above, the live part below.
 
     Everything the session has to say — the turns of the conversation, the
     agent's answers as they arrive and the state of the work — is written once,
     in the order it happened, so the terminal's own scrollback keeps it, its own
     pointer selects it and its own clipboard copies it. The only part drawn
-    again in place is the input line the owner is composing, and it is drawn
-    again only when what it holds changed: an idle session, a scrolled or
-    selected screen and a window that kept its size write nothing at all.
+    again in place is the working-state section with the input line under it,
+    and it is drawn again only when what it holds changed: an idle session, a
+    scrolled or selected screen and a window that kept its size write nothing at
+    all.
     """
 
     def __init__(self, write, width: int = 80) -> None:
         self.write = write
         self.journal = LogPainter(self._collect, width, drawn=True)
         self.pending = ""
-        # The input line as it stands on the screen, and the caret inside it.
+        # The section and the input line as they stand on the screen, and the
+        # caret inside them.
         self.region: List[str] = []
         self.caret = (0, 0)
 
@@ -1326,7 +1357,7 @@ class ScreenPainter:
         prompt: str,
         caret: int,
     ) -> None:
-        """Write what is new, then draw the input line if it changed."""
+        """Write what is new, then draw the section and the input line if changed."""
         width = max(1, width)
         self.pending = ""
         if width != self.journal.width:
@@ -1336,10 +1367,16 @@ class ScreenPainter:
         self.journal.width = width
         open_row = self.journal.open_row()
         self.journal.paint(composition)
+        section = composition.section_lines(width)
+        if len(section) >= height:
+            # The section never fills the window: the input line keeps its row.
+            section = section[:max(0, height - 1)]
         region, place = composition.input_lines(width, text, prompt, caret)
-        region, place = fit_region(region, place, height)
+        region, place = fit_region(region, place, max(1, height - len(section)))
+        region = section + region
+        place = (len(section) + place[0], place[1])
         if not self.pending and region == self.region and place == self.caret:
-            # Nothing arrived and the input line holds what it held: the screen
+            # Nothing arrived and the live part holds what it held: the screen
             # stays as it is, with a selection on it untouched.
             return
         self.draw(open_row, region, place)
@@ -1347,13 +1384,14 @@ class ScreenPainter:
     def draw(
         self, open_row: str, region: List[str], caret: Tuple[int, int]
     ) -> None:
-        """Write what is new above, then draw the input line under it.
+        """Write what is new above, then draw the live part under it.
 
         What the journal grew is written where the session stopped writing, and
-        only the rows of the input line are written again, from the row it
-        starts on. Every row the session has finished keeps its content, so a
-        selection made over it stays while the pointer moves and after it is
-        released, and the terminal's own copy of the text is never destroyed.
+        only the rows of the section and the input line are written again, from
+        the row the first of them starts on. Every row the session has finished
+        keeps its content, so a selection made over it stays while the pointer
+        moves and after it is released, and the terminal's own copy of the text
+        is never destroyed.
         """
         out: List[str] = []
         if self.pending:

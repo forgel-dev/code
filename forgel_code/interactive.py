@@ -80,6 +80,42 @@ PLAN_KEYS = ("tasks", "plan", "steps", "items")
 REPLY_KEYS = ("reply", "answer", "text", "message")
 RELEASE_KEYS = ("release", "milestone", "status")
 
+# The states a task reports while it is being worked on, when it is finished
+# and while it waits for its turn. A task in any other state — a failed or a
+# cancelled one — is neither in progress, completed nor queued, so the section
+# never counts it as any of them.
+TASK_WORKING_STATES = frozenset(
+    [
+        "active",
+        "executing",
+        "in_progress",
+        "processing",
+        "running",
+        "start",
+        "started",
+        "working",
+    ]
+)
+TASK_DONE_STATES = frozenset(
+    ["accepted", "complete", "completed", "done", "finished", "succeeded", "success"]
+)
+TASK_QUEUED_STATES = frozenset(
+    [
+        "new",
+        "pending",
+        "planned",
+        "queue",
+        "queued",
+        "ready",
+        "scheduled",
+        "todo",
+        "waiting",
+    ]
+)
+
+# What separates the parts of one row of the working-state section.
+SECTION_SEPARATOR = " · "
+
 ID_ALPHABET = frozenset(
     "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ._-#"
 )
@@ -1479,6 +1515,36 @@ MESSAGES = {
         "fr": "inconnue",
         "es": "desconocida",
     },
+    "section_working": {
+        "en": "in progress: %s",
+        "ru": "в работе: %s",
+        "fr": "en cours : %s",
+        "es": "en curso: %s",
+    },
+    "section_completed": {
+        "en": "completed %d, last: %s",
+        "ru": "завершено %d, последняя: %s",
+        "fr": "terminé %d, dernier : %s",
+        "es": "completadas %d, última: %s",
+    },
+    "section_queued": {
+        "en": "queued %d, next: %s",
+        "ru": "в очереди %d, следующая: %s",
+        "fr": "en attente %d, prochaine : %s",
+        "es": "en cola %d, siguiente: %s",
+    },
+    "section_empty": {
+        "en": "no task in progress, nothing completed and nothing queued",
+        "ru": "нет задачи в работе, ничего не завершено и ничего не в очереди",
+        "fr": "aucune tâche en cours, rien de terminé et rien en attente",
+        "es": "ninguna tarea en curso, nada completado y nada en cola",
+    },
+    "section_no_project": {
+        "en": "no project selected",
+        "ru": "проект не выбран",
+        "fr": "aucun projet sélectionné",
+        "es": "ningún proyecto seleccionado",
+    },
     "plan": {
         "en": "plan:",
         "ru": "план:",
@@ -2788,6 +2854,56 @@ def task_line(entry: Dict[str, Any]) -> str:
     return "  - " + "  ".join(part for part in parts if part)
 
 
+def task_state(entry: Dict[str, Any]) -> str:
+    """The state a task reports, written one way for every spelling."""
+    state = _field(entry, ("state", "status", "phase")) or ""
+    return state.strip().lower().replace("-", "_").replace(" ", "_")
+
+
+def task_name(entry: Dict[str, Any]) -> str:
+    """A task as the owner recognises it: its reported name, with its id."""
+    parts = [
+        _field(entry, ("id", "task_id")) or "",
+        _field(entry, ("title", "name", "summary")) or "",
+    ]
+    return " ".join(part for part in parts if part) or "?"
+
+
+def work_section(entries: Sequence[Dict[str, Any]], lang: str) -> List[str]:
+    """The working-state section of one project, as at most two rows.
+
+    The rows name the task in progress, the last completed task with how many
+    tasks are completed and the next queued task with how many tasks are still
+    queued. A part with nothing to count is left out rather than shown as a
+    zero, so the section never states a count that is not there.
+    """
+    working = next(
+        (entry for entry in entries if task_state(entry) in TASK_WORKING_STATES),
+        None,
+    )
+    done = [entry for entry in entries if task_state(entry) in TASK_DONE_STATES]
+    queued = [
+        entry for entry in entries if task_state(entry) in TASK_QUEUED_STATES
+    ]
+    rows: List[str] = []
+    if working is not None:
+        rows.append(_message("section_working", lang) % task_name(working))
+    parts: List[str] = []
+    if done:
+        parts.append(
+            _message("section_completed", lang) % (len(done), task_name(done[-1]))
+        )
+    if queued:
+        parts.append(
+            _message("section_queued", lang) % (len(queued), task_name(queued[0]))
+        )
+    if parts:
+        rows.append(SECTION_SEPARATOR.join(parts))
+    if not rows:
+        rows.append(_message("section_empty", lang))
+    return rows
+
+
 def release_text(payload: Any) -> Optional[str]:
     if not isinstance(payload, dict):
         return None
@@ -2861,6 +2977,10 @@ class InteractiveSession:
         # signal of its own keeps it even while an earlier answer still runs.
         self.next_lang = "en"
         self.last_state: Optional[str] = None
+        # What a terminal keeps of the state: the project and the release in
+        # its journal, and the compact working-state section it draws in place.
+        self.state_journal: List[str] = []
+        self.section: List[str] = []
         # The state-read failure stated last, so one outage is stated once
         # instead of on every read.
         self.state_failure: Optional[str] = None
@@ -2953,6 +3073,8 @@ class InteractiveSession:
         self._set_language()
         if fresh:
             self.last_state = None
+            self.state_journal = []
+            self.section = []
             self.sync_work()
 
     # -- conversation ----------------------------------------------------
@@ -3317,18 +3439,28 @@ class InteractiveSession:
     def sync_work(self) -> bool:
         """Redraw the work state from the engine state and the current work.
 
-        The composed screen carries the state of the work as its own region: a
+        A terminal keeps the state it was given in its journal and draws the
+        compact working-state section in place above the input line, so the
+        section's own at most two rows change without a line being added. A
         captured stream shows the engine state alone, so a run that is read as
         text has the same sentences it always had. A state that did not change
         is not drawn again, so nothing on the screen is repeated while the state
         stays the same.
         """
-        base = (
-            self.last_state.split("\n")
-            if self.last_state
-            else [self.project_line()]
-        )
-        lines = list(base)
+        if self.terminal.is_tty():
+            lines = list(self.state_journal)
+            if not lines and self.project:
+                # The project is shown from the session's first moment, before
+                # the state it belongs to has been read.
+                lines = [self.project_line()]
+            changed = self.composition.set_section(self.section)
+        else:
+            lines = (
+                self.last_state.split("\n")
+                if self.last_state
+                else [self.project_line()]
+            )
+            changed = False
         lines.append(self.status_line())
         if self.pending_proposal() is not None:
             # The keys that take the decision stay visible while it waits.
@@ -3341,7 +3473,7 @@ class InteractiveSession:
                     _message("accepted_message", self.lang)
                     % " ".join(message.split())[:200]
                 )
-        return self.composition.set_work(lines)
+        return self.composition.set_work(lines) or changed
 
     # -- engine ---------------------------------------------------------
 
@@ -3380,30 +3512,46 @@ class InteractiveSession:
 
     # -- state ----------------------------------------------------------
 
-    def read_state(self) -> List[str]:
-        """Read the task and release state from the engine, or raise for it.
+    def read_work(self) -> Tuple[List[str], List[str], List[str]]:
+        """Read the state of the work as the two surfaces show it.
 
         The read asks for the state of the project the session is on, so it
         never runs while a request that changes the project is being carried
-        out: the state shown is always the one the session is actually on.
+        out: the state shown is always the one the session is actually on. The
+        text is the state a captured stream reads. A terminal keeps the project
+        and the release in its journal and draws the working-state section
+        itself: at most two rows naming the task in progress, the last completed
+        task with the number of completed tasks and the next queued task with
+        the number of tasks still queued, for the selected project only — or,
+        with no project selected, a plain statement that there is none, naming
+        no task at all.
         """
         with self.state_lock:
             tasks = self.engine.run(self.command("tasks"))
             status = self.engine.run(self.command("status"))
 
-        lines = [self.project_line(), _message("tasks", self.lang)]
         entries = task_entries(tasks)
-        if entries:
-            lines.extend(task_line(entry) for entry in entries)
-        else:
-            lines.append("  " + _message("tasks_empty", self.lang))
-
         release = release_text(status) or _message("release_unknown", self.lang)
-        lines.append(_message("release", self.lang) % release)
-        return lines
+        text = [self.project_line(), _message("tasks", self.lang)]
+        if entries:
+            text.extend(task_line(entry) for entry in entries)
+        else:
+            text.append("  " + _message("tasks_empty", self.lang))
+        text.append(_message("release", self.lang) % release)
 
-    def state_lines(self, quiet: bool = False) -> Optional[List[str]]:
-        """Read the task and release state from the engine.
+        journal = [self.project_line()] if self.project else []
+        journal.append(_message("release", self.lang) % release)
+        section = (
+            work_section(entries, self.lang)
+            if self.project
+            else [_message("section_no_project", self.lang)]
+        )
+        return text, journal, section
+
+    def state_snapshot(
+        self, quiet: bool = False
+    ) -> Optional[Tuple[List[str], List[str], List[str]]]:
+        """Read the state and keep its failure stated once, or ``None``.
 
         ``quiet`` states nothing: the state read at the start of the session
         runs beside the input, and the session's opening line is the only thing
@@ -3418,7 +3566,7 @@ class InteractiveSession:
             # an engine that was never confirmed is not asked for its state.
             return None
         try:
-            lines = self.read_state()
+            snapshot = self.read_work()
         except EngineError as exc:
             failure = redact(exc.message)
             repeated = failure == self.state_failure
@@ -3430,20 +3578,40 @@ class InteractiveSession:
                     self.show_failure(exc)
             return None
         self.state_failure = None
-        return lines
+        return snapshot
 
-    def show_state(self, lines: Sequence[str]) -> None:
+    def state_lines(self, quiet: bool = False) -> Optional[List[str]]:
+        """The state of the work as text, or ``None`` when it was not read."""
+        snapshot = self.state_snapshot(quiet=quiet)
+        return None if snapshot is None else snapshot[0]
+
+    def show_state(
+        self,
+        lines: Sequence[str],
+        journal: Optional[Sequence[str]] = None,
+        section: Optional[Sequence[str]] = None,
+    ) -> None:
         """Keep the state masked and show it in the work state region.
 
         The text is masked before it is kept, so the copy the session holds is
         exactly what the screen showed and a later repeat stays masked. A state
         that did not change is not drawn again: the region states the state it
-        describes once, and again only when that state actually changed.
+        describes once, and again only when that state actually changed. The
+        section is kept the same way, so the rows a terminal draws are masked
+        as well.
         """
         text = redact("\n".join(lines))
-        if text == self.last_state:
+        kept_journal = [redact(line) for line in journal or []]
+        kept_section = [redact(line) for line in section or []]
+        if (
+            text == self.last_state
+            and kept_journal == self.state_journal
+            and kept_section == self.section
+        ):
             return
         self.last_state = text
+        self.state_journal = kept_journal
+        self.section = kept_section
         self.sync_work()
         self.paint()
 
@@ -3457,14 +3625,14 @@ class InteractiveSession:
         """
         if self.stopped:
             return
-        lines = self.state_lines(quiet=quiet)
-        if lines is None:
+        snapshot = self.state_snapshot(quiet=quiet)
+        if snapshot is None:
             return
         if self.stopped:
             # The session ended while the read was beside the input; a terminal
             # the session gave back is not drawn on again.
             return
-        self.show_state(lines)
+        self.show_state(*snapshot)
 
     def read_state_beside_input(self) -> None:
         """Read the state of the session's first moment beside the input.
@@ -3786,6 +3954,8 @@ class InteractiveSession:
         self.store.save_project(key)
         self.project = key
         self.last_state = None
+        self.state_journal = []
+        self.section = []
         self.sync_work()
         self.notice(self.project_line())
 
@@ -3898,8 +4068,11 @@ class InteractiveSession:
             self.startup_failure = None
         # One runtime works the queue: make sure a daemon is there for the
         # work this session will ask for. The engine holds the single lock,
-        # so a daemon that is already running is left alone.
-        self.engine.ensure_daemon()
+        # so a daemon that is already running is left alone. An engine that
+        # failed its confirmation is asked nothing at all, exactly as its
+        # state is not read while it is unconfirmed.
+        if self.engine_ready:
+            self.engine.ensure_daemon()
         # The input line is drawn before the engine is asked anything, so the
         # session takes a typed character from its first moment. The one read
         # that opens the session happens beside the input and is shown when it
