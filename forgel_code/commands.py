@@ -9,19 +9,18 @@ from __future__ import annotations
 from typing import Any, List, Optional
 
 # Engine commands that operate on the active project and take its key as
-# ``--project <key>``. The engine has commands that act on the installation
-# instead of on a project — ``resume``, ``pause``, ``history`` and
-# ``projects`` — and it refuses a project key for them as a usage error, so
-# the client never sends one there.
+# ``--project <key>``. The names are the engine's own, not the client's: a
+# client intent such as ``accept`` reaches the engine as ``task accept`` and
+# is scoped through the engine's ``task`` command. The engine has commands
+# that act on the installation instead of on a project — ``resume``,
+# ``pause``, ``history`` and ``projects`` — and it refuses a project key for
+# them as a usage error, so the client never sends one there.
 PROJECT_SCOPED = frozenset(
     [
         "say",
         "status",
         "tasks",
         "task",
-        "accept",
-        "rework",
-        "retry",
         "plan",
         "session",
     ]
@@ -58,10 +57,10 @@ def build(
     if command == "task":
         # The engine reads tasks through its list command; the client picks the
         # requested one out of that machine-readable answer.
-        return _scoped("task", ["tasks"], project)
+        return _scoped("tasks", ["tasks"], project)
     if command in ("accept", "retry"):
         return _scoped(
-            command,
+            "task",
             ["task", TASK_ACTIONS[command], "--task", str(task_id)],
             project,
         )
@@ -70,7 +69,7 @@ def build(
         if not remarks:
             raise ValueError("rework needs remarks")
         return _scoped(
-            "rework",
+            "task",
             ["task", "reject", "--task", str(task_id), "--notes", remarks],
             project,
         )

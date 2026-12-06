@@ -185,23 +185,25 @@ def engine_arguments(args: argparse.Namespace, project: Optional[str]) -> List[s
     """
     command = args.command
 
-    def with_project(argv: List[str]) -> List[str]:
-        if command in PROJECT_SCOPED and project:
+    def with_project(engine_command: str, argv: List[str]) -> List[str]:
+        # The table names the engine's commands, so a client intent is scoped
+        # by the command it becomes: ``accept`` is scoped as ``task``.
+        if engine_command in PROJECT_SCOPED and project:
             return argv + ["--project", project]
         return argv
 
     if command == "say":
         # The engine reserves its positional for the project key; the phrase
         # travels in --text so the two cannot consume each other.
-        return with_project(["say", "--text", " ".join(args.phrase)])
+        return with_project("say", ["say", "--text", " ".join(args.phrase)])
     if command == "task":
         # The engine reads tasks through its list command; the client picks the
         # requested one out of that machine-readable answer.
-        return with_project(["tasks"])
+        return with_project("tasks", ["tasks"])
     if command == "accept":
         # The engine's ``task`` command takes the action as its first
         # positional argument: a task is accepted with ``task accept``.
-        return with_project(["task", "accept", "--task", args.task_id])
+        return with_project("task", ["task", "accept", "--task", args.task_id])
     if command == "rework":
         # Sending a task back is the engine's ``reject`` action; the remarks
         # travel in the engine's ``--notes`` option.
@@ -209,7 +211,7 @@ def engine_arguments(args: argparse.Namespace, project: Optional[str]) -> List[s
         if not remarks:
             raise ValueError("rework needs remarks")
         return with_project(
-            ["task", "reject", "--task", args.task_id, "--notes", remarks]
+            "task", ["task", "reject", "--task", args.task_id, "--notes", remarks]
         )
     if command == "plan":
         # The free text is the goal; the milestone is an explicit option.
@@ -219,10 +221,10 @@ def engine_arguments(args: argparse.Namespace, project: Optional[str]) -> List[s
         goal = " ".join(args.goal).strip()
         if goal:
             argv.extend(["--goal", goal])
-        return with_project(argv)
+        return with_project("plan", argv)
     if command == "use":
         return ["use", args.key]
-    return with_project([command])
+    return with_project(command, [command])
 
 
 def _listing_entries(payload: Any) -> List[Any]:

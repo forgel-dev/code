@@ -476,10 +476,12 @@ engine that answered: the path configured by `--engine`, `$FORGEL_ENGINE` or
 
 `forgel-code use <key>` hands the key to the engine and, only when the engine
 accepts it, makes it the active project; every project-scoped command then
-passes `--project <key>`. The commands that act on the installation rather than
-on a project — `resume`, `pause`, `history` and `projects` — take no project
-key, so the client sends none there and the request is never refused as
-malformed. `forgel-code projects` lists what the engine knows about. Until you
+passes `--project <key>`. The client attaches the key to the engine command a
+request actually becomes: the client's accept, rework and retry actions are the
+engine's `task` command, so they are scoped through it like any other. The
+commands that act on the installation rather than on a project — `resume`,
+`pause`, `history` and `projects` — take no project key, so the client sends
+none there and the request is never refused as malformed. `forgel-code projects` lists what the engine knows about. Until you
 pick a key no `--project` argument is sent, so the engine's own active project
 is used. Set `FORGEL_CODE_HOME` to move the session file.
 

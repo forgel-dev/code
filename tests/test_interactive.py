@@ -297,6 +297,24 @@ class SessionFlowTest(InteractiveCase):
             self.assertIn("--project", call)
             self.assertIn("acme", call)
 
+    def test_task_actions_after_a_selected_project_name_it(self) -> None:
+        self.run_session(
+            [
+                "switch the project to acme",
+                "accept t-2",
+                "rework t-1 the button is dead",
+                "retry t-3",
+            ]
+        )
+        calls = self.calls()
+        for action in ("accept", "reject", "retry"):
+            matching = [call for call in calls if call[:2] == ["task", action]]
+            self.assertTrue(matching, action)
+            for call in matching:
+                # The client's own actions reach the engine as its ``task``
+                # command, which declares the project key.
+                self.assertEqual(call[call.index("--project") + 1], "acme", call)
+
     def test_a_refused_switch_keeps_the_previous_project(self) -> None:
         self.env["SESSION_STUB_REJECT_USE"] = "1"
         _, text = self.run_session(["switch the project to ghost"])
