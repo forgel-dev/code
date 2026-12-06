@@ -489,23 +489,19 @@ class ProjectPropagationTest(ClientTestCase):
                 self.assertEqual(code, 0, stderr)
                 self.assertEqual(self.last_engine_argv(), expected + ["--json"])
 
-    def test_the_scope_table_names_exactly_the_engine_commands_that_take_one(
-        self,
-    ) -> None:
+    def test_the_scope_table_names_no_command_that_takes_no_project(self) -> None:
         from forgel_code.commands import PROJECT_SCOPED
 
+        # The engine declares no project key for the commands that act on the
+        # installation; sending one makes it refuse the request as malformed.
+        for name in ("resume", "pause", "history", "projects", "daemon", "use"):
+            self.assertNotIn(name, PROJECT_SCOPED)
         # The table carries the engine's own command names; a client intent is
         # scoped through the engine command it becomes.
         self.assertEqual(
             PROJECT_SCOPED,
             frozenset(["say", "status", "tasks", "task", "plan", "session"]),
         )
-        # The engine declares no project key for the commands that act on the
-        # installation; sending one makes it refuse the request as malformed.
-        for name in ("resume", "pause", "history", "projects", "daemon", "use"):
-            self.assertNotIn(name, PROJECT_SCOPED)
-        for name in ("accept", "rework", "retry"):
-            self.assertNotIn(name, PROJECT_SCOPED)
 
     def test_without_use_no_project_is_passed(self) -> None:
         for args, _ in self.PROJECT_SCOPED + self.INSTALLATION:
