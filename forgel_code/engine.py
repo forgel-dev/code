@@ -59,12 +59,16 @@ class EngineError(Exception):
         message: str,
         returncode: int = 1,
         payload: Optional[Dict[str, Any]] = None,
+        version: Optional[str] = None,
     ) -> None:
         super().__init__(message)
         self.message = message
         self.returncode = returncode
         # The engine's own structured error object, when it supplied one.
         self.payload = payload
+        # The version the engine reported when the failure is about that
+        # report: a readable version can be refused and still be stated.
+        self.version = version
 
 
 def parse_json_object(output: str) -> Dict[str, Any]:

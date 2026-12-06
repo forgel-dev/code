@@ -184,5 +184,7 @@ def confirm(engine: Engine) -> str:
     if version_key(found) is None:
         raise EngineError(unconfirmed_message(found), 1)
     if not supported(found):
-        raise EngineError(outdated_message(found), 1)
+        # The engine did report this version; a caller that shows the running
+        # engine's version states it beside the refusal.
+        raise EngineError(outdated_message(found), 1, version=found)
     return found

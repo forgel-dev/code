@@ -20,7 +20,7 @@ import threading
 import time
 from typing import Any, Dict, List, Optional, Sequence, TextIO, Tuple
 
-from . import commands, compat, markup, stream
+from . import __version__, commands, compat, markup, stream
 from .editor import Composer
 from .engine import Engine, EngineError
 from .keys import Key, KeyDecoder
@@ -40,6 +40,8 @@ from .screen import (
     Item,
     LogPainter,
     ScreenPainter,
+    cell_width,
+    plain_lines,
 )
 from .session import Session
 from .terminal import READ_TIMEOUT, Terminal
@@ -47,6 +49,22 @@ from .transcript import Transcript
 
 # What the session prints while it waits for the owner.
 PROMPT = "forgel> "
+
+# The startup identity: an ASCII logo drawn from text characters alone and both
+# product versions under it. The logo is small enough for an ordinary window; a
+# window too narrow for it shows the compact wordmark instead, so the block is
+# never a logo wrapped into noise.
+LOGO = (
+    "      .",
+    "     / \\",
+    "    / . \\",
+    "   / / \\ \\",
+    "  /_/   \\_\\",
+)
+COMPACT_LOGO = "FORGEL CODE"
+PRODUCT_NAME = "Forgel Code"
+ENGINE_VERSION_UNAVAILABLE = "Engine version unavailable"
+
 
 # How a request states the turns that came before the message being sent. The
 # message itself comes first and unaltered; the earlier turns follow it in
@@ -2945,6 +2963,35 @@ def reply_text(payload: Any) -> Optional[str]:
     return None
 
 
+def identity_lines(
+    width: int,
+    client_version: str = __version__,
+    engine_version: Optional[str] = None,
+) -> List[str]:
+    """The startup identity: the ASCII logo and both product versions.
+
+    The client version is the one this client is running. The engine version is
+    the one the running engine reported for itself; a version it did not report
+    is stated as unavailable rather than shown blank or invented. Every row is
+    plain text, so no part of the block depends on colour, and every row fits
+    the display it is drawn on.
+    """
+    room = max(1, width)
+    drawn = [row for row in LOGO if cell_width(row) <= room]
+    rows = list(drawn) if len(drawn) == len(LOGO) else [COMPACT_LOGO]
+    rows.append("")
+    rows.append("%s %s" % (PRODUCT_NAME, client_version))
+    reported = (engine_version or "").strip()
+    if reported:
+        rows.append("Engine %s" % reported)
+    else:
+        rows.append(ENGINE_VERSION_UNAVAILABLE)
+    fitted: List[str] = []
+    for row in rows:
+        fitted.extend(plain_lines(row, room))
+    return fitted
+
+
 class InteractiveSession:
     """One continuous conversation with the engine's project agent.
 
@@ -3033,6 +3080,10 @@ class InteractiveSession:
         # confirmation instead of ending the session.
         self.engine_ready = True
         self.startup_failure: Optional[str] = None
+        # The version the running engine reported for itself, or ``None`` when
+        # it reported none that can be read. The startup identity states this
+        # value and never a default or a remembered one.
+        self.engine_version: Optional[str] = None
         # The state region states what the session already knows, from its
         # first moment, and the engine's own state follows when it is read.
         self.sync_work()
@@ -3049,6 +3100,10 @@ class InteractiveSession:
         if not self.terminal.is_tty():
             return markup.RAW
         return markup.COLOUR if self.terminal.colour() else markup.MARKUP
+
+    def identity_block(self, width: int) -> List[str]:
+        """The startup identity block for a display ``width`` cells wide."""
+        return identity_lines(width, __version__, self.engine_version)
 
     def _log_write(self, text: str) -> None:
         """Write the composition to output that is not a terminal."""
@@ -3407,11 +3462,13 @@ class InteractiveSession:
         """
         with self.paint_lock:
             if self.terminal.is_tty():
+                width, height = self.terminal.size()
                 painter = self.screen_painter
                 if painter is None:
-                    painter = ScreenPainter(self.terminal.write)
+                    painter = ScreenPainter(
+                        self.terminal.write, identity=self.identity_block(width)
+                    )
                     self.screen_painter = painter
-                width, height = self.terminal.size()
                 painter.paint(
                     self.composition,
                     width,
@@ -4123,6 +4180,22 @@ class InteractiveSession:
         return 0
 
 
+def confirmed_engine(
+    engine: Engine,
+) -> Tuple[Optional[str], Optional[str]]:
+    """Confirm the engine and report the version it named and any failure.
+
+    The version is the one the running engine reported for itself. An engine
+    that reported a readable version is still named by it when the client
+    refuses that version; an engine that reported none that can be read leaves
+    the version unknown. The failure is what the session states, if any.
+    """
+    try:
+        return compat.confirm(engine), None
+    except EngineError as exc:
+        return exc.version, exc.message
+
+
 def run(
     engine: Optional[Engine] = None,
     store: Optional[Session] = None,
@@ -4139,10 +4212,10 @@ def run(
     )
     # The same confirmation a one-shot command performs. Unlike a one-shot
     # command, the session stays open: it states the failure and keeps taking
-    # input, and the next request retries the confirmation.
-    try:
-        compat.confirm(engine)
-    except EngineError as exc:
+    # input, and the next request retries the confirmation. The version the
+    # engine reported opens the session as part of its identity.
+    session.engine_version, failure = confirmed_engine(engine)
+    if failure is not None:
         session.engine_ready = False
-        session.startup_failure = exc.message
+        session.startup_failure = failure
     return session.run()

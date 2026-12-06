@@ -1336,10 +1336,19 @@ class ScreenPainter:
     all.
     """
 
-    def __init__(self, write, width: int = 80) -> None:
+    def __init__(
+        self,
+        write,
+        width: int = 80,
+        identity: Sequence[str] = (),
+    ) -> None:
         self.write = write
         self.journal = LogPainter(self._collect, width, drawn=True)
         self.pending = ""
+        # The startup identity block, written once above everything else the
+        # session has to say and never written again.
+        self.identity = list(identity)
+        self.identity_written = False
         # The section and the input line as they stand on the screen, and the
         # caret inside them.
         self.region: List[str] = []
@@ -1367,6 +1376,12 @@ class ScreenPainter:
         self.journal.width = width
         open_row = self.journal.open_row()
         self.journal.paint(composition)
+        if self.identity and not self.identity_written:
+            # The identity opens the journal: it is written once, in the same
+            # order as the rest, so the terminal's own scrollback keeps it and
+            # its own pointer selects it.
+            self.identity_written = True
+            self.pending = "\n".join(self.identity) + "\n" + self.pending
         section = composition.section_lines(width)
         if len(section) >= height:
             # The section never fills the window: the input line keeps its row.
