@@ -257,6 +257,21 @@ task now in progress, the newly last completed task and the new next task with
 their counts, with no line added and nothing else on the screen moving; a
 section that would say what it already says is not shown again.
 
+The areas of the screen are drawn apart from each other. The project you are
+working on, the task list beside it, the current work and the input window each
+carry a colour of their own, on the screen you open and on every later drawing
+of it, including while the work moves and after the window is resized; a project
+with nothing to show keeps its area's colour as well, so the plain statement of
+an empty or unselected state belongs to the same area as the work it stands for.
+The input window is enclosed by a border on every side, so you always know where
+your typing lands: the border follows the message as it grows to several lines
+and the window as the display changes, and the text you type never leaves the
+frame. On a terminal that shows no colour, or when colour is switched off, the
+areas stay apart by their labels, their separators and that frame, and nothing
+of the colouring itself appears as characters on the screen. Typing, scrolling,
+selecting, copying and the appearance of answers, diffs and marked-up text are
+the same as before.
+
 An answer is read as the plain-text markup it is written in. Headings,
 unordered and ordered lists including nested ones, bold and italic emphasis,
 inline code, block quotes, horizontal rules, links and tables appear as

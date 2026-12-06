@@ -320,10 +320,18 @@ class SectionCase(unittest.TestCase):
         ]
 
     def layout(self):
-        """The screen as its journal, its section rows and its input row."""
+        """The screen as its journal, its section rows and its input row.
+
+        The input window is framed, so its border above stands between the
+        section and the row being typed; the row inside the frame is the one
+        the owner reads as the input.
+        """
         rows = [row.rstrip() for row in self.screen.text().split("\n")]
-        input_row = rows[-1]
-        index = len(rows) - 2
+        top = len(rows) - 1
+        while top >= 0 and not rows[top].startswith(screen.INPUT_TOP_LEFT):
+            top -= 1
+        input_row = rows[top + 1] if 0 <= top < len(rows) - 1 else ""
+        index = top - 1
         section_rows = []
         while index >= 0 and is_section_row(rows[index]):
             section_rows.insert(0, rows[index])
@@ -614,7 +622,9 @@ class MovingWorkTest(SectionCase):
         journal_after, section_after, input_after = self.layout()
         self.assertEqual(journal_after, journal_before)
         self.assertEqual(section_after, section_before)
-        self.assertEqual(input_after, "forgel> a")
+        self.assertTrue(
+            input_after.startswith(screen.INPUT_SIDE + " forgel> a"), input_after
+        )
         self.assertTrue(
             all(row >= len(journal_before) for row in self.screen.display.erased),
             "a row above the section was rewritten: %r"
@@ -669,7 +679,8 @@ class AnswerRenderingTest(unittest.TestCase):
         self.assertIn(screen.DIFF_REMOVED, removed[0])
         self.assertEqual(shown.count("in progress: t-1 add a login screen"), 1)
         self.assertTrue(
-            any(row.startswith(PROMPT.strip()) for row in rows), shown
+            any(row.startswith(screen.INPUT_SIDE + " " + PROMPT.strip()) for row in rows),
+            shown,
         )
 
     def test_an_unchanged_section_and_input_are_not_drawn_again(self) -> None:

@@ -3497,16 +3497,18 @@ class InteractiveSession:
         """Redraw the work state from the engine state and the current work.
 
         A terminal keeps the state it was given in its journal and draws the
-        compact working-state section in place above the input line, so the
-        section's own at most two rows change without a line being added. A
-        captured stream shows the engine state alone, so a run that is read as
-        text has the same sentences it always had. A state that did not change
-        is not drawn again, so nothing on the screen is repeated while the state
-        stays the same.
+        compact working-state section in place above the input window, so the
+        section's own at most two rows change without a line being added. The
+        journal states the selected project first, in the colour of its own
+        region, and the current work after it, in the colour of that one, so the
+        two stay apart on every drawing of the screen. A captured stream shows
+        the engine state alone, so a run that is read as text has the same
+        sentences it always had. A state that did not change is not drawn again,
+        so nothing on the screen is repeated while the state stays the same.
         """
         if self.terminal.is_tty():
             lines = list(self.state_journal)
-            if not lines and self.project:
+            if not lines:
                 # The project is shown from the session's first moment, before
                 # the state it belongs to has been read.
                 lines = [self.project_line()]
@@ -3530,7 +3532,9 @@ class InteractiveSession:
                     _message("accepted_message", self.lang)
                     % " ".join(message.split())[:200]
                 )
-        return self.composition.set_work(lines) or changed
+        # The journal states the selected project first and the current work
+        # after it, so each part is drawn in the colour of its own region.
+        return self.composition.set_work(lines[1:], lines[:1]) or changed
 
     # -- engine ---------------------------------------------------------
 
@@ -3576,12 +3580,12 @@ class InteractiveSession:
         never runs while a request that changes the project is being carried
         out: the state shown is always the one the session is actually on. The
         text is the state a captured stream reads. A terminal keeps the project
-        and the release in its journal and draws the working-state section
-        itself: at most two rows naming the task in progress, the last completed
-        task with the number of completed tasks and the next queued task with
-        the number of tasks still queued, for the selected project only — or,
-        with no project selected, a plain statement that there is none, naming
-        no task at all.
+        — stated plainly when none is selected — and the release in its journal,
+        and draws the working-state section itself: at most two rows naming the
+        task in progress, the last completed task with the number of completed
+        tasks and the next queued task with the number of tasks still queued,
+        for the selected project only — or, with no project selected, a plain
+        statement that there is none, naming no task at all.
         """
         with self.state_lock:
             tasks = self.engine.run(self.command("tasks"))
@@ -3596,7 +3600,7 @@ class InteractiveSession:
             text.append("  " + _message("tasks_empty", self.lang))
         text.append(_message("release", self.lang) % release)
 
-        journal = [self.project_line()] if self.project else []
+        journal = [self.project_line()]
         journal.append(_message("release", self.lang) % release)
         section = (
             work_section(entries, self.lang)

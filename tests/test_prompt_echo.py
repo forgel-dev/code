@@ -164,9 +164,7 @@ class PromptEchoTest(unittest.TestCase):
         self.session.dispatch(Key("paste", text))
         self.assertEqual(self.session.composer.text(), text)
         shown = self.screen.text()
-        self.assertTrue(
-            any(line.startswith(interactive.PROMPT + "xxx") for line in shown.split("\n"))
-        )
+        self.assertIn(screen.INPUT_SIDE + " " + interactive.PROMPT + "xxx", shown)
         for line in shown.split("\n"):
             self.assertLessEqual(screen.cell_width(line), 40)
 

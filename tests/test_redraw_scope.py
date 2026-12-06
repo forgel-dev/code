@@ -57,12 +57,12 @@ class Watched(Display):
         return list(self.history) + ["".join(row).rstrip() for row in self.rows]
 
     def input_top(self) -> int:
-        """The row the input line starts on, among the rows shown now."""
+        """The row the input window starts on, among the rows shown now."""
         rows = ["".join(row).rstrip() for row in self.rows]
         starts = [
             index
             for index, row in enumerate(rows)
-            if row.startswith(PROMPT.strip())
+            if row.startswith(screen.INPUT_TOP_LEFT)
         ]
         return starts[-1] if starts else len(rows)
 
@@ -205,21 +205,21 @@ class RedrawScopeTest(Painted):
 
     def test_an_input_of_several_rows_rewrites_only_its_own_rows(self) -> None:
         comp = composition()
-        display = Watched(30, 24)
-        painter = screen.ScreenPainter(display.write, 30)
+        display = Watched(40, 24)
+        painter = screen.ScreenPainter(display.write, 40)
         comp.add_owner("an earlier question")
         comp.add_answer()
         comp.append_text("an answer that is on the screen")
         comp.finish(screen.DONE)
         comp.set_work(["state: ready for the next message"])
-        self.draw(display, painter, comp, 30, 24)
+        self.draw(display, painter, comp, 40, 24)
         top = display.input_top()
 
         text = "\n".join(
             "line %d of the message being written" % index for index in range(4)
         )
         for size in range(1, len(text) + 1, 7):
-            erased = self.draw(display, painter, comp, 30, 24, text[:size], size)
+            erased = self.draw(display, painter, comp, 40, 24, text[:size], size)
             self.assertTrue(
                 all(row >= top for row in erased),
                 "a row above the input line was rewritten: %r" % (erased,),

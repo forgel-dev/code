@@ -32,6 +32,38 @@ MAX_STATE_ROWS = 8
 # The working-state section says what it says in at most two rows.
 MAX_SECTION_ROWS = 2
 
+# The regions the interactive screen is drawn in. Each carries a colour of its
+# own, so the owner tells at a glance where a part of the screen belongs: the
+# current project, the task list, the current work and the input window. A
+# surface that shows no colour keeps them apart by their labels, separators and
+# the frame around the input window.
+PROJECT_REGION = "project"
+TASKS_REGION = "tasks"
+WORK_REGION = "work"
+INPUT_REGION = "input"
+
+REGION_CODES = {
+    PROJECT_REGION: "36",
+    TASKS_REGION: "32",
+    WORK_REGION: "35",
+    INPUT_REGION: "33",
+}
+
+# The frame the input window is drawn in. It encloses the editable area on
+# every side, so the owner always knows where typing lands, and it is a border
+# a surface without colour keeps as well.
+INPUT_TOP_LEFT = "┌"
+INPUT_TOP_RIGHT = "┐"
+INPUT_BOTTOM_LEFT = "└"
+INPUT_BOTTOM_RIGHT = "┘"
+INPUT_RULE = "─"
+INPUT_SIDE = "│"
+# The cells a framed input row spends on its border and its padding.
+INPUT_MARGIN = 4
+# The fewest rows the input window takes: the border above, one row of text and
+# the border below.
+INPUT_MIN_ROWS = 3
+
 # The state of one answer.
 LIVE = "live"
 DONE = "done"
@@ -171,6 +203,18 @@ CODE_INDENT = "  "
 def styled(text: str, code: str, style: str) -> str:
     """``text`` carried by the styling of ``code``, where styling is available."""
     if style != markup.COLOUR or not text or not code:
+        return text
+    return "\x1b[%sm%s\x1b[0m" % (code, text)
+
+
+def region_styled(text: str, region: str, colour: bool) -> str:
+    """``text`` carried by the colour of its region, where the surface shows colour.
+
+    The colour takes no cells of its own, so a region is coloured without a
+    character of what it says moving or being lost.
+    """
+    code = REGION_CODES.get(region, "")
+    if not colour or not code or not text:
         return text
     return "\x1b[%sm%s\x1b[0m" % (code, text)
 
@@ -523,6 +567,9 @@ class Composition:
         # as their constructs, which the surface the owner reads decides.
         self.style = style
         self.blocks: List[Block] = []
+        # The state area as it is written: the statement of the selected
+        # project, and the state of the current work beside it.
+        self.project_state: List[str] = []
         self.work: List[str] = []
         # The compact working-state section: at most two rows, drawn in place
         # above the input line so its own rows change without a line being
@@ -593,14 +640,42 @@ class Composition:
         self.touch()
         return block
 
-    def set_work(self, lines: Sequence[str]) -> bool:
-        """Show ``lines`` as the state of the work; ``False`` when unchanged."""
+    def set_work(
+        self, lines: Sequence[str], project: Optional[Sequence[str]] = None
+    ) -> bool:
+        """Show ``lines`` as the state of the work; ``False`` when unchanged.
+
+        ``project`` states the selected project beside it; left out, the
+        project the composition already states is kept.
+        """
         wanted = list(lines)
-        if wanted == self.work:
+        wanted_project = self.project_state if project is None else list(project)
+        if wanted == self.work and wanted_project == self.project_state:
             return False
         self.work = wanted
+        self.project_state = wanted_project
         self.touch()
         return True
+
+    def coloured(self) -> bool:
+        """Whether the surface shows the colours that tell the regions apart."""
+        return self.style == markup.COLOUR
+
+    def region_lines(self, region: str, lines: Sequence[str]) -> List[str]:
+        """``lines`` drawn in the colour of ``region`` where the surface shows it."""
+        coloured = self.coloured()
+        return [region_styled(line, region, coloured) for line in lines]
+
+    def state_title(self, width: int) -> str:
+        """The title of the state area, drawn in the colour of the current work."""
+        return region_styled(
+            _title(self.labels["state"], width), WORK_REGION, self.coloured()
+        )
+
+    def work_lines(self) -> List[str]:
+        """The state area as it is written: the project, then the current work."""
+        project = self.region_lines(PROJECT_REGION, self.project_state)
+        return project + self.region_lines(WORK_REGION, self.work)
 
     def set_section(self, lines: Sequence[str]) -> bool:
         """Show ``lines`` as the working-state section; ``False`` when unchanged.
@@ -912,31 +987,59 @@ class Composition:
         return lines
 
     def state_lines(self, width: int) -> List[str]:
+        """The state area as rows: the selected project, then the current work.
+
+        Each part is drawn in the colour of its own region, so the project and
+        the work stay apart wherever the state area is shown.
+        """
         out: List[str] = []
-        for line in self.work:
-            out.extend(plain_lines(line, width))
+        coloured = self.coloured()
+        for region, lines in (
+            (PROJECT_REGION, self.project_state),
+            (WORK_REGION, self.work),
+        ):
+            for line in lines:
+                out.extend(
+                    region_styled(row, region, coloured)
+                    for row in plain_lines(line, width)
+                )
         return out
 
     def section_lines(self, width: int) -> List[str]:
         """The working-state section as rows: one row per line, at most two.
 
         A line longer than the display is shortened to it, so the section keeps
-        its own rows instead of wrapping into more of them.
+        its own rows instead of wrapping into more of them, and every row is
+        drawn in the colour of the task list — including the plain statement a
+        project with no work of its own shows.
         """
-        return [shorten(line, width) for line in self.section[:MAX_SECTION_ROWS]]
+        coloured = self.coloured()
+        return [
+            region_styled(shorten(line, width), TASKS_REGION, coloured)
+            for line in self.section[:MAX_SECTION_ROWS]
+        ]
 
     def input_lines(
-        self, width: int, text: str, prompt: str, caret: int
+        self,
+        width: int,
+        text: str,
+        prompt: str,
+        caret: int,
+        rows: int = MAX_INPUT_ROWS + 2,
     ) -> Tuple[List[str], Tuple[int, int]]:
-        """The input region and where the caret sits inside it.
+        """The input window, framed on every side, and where the caret sits in it.
 
-        ``caret`` is the caret position in the composed text; the region is
-        drawn from it, so a multi-line message keeps the line being edited in
-        sight.
+        The window is enclosed by a border on every side: a border above, the
+        rows of the message and a border below. It spends ``rows`` rows at most,
+        the border included, and shows the rows nearest the caret when the
+        message is taller, so the frame always surrounds the text being edited.
+        ``caret`` is the caret position in the composed text.
         """
+        coloured = self.coloured()
         prompt_width = cell_width(prompt)
-        room = max(1, width - prompt_width)
-        rows: List[str] = []
+        inner = max(1, width - INPUT_MARGIN)
+        room = max(1, inner - prompt_width)
+        rows_of_text: List[str] = []
         caret_row = 0
         caret_column = 0
         offset = 0
@@ -955,42 +1058,63 @@ class Composition:
                     # The caret at the end of the line sits after its last row.
                     caret_row = row_count + len(pieces) - 1
                     caret_column = cell_width(pieces[-1][1])
-            rows.extend(piece for _start, piece in pieces)
+            rows_of_text.extend(piece for _start, piece in pieces)
             row_count += len(pieces)
             offset += len(line) + 1  # the line break the text carries
-        if not rows:
-            rows = [""]
-        window_start = max(0, caret_row - MAX_INPUT_ROWS + 1)
-        window = rows[window_start:window_start + MAX_INPUT_ROWS]
-        rendered = []
+        if not rows_of_text:
+            rows_of_text = [""]
+        visible = max(1, rows - 2)
+        window_start = max(0, caret_row - visible + 1)
+        window = rows_of_text[window_start:window_start + visible]
+        framed: List[str] = [
+            INPUT_TOP_LEFT + INPUT_RULE * max(0, inner + 2) + INPUT_TOP_RIGHT
+        ]
         for index, row in enumerate(window):
             head = prompt if index == 0 else " " * prompt_width
-            rendered.append(head + row)
-        cursor = (
-            caret_row - window_start,
-            prompt_width + caret_column,
+            filled = head + row
+            padding = " " * max(0, inner - cell_width(filled))
+            framed.append(INPUT_SIDE + " " + filled + padding + " " + INPUT_SIDE)
+        framed.append(
+            INPUT_BOTTOM_LEFT + INPUT_RULE * max(0, inner + 2) + INPUT_BOTTOM_RIGHT
         )
-        return rendered, cursor
+        cursor = (
+            1 + caret_row - window_start,
+            2 + prompt_width + caret_column,
+        )
+        return [region_styled(row, INPUT_REGION, coloured) for row in framed], cursor
 
     def live_lines(
-        self, width: int, text: str, prompt: str, caret: int
+        self,
+        width: int,
+        text: str,
+        prompt: str,
+        caret: int,
+        height: Optional[int] = None,
     ) -> Tuple[List[str], Tuple[int, int]]:
-        """The state of the work, the section and the input line, and the caret.
+        """The state of the work, the section and the input window, and the caret.
 
         The state is written into the journal where it changed; composing it
         here gives the whole bottom of the screen at once, for a surface that
         is drawn in one piece rather than written as the session goes. The
-        working-state section keeps its place between the state and the input.
+        working-state section keeps its place between the state and the input
+        window. A display of ``height`` rows keeps the input window whole and
+        the state above it as far as it has room, so the frame around the text
+        is never cut in half.
         """
+        head = [self.state_title(width)]
         state = self.state_lines(width)
         if len(state) > MAX_STATE_ROWS:
             state = state[-MAX_STATE_ROWS:]
-        input_region, cursor = self.input_lines(width, text, prompt, caret)
-        lines = [_title(self.labels["state"], width)]
-        lines.extend(state)
-        lines.extend(self.section_lines(width))
-        lines.extend(input_region)
-        return lines, (len(lines) - len(input_region) + cursor[0], cursor[1])
+        head.extend(state)
+        head.extend(self.section_lines(width))
+        rows = MAX_INPUT_ROWS + 2
+        if height is not None:
+            rows = max(INPUT_MIN_ROWS, min(rows, max(0, height - 1)))
+            keep = max(0, height - 1 - rows)
+            head = head[max(0, len(head) - keep):] if keep else []
+        input_region, cursor = self.input_lines(width, text, prompt, caret, rows)
+        lines = head + input_region
+        return lines, (len(head) + cursor[0], cursor[1])
 
     def frame(
         self,
@@ -1000,13 +1124,13 @@ class Composition:
         prompt: str,
         caret: int,
     ) -> Tuple[List[str], Tuple[int, int]]:
-        """The whole screen at once: the dialog above, the input line below.
+        """The whole screen at once: the dialog above, the input window below.
 
         A surface that is drawn in one piece holds the last rows of the
-        conversation followed by the state of the work and the input line. The
+        conversation followed by the state of the work and the input window. The
         caret is given as its row in this view.
         """
-        live, cursor = fit_region(*self.live_lines(width, text, prompt, caret), height)
+        live, cursor = self.live_lines(width, text, prompt, caret, height)
         room = max(0, height - len(live))
         conversation = self.conversation(width)
         kept = conversation[-room:] if room else []
@@ -1015,22 +1139,6 @@ class Composition:
 
 
 # -- drawing one piece --------------------------------------------------
-
-
-def fit_region(
-    region: List[str], caret: Tuple[int, int], height: int
-) -> Tuple[List[str], Tuple[int, int]]:
-    """The live region cut to the rows a window of ``height`` keeps, and the caret.
-
-    The window keeps the rows nearest the caret, so a message longer than the
-    window still shows the line being edited and the caret inside it.
-    """
-    budget = max(1, height - 1)
-    if len(region) <= budget:
-        return region, caret
-    start = min(max(0, caret[0] - budget + 1), len(region) - budget)
-    kept = region[start:start + budget]
-    return kept, (max(0, min(caret[0] - start, len(kept) - 1)), caret[1])
 
 
 def _title(text: str, width: int) -> str:
@@ -1103,16 +1211,18 @@ class LogPainter:
             self.partial = ""
             self.titled = False
         self._settle_pending(composition)
-        self._work(composition.work, composition.labels["state"])
+        self._work(composition.work_lines(), composition.state_title(self.width))
 
-    def _work(self, lines: Sequence[str], title: str = "") -> None:
+    def _work(self, lines: Sequence[str], title: str) -> None:
         """Write the state of the work where it changed.
 
         The state is written once, under its own title the first time, so the
-        session shows what it is doing beside the conversation. A state that
-        says what the one already written says is not written again, so an idle
-        session adds nothing; a state that changed while a row was still being
-        written is stated once that row has ended.
+        session shows what it is doing beside the conversation. Every row is
+        already drawn in the colour of its region — the project beside the
+        current work — so the areas stay apart however often the state changes.
+        A state that says what the one already written says is not written
+        again, so an idle session adds nothing; a state that changed while a row
+        was still being written is stated once that row has ended.
         """
         if self.row_text:
             return
@@ -1121,7 +1231,7 @@ class LogPainter:
             return
         if not self.stated:
             self.stated = True
-            self.write(_title(title, self.width) + "\n")
+            self.write(title + "\n")
         self.work = stated
         if stated:
             self.write(stated + "\n")
@@ -1330,10 +1440,10 @@ class ScreenPainter:
     agent's answers as they arrive and the state of the work — is written once,
     in the order it happened, so the terminal's own scrollback keeps it, its own
     pointer selects it and its own clipboard copies it. The only part drawn
-    again in place is the working-state section with the input line under it,
-    and it is drawn again only when what it holds changed: an idle session, a
-    scrolled or selected screen and a window that kept its size write nothing at
-    all.
+    again in place is the working-state section with the framed input window
+    under it, and it is drawn again only when what it holds changed: an idle
+    session, a scrolled or selected screen and a window that kept its size write
+    nothing at all.
     """
 
     def __init__(
@@ -1366,7 +1476,7 @@ class ScreenPainter:
         prompt: str,
         caret: int,
     ) -> None:
-        """Write what is new, then draw the section and the input line if changed."""
+        """Write what is new, then draw the section and the input window if changed."""
         width = max(1, width)
         self.pending = ""
         if width != self.journal.width:
@@ -1383,11 +1493,13 @@ class ScreenPainter:
             self.identity_written = True
             self.pending = "\n".join(self.identity) + "\n" + self.pending
         section = composition.section_lines(width)
-        if len(section) >= height:
-            # The section never fills the window: the input line keeps its row.
-            section = section[:max(0, height - 1)]
-        region, place = composition.input_lines(width, text, prompt, caret)
-        region, place = fit_region(region, place, max(1, height - len(section)))
+        # The input window is drawn whole; the section keeps the rows the
+        # display has left above it, so the frame around the text is never cut.
+        limit = max(0, height - 1)
+        if len(section) > max(0, limit - INPUT_MIN_ROWS):
+            section = section[:max(0, limit - INPUT_MIN_ROWS)]
+        rows = max(INPUT_MIN_ROWS, min(MAX_INPUT_ROWS + 2, limit - len(section)))
+        region, place = composition.input_lines(width, text, prompt, caret, rows)
         region = section + region
         place = (len(section) + place[0], place[1])
         if not self.pending and region == self.region and place == self.caret:
@@ -1402,11 +1514,11 @@ class ScreenPainter:
         """Write what is new above, then draw the live part under it.
 
         What the journal grew is written where the session stopped writing, and
-        only the rows of the section and the input line are written again, from
-        the row the first of them starts on. Every row the session has finished
-        keeps its content, so a selection made over it stays while the pointer
-        moves and after it is released, and the terminal's own copy of the text
-        is never destroyed.
+        only the rows of the section and the framed input window are written
+        again, from the row the first of them starts on. Every row the session
+        has finished keeps its content, so a selection made over it stays while
+        the pointer moves and after it is released, and the terminal's own copy
+        of the text is never destroyed.
         """
         out: List[str] = []
         if self.pending:

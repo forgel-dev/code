@@ -135,18 +135,24 @@ class ScreenInputTest(unittest.TestCase):
         comp = composition()
         text = "a日本b"
         self.assertEqual(screen.cell_width(text), 6)
-        _lines, cursor = comp.input_lines(20, text, PROMPT, 2)
-        self.assertEqual(cursor, (0, len(PROMPT) + 3))
+        lines, cursor = comp.input_lines(20, text, PROMPT, 2)
+        self.assertEqual(cursor, (1, 2 + len(PROMPT) + 3))
         _lines, cursor = comp.input_lines(20, text, PROMPT, 4)
-        self.assertEqual(cursor, (0, len(PROMPT) + 6))
+        self.assertEqual(cursor, (1, 2 + len(PROMPT) + 6))
+        # The caret stands inside the frame, whatever the width of its cells.
+        self.assertTrue(lines[cursor[0]].startswith(screen.INPUT_SIDE + " " + PROMPT))
 
     def test_a_wide_line_wraps_on_cell_boundaries(self) -> None:
         comp = composition()
-        lines, cursor = comp.input_lines(12, "a日本b", PROMPT, 2)
-        # The prompt leaves four cells: "a日" fills the first row.
-        self.assertEqual(lines[0], PROMPT + "a日")
-        self.assertEqual(lines[1], " " * len(PROMPT) + "本b")
-        self.assertEqual(cursor, (1, len(PROMPT)))
+        lines, cursor = comp.input_lines(16, "a日本b", PROMPT, 2)
+        # The frame and the prompt leave four cells: "a日" fills the first row.
+        self.assertEqual(lines[1], screen.INPUT_SIDE + " " + PROMPT + "a日  "
+                         + screen.INPUT_SIDE)
+        self.assertEqual(
+            lines[2], screen.INPUT_SIDE + " " + " " * len(PROMPT) + "本b  "
+            + screen.INPUT_SIDE
+        )
+        self.assertEqual(cursor, (2, 2 + len(PROMPT)))
 
     def test_the_edited_text_survives_a_display_resize(self) -> None:
         comp = composition()
@@ -157,8 +163,10 @@ class ScreenInputTest(unittest.TestCase):
         narrow, narrow_cursor = comp.frame(
             24, 12, composer.text(), PROMPT, composer.caret()
         )
-        self.assertTrue(wide[cursor[0]].startswith(PROMPT + "keep"))
-        self.assertEqual(narrow[narrow_cursor[0]], " " * len(PROMPT) + "e")
+        self.assertTrue(
+            wide[cursor[0]].startswith(screen.INPUT_SIDE + " " + PROMPT + "keep")
+        )
+        self.assertIn("ssage", narrow[narrow_cursor[0]])
         self.assertIn("keep this", narrow[narrow_cursor[0] - 1])
         self.assertEqual(composer.text(), "keep this message")
 

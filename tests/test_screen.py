@@ -44,8 +44,11 @@ class CompositionTest(unittest.TestCase):
         self.assertIn("dialog", text)
         self.assertIn("answer", text)
         self.assertIn("state", text)
-        self.assertEqual(lines[cursor[0]], "forgel> next message")
-        self.assertEqual(cursor[1], len("forgel> ") + 12)
+        # The input window is framed: the row being typed sits inside it, one
+        # frame cell and one space in from its left border.
+        self.assertIn("forgel> next message", lines[cursor[0]])
+        self.assertEqual(cursor[1], 2 + len("forgel> ") + 12)
+        self.assertEqual(lines[-1][0], screen.INPUT_BOTTOM_LEFT)
 
     def test_the_answer_grows_without_touching_the_input(self) -> None:
         comp = composition()
@@ -57,7 +60,10 @@ class CompositionTest(unittest.TestCase):
         after, _cursor = comp.frame(40, 14, "typed", "forgel> ", 5)
         self.assertIn("first", "\n".join(before))
         self.assertIn("first and second", "\n".join(after))
-        self.assertEqual(after[-1], "forgel> typed")
+        self.assertTrue(
+            after[-2].startswith(screen.INPUT_SIDE + " forgel> typed"), after[-2]
+        )
+        self.assertTrue(after[-1].startswith(screen.INPUT_BOTTOM_LEFT))
 
     def test_a_multiline_message_keeps_the_caret_in_sight(self) -> None:
         comp = composition()
@@ -184,9 +190,7 @@ class ScreenPainterTest(unittest.TestCase):
         # redrawn where it stands instead of being left behind as a copy.
         self.assertEqual(shown.count("The entry point opens"), 1, shown)
         self.assertIn("still need work", shown)
-        self.assertTrue(
-            any(line.startswith("forgel> ") for line in shown.split("\n")), shown
-        )
+        self.assertIn("forgel> ", shown)
 
     def test_a_growing_answer_line_is_written_once_as_it_arrives(self) -> None:
         comp = composition()
@@ -217,9 +221,7 @@ class ScreenPainterTest(unittest.TestCase):
         self.assertLess(
             shown.index("The entry point opens"), shown.index("still need work")
         )
-        self.assertTrue(
-            any(line.startswith("forgel> ") for line in shown.split("\n")), shown
-        )
+        self.assertIn("forgel> ", shown)
 
     def test_answer_text_is_drawn_as_the_session_holds_it(self) -> None:
         comp = screen.Composition(dict(LABELS), markup.MARKUP)

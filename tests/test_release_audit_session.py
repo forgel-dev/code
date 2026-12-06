@@ -41,6 +41,7 @@ import time
 import unittest
 from pathlib import Path
 
+from forgel_code import screen
 from tests.display import Display
 from tests.test_install import ROOT, _run
 from tests.test_release_audit_installed import InstalledCase
@@ -194,7 +195,10 @@ class TerminalSession:
 
     def wait_for_input(self) -> str:
         return self.wait_for(
-            lambda shown: any(line.startswith(PROMPT) for line in shown.split("\n")),
+            lambda shown: any(
+                line.startswith(screen.INPUT_SIDE) and PROMPT in line
+                for line in shown.split("\n")
+            ),
             "the session never showed its input line",
         )
 
@@ -365,7 +369,8 @@ class WholeSessionProofTest(InstalledCase):
         session.send("write it down")
         typed = session.wait_for(
             lambda shown: any(
-                line.startswith(PROMPT + "write it down") for line in shown.split("\n")
+                line.startswith(screen.INPUT_SIDE + " " + PROMPT + "write it down")
+                for line in shown.split("\n")
             ),
             "characters typed during the answer never appeared in the input line",
         )
@@ -438,9 +443,19 @@ class WholeSessionProofTest(InstalledCase):
         # line are on the terminal at the same time, each in its own area.
         for title in (DIALOG_TITLE, ANSWER_TITLE, STATE_TITLE):
             self.assertIn(title, marked, "the session did not show its areas at once")
+        rows = marked.split("\n")
         self.assertTrue(
-            any(line.startswith(PROMPT) for line in marked.split("\n")),
+            any(PROMPT in line for line in rows),
             "the input line was not on the terminal with the other areas",
+        )
+        # The input window is framed: the row being typed stands between a
+        # border above it and a border below it.
+        prompt_row = next(index for index, line in enumerate(rows) if PROMPT in line)
+        self.assertTrue(
+            rows[prompt_row - 1].startswith(FENCE_OPEN)
+            and rows[prompt_row + 1].startswith(FENCE_CLOSE)
+            and rows[prompt_row].startswith(TABLE_BAR),
+            "the input window was not enclosed by its border:\n%s" % marked,
         )
         self.assertIn("• read_file src/entry.py  done", marked)
         self.assertIn("• search docs  not completed", marked)
@@ -476,6 +491,15 @@ class WholeSessionProofTest(InstalledCase):
         self.assertIn("\x1b[3memphasis\x1b[0m", frame)
         self.assertIn("\x1b[1mstructured\x1b[0m", frame)
         self.assertIn("\x1b[36mforgel-code\x1b[0m", frame)
+        # Each of the four areas is drawn in a colour of its own: the project,
+        # the task list, the current work and the input window.
+        for region in (
+            "\x1b[36mproject:",
+            "\x1b[32mno project selected",
+            "\x1b[35m" + STATE_TITLE,
+            "\x1b[33m" + TABLE_BAR + " " + PROMPT.rstrip(),
+        ):
+            self.assertIn(region, frame, "an area was drawn without its own colour")
         # None of the characters that marked those constructs is shown.
         for line in marked.split("\n"):
             self.assertNotIn("`", line, line)
