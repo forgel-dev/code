@@ -14,7 +14,12 @@ has to see, and fails when any of them is withdrawn:
   fenced code block, a table and a quote;
 * the conversation restored after the client is started again in the same
   working place and continued with its earlier turns, while another working
-  place keeps its own conversation.
+  place keeps its own conversation;
+* a project selected through the session's own interface, resumed inside that
+  session: the resume is accepted, everything shown as resumed state is that
+  project's, no invalid-request rejection appears anywhere in the session, and
+  a resume the engine refuses is stated in plain words while the session stays
+  usable and the terminal is given back as it was found.
 
 The client under test is the copy the real ``install.sh`` installed for ordinary
 use. It is started by name from a working place unrelated to the source tree, on
@@ -284,8 +289,8 @@ class WholeSessionProofTest(InstalledCase):
 
     # -- helpers ---------------------------------------------------------
 
-    def start_session(self, place: Path) -> TerminalSession:
-        session = TerminalSession(["forgel-code"], place, self.terminal_env)
+    def start_session(self, place: Path, env=None) -> TerminalSession:
+        session = TerminalSession(["forgel-code"], place, env or self.terminal_env)
         self.sessions.append(session)
         session.wait_for_input()
         # The session took the ordinary terminal: keys reach it one at a time
@@ -607,6 +612,115 @@ class WholeSessionProofTest(InstalledCase):
         elsewhere.type_line("exit")
         self.assertEqual(elsewhere.wait(), 0)
         self.leaves_the_terminal_as_it_found_it(elsewhere)
+
+    def test_a_session_in_a_selected_project_resumes_for_that_project(self) -> None:
+        """The command step runs inside a session the owner has put in a project."""
+
+        def flat(text: str) -> str:
+            """What a screen says, with its rows joined back into one text."""
+            return " ".join(text.split())
+
+        def joined(text: str) -> str:
+            """What a screen says with every break between its rows removed."""
+            return "".join(text.split())
+
+        session = self.start_session(self.workplace)
+        # The owner selects the project through the session's own interface.
+        session.type_line("use acme")
+        selected = session.wait_for(
+            lambda shown: "project: acme" in flat(shown)
+            and "acme entry point" in flat(shown),
+            "the session never showed the work of the selected project",
+        )
+        self.assertNotIn(
+            "open the entry point",
+            flat(selected),
+            "another project's task was shown for the selected project",
+        )
+
+        # The owner asks to resume inside that project session.
+        session.type_line("resume")
+        resumed = session.wait_for(
+            lambda shown: "The work is resumed." in flat(shown),
+            "the session never accepted the resume of the selected project",
+        )
+        self.assertIn("project: acme", flat(resumed))
+        self.assertIn("acme entry point", flat(resumed))
+        self.assertIn("acme release notes", flat(resumed))
+        self.assertNotIn(
+            "open the entry point",
+            flat(resumed),
+            "another project's task was shown as resumed state",
+        )
+        said = joined(session.raw())
+        for rejection in ("failed:", "unrecognizedarguments", "invalid"):
+            self.assertNotIn(
+                rejection,
+                said,
+                "the resume inside the project session was reported as a "
+                "rejection: %s" % rejection,
+            )
+
+        # The resumed session still takes a message and leaves the terminal back.
+        session.type_line("just checking")
+        session.wait_for_text("Understood.")
+        session.type_line("exit")
+        self.assertEqual(session.wait(), 0)
+        self.leaves_the_terminal_as_it_found_it(session)
+
+        # A resume the engine refuses is stated in plain words, and the session
+        # stays usable until the owner leaves it.
+        refusing = dict(self.terminal_env)
+        refusing["DELIVERY_REFUSE_RESUME"] = "1"
+        refused = self.start_session(self.workplace, refusing)
+        refused.type_line("use acme")
+        refused.wait_for(
+            lambda shown: "acme entry point" in flat(shown),
+            "the refusing session never showed the selected project",
+        )
+        refused.type_line("resume")
+        stated = refused.wait_for(
+            lambda shown: "failed:" in flat(shown)
+            and "Theworkcannotberesumed" in joined(shown),
+            "the refused resume was not stated in plain words",
+        )
+        self.assertIn("next step:", flat(stated))
+        self.assertIn(
+            "installationownerhasstoppedit",
+            joined(stated),
+            "the stated reason was not the engine's own",
+        )
+        self.assertIn(
+            "acme entry point",
+            flat(stated),
+            "the session stopped showing its project after the refused resume",
+        )
+        refused.type_line("just checking")
+        refused.wait_for_text("Understood.")
+        refused.type_line("exit")
+        self.assertEqual(refused.wait(), 0)
+        self.leaves_the_terminal_as_it_found_it(refused)
+
+        # With no project selected, resume behaves as it did before the change.
+        plain_env = dict(self.terminal_env)
+        plain_env["FORGEL_CODE_HOME"] = str(self.base / "observation" / "plain")
+        plain = self.start_session(self.other_place, plain_env)
+        plain.type_line("resume")
+        plain_stated = plain.wait_for(
+            lambda shown: "The work is resumed." in flat(shown),
+            "resume in a session with no project selected was not accepted",
+        )
+        self.assertIn("no project selected", flat(plain_stated))
+        for rejection in ("failed:", "unrecognizedarguments", "invalid"):
+            self.assertNotIn(
+                rejection,
+                joined(plain.raw()),
+                "resume with no project selected was reported as a rejection: %s"
+                % rejection,
+            )
+        plain.type_line("exit")
+        self.assertEqual(plain.wait(), 0)
+        self.leaves_the_terminal_as_it_found_it(plain)
 
 
 if __name__ == "__main__":

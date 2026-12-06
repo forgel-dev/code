@@ -56,6 +56,22 @@ STUB_ENGINE = textwrap.dedent(
             "ok": False,
             "error": {"code": "unknown_project", "message": "no such project"},
         }
+    elif command == "resume" and os.environ.get("SESSION_STUB_REJECT_RESUME"):
+        payload = {
+            "ok": False,
+            "error": {
+                "code": "work_disabled",
+                "message": "the work cannot be resumed while the owner has "
+                "stopped it",
+            },
+        }
+    elif command == "resume":
+        payload = {
+            "ok": True,
+            "kind": "control",
+            "text": "the work is resumed",
+            "paused": False,
+        }
     sys.stdout.write(json.dumps(payload, ensure_ascii=False) + chr(10))
     sys.stdout.flush()
     """
@@ -104,6 +120,7 @@ class InteractiveCase(unittest.TestCase):
         self.env["FORGEL_CODE_HOME"] = str(self.home / "session")
         self.env["FORGEL_ENGINE"] = str(self.engine_path)
         self.env.pop("SESSION_STUB_REJECT_USE", None)
+        self.env.pop("SESSION_STUB_REJECT_RESUME", None)
 
     def run_session(self, lines):
         old = dict(os.environ)
@@ -229,6 +246,41 @@ class SessionFlowTest(InteractiveCase):
         self.assertIn(["task", "retry", "--task", "t-3", "--json"], calls)
         self.assertIn(["pause", "--json"], calls)
         self.assertIn(["resume", "--json"], calls)
+
+    def test_resume_after_a_project_is_selected_is_accepted(self) -> None:
+        _, text = self.run_session(["switch the project to acme", "resume"])
+
+        calls = self.calls()
+        selected = calls.index(["use", "acme", "--json"])
+        self.assertIn(["resume", "--json"], calls[selected + 1:])
+        self.assertIn("the work is resumed", text)
+        self.assertNotIn("failed:", text)
+
+    def test_the_state_after_resume_is_read_for_the_selected_project(self) -> None:
+        self.run_session(["switch the project to acme", "resume"])
+        calls = self.calls()
+        resumed = calls.index(["resume", "--json"])
+        reads = [
+            call
+            for call in calls[resumed + 1:]
+            if call[:1] in (["tasks"], ["status"])
+        ]
+        self.assertTrue(reads, "the state was not read after the resume")
+        for call in reads:
+            self.assertIn("--project", call)
+            self.assertIn("acme", call)
+
+    def test_a_resume_the_engine_refuses_keeps_the_session_usable(self) -> None:
+        self.env["SESSION_STUB_REJECT_RESUME"] = "1"
+
+        code, text = self.run_session(
+            ["switch the project to acme", "resume", "status"]
+        )
+
+        self.assertEqual(code, 0)
+        self.assertIn("failed:", text)
+        self.assertIn("the work cannot be resumed", text)
+        self.assertIn("t-1", text)
 
     def test_switching_project_applies_to_later_requests(self) -> None:
         _, text = self.run_session(["switch the project to acme", "status"])

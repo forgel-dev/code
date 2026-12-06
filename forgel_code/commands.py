@@ -8,7 +8,11 @@ from __future__ import annotations
 
 from typing import Any, List, Optional
 
-# Engine commands that operate on the active project.
+# Engine commands that operate on the active project and take its key as
+# ``--project <key>``. The engine has commands that act on the installation
+# instead of on a project — ``resume``, ``pause``, ``history`` and
+# ``projects`` — and it refuses a project key for them as a usage error, so
+# the client never sends one there.
 PROJECT_SCOPED = frozenset(
     [
         "say",
@@ -18,11 +22,7 @@ PROJECT_SCOPED = frozenset(
         "accept",
         "rework",
         "retry",
-        "resume",
-        "pause",
         "plan",
-        "history",
-        "projects",
         "session",
     ]
 )

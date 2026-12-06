@@ -13,7 +13,8 @@ sections on installing the engine for one user, confirming the installation
 with `forgel version --json`, answering which version a target would install
 with `--resolve`, and removing the installation. The engine's own installer is
 the source for the modes, inputs and the forms it accepts while reading a
-version report.
+version report. The engine's published command surface is the source for the
+options each client-facing command declares.
 
 ## 1. Obtaining the engine's own installation
 
@@ -137,7 +138,21 @@ same way. When the session running the installation does not resolve `forgel`
 by name yet, it reads the published entry point `$FORGEL_BIN_DIR/forgel`
 instead of mistaking the engine an earlier run placed for an absent one.
 
-## 6. The events of one request
+## 6. The project a request acts on
+
+A request that acts on one project names its key as `--project <key>`. The
+engine accepts that option for `say`, `status`, `tasks`, `task`, `plan` and
+`session`; `use` takes the selected key as its own positional argument.
+
+The commands that act on the installation rather than on a project — `resume`,
+`pause`, `history`, `projects` and `daemon` — take no project key. The engine
+refuses an option a command does not declare as a usage error: a non-zero exit
+status, a message on standard error and no answer object. The client therefore
+sends a project key only to the commands that take one, and a request that
+cannot be honoured reaches the owner as a stated failure rather than as work
+done for another project.
+
+## 7. The events of one request
 
 A request is answered while the engine works, not only when it ends. Along the
 same channel the engine prints JSON objects for what happens during the
@@ -204,7 +219,7 @@ names no lines the client can read is reported to the owner as a part of the
 proposal that could not be displayed, never as a complete change. A proposal
 carrying no file is no proposal: the client shows no diff and asks nothing.
 
-## 7. Answering a proposal
+## 8. Answering a proposal
 
 The answer travels on the input of the same request that reported the proposal:
 the client writes exactly one JSON object on one line to the request's standard
@@ -225,7 +240,7 @@ the proposal stays unaccepted and the session says what failed and what to do
 next. Leaving the proposal undecided sends no answer at all — the client stops
 the request instead, so the change is never applied.
 
-## 8. Nothing else
+## 9. Nothing else
 
 No other engine interface, mode, input, field or report form is used or
 assumed anywhere in the client or in the project's stand-ins for the engine.

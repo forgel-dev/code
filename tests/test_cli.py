@@ -456,10 +456,19 @@ class CommandTest(ClientTestCase):
 
 
 class ProjectPropagationTest(ClientTestCase):
+    # The commands that act on the selected project: each carries its key.
     PROJECT_SCOPED = [
         case
         for case in COMMAND_CASES
-        if case[0][0] != "use"
+        if case[0][0] not in ("use", "resume", "pause", "history", "projects")
+    ]
+
+    # The commands that act on the installation: the engine declares no
+    # project key for them, so a selected project never reaches them.
+    INSTALLATION = [
+        case
+        for case in COMMAND_CASES
+        if case[0][0] in ("resume", "pause", "history", "projects")
     ]
 
     def test_selected_project_reaches_every_scoped_command(self) -> None:
@@ -472,8 +481,36 @@ class ProjectPropagationTest(ClientTestCase):
                     argv, expected + ["--project", "acme", "--json"], args
                 )
 
+    def test_an_installation_command_is_sent_without_the_project(self) -> None:
+        self.assertEqual(self.run_client("use", "acme")[0], 0)
+        for args, expected in self.INSTALLATION:
+            with self.subTest(command=args[0]):
+                code, _, stderr = self.run_client(*args)
+                self.assertEqual(code, 0, stderr)
+                self.assertEqual(self.last_engine_argv(), expected + ["--json"])
+
+    def test_the_scope_table_names_no_command_that_takes_no_project(self) -> None:
+        from forgel_code.commands import PROJECT_SCOPED
+
+        # The engine declares no project key for the commands that act on the
+        # installation; sending one makes it refuse the request as malformed.
+        for name in ("resume", "pause", "history", "projects"):
+            self.assertNotIn(name, PROJECT_SCOPED)
+        for name in (
+            "say",
+            "status",
+            "tasks",
+            "task",
+            "accept",
+            "rework",
+            "retry",
+            "plan",
+            "session",
+        ):
+            self.assertIn(name, PROJECT_SCOPED)
+
     def test_without_use_no_project_is_passed(self) -> None:
-        for args, _ in self.PROJECT_SCOPED:
+        for args, _ in self.PROJECT_SCOPED + self.INSTALLATION:
             with self.subTest(command=args[0]):
                 self.run_client(*args)
                 argv = self.last_engine_argv()

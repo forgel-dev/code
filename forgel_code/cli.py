@@ -15,6 +15,9 @@ import sys
 from typing import Any, Dict, List, Optional, Sequence
 
 from . import MIN_ENGINE_VERSION, __version__, compat
+# One table of the commands that take the selected project's key, shared with
+# the interactive session so the two surfaces cannot ask for different things.
+from .commands import PROJECT_SCOPED
 from .engine import Engine, EngineError
 from .render import render_human
 from .session import Session
@@ -57,24 +60,6 @@ USAGE_CODES = frozenset(
         "unknown_action",
         "usage",
         "invalid_choice",
-    ]
-)
-
-# Engine commands that operate on the active project.
-PROJECT_SCOPED = frozenset(
-    [
-        "say",
-        "status",
-        "tasks",
-        "task",
-        "accept",
-        "rework",
-        "resume",
-        "pause",
-        "plan",
-        "history",
-        "projects",
-        "session",
     ]
 )
 

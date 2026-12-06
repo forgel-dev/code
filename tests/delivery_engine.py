@@ -9,6 +9,13 @@ and closes the request with the envelope. A proposal keeps the request open and
 is answered on the request's own input as one JSON object on one line; only an
 accepted proposal is applied, a rejected one changes nothing.
 
+The project a request acts on is named with ``--project <key>``, which the
+engine declares only for the commands that act on a project; ``use`` selects
+one, and a project key on any other command is refused as a usage error, with
+the message on standard error and no answer object. ``resume`` acts on the
+installation and takes no project key; it answers that the work is resumed, or
+refuses in plain words when the environment asks for that refusal.
+
 The scenario is deterministic and follows the owner's message, so one session
 exercises every behaviour the release audit has to observe. It is run as a child
 process exactly like the real ``forgel`` executable and is never imported by the
@@ -21,7 +28,8 @@ Scenario state, so the proof can see what happened:
   carrying the request text the client sent;
 * ``DELIVERY_ANSWER_LOG`` — every proposal answer exactly as it arrived;
 * ``DELIVERY_OPEN_MARKER`` — present while a request is still being answered;
-* ``DELIVERY_APPLY_ROOT`` — the working place an accepted proposal is applied to.
+* ``DELIVERY_APPLY_ROOT`` — the working place an accepted proposal is applied to;
+* ``DELIVERY_REFUSE_RESUME`` — present when a resume is refused.
 """
 
 import json
@@ -31,9 +39,30 @@ import time
 
 VERSION = os.environ.get("DELIVERY_ENGINE_VERSION", "0.5.0")
 
+# The work of the project the proof selects through the session's own
+# interface, told apart from the work of no project.
+SELECTED = "acme"
+
+SELECTED_TASKS = [
+    {"id": "a-1", "state": "running", "title": "acme entry point"},
+    {"id": "a-2", "state": "done", "title": "acme settings"},
+    {"id": "a-3", "state": "queued", "title": "acme release notes"},
+]
+
 TASKS = [
     {"id": "t-1", "state": "ready", "title": "open the entry point"},
 ]
+
+TASKS_OF = {SELECTED: SELECTED_TASKS}
+
+# The commands that take a project key, as the recorded engine contract says.
+PROJECT_COMMANDS = frozenset(
+    ["say", "status", "tasks", "task", "plan", "session", "use"]
+)
+
+# What a resume answers, and what it states when the engine refuses it.
+RESUMED = "The work is resumed."
+REFUSED = "The work cannot be resumed: the installation owner has stopped it."
 
 RELEASE = {"version": "0.4.0", "state": "open"}
 
@@ -206,6 +235,16 @@ def answer(argv):
     emit({"ok": True})
 
 
+def usage_error(command, option):
+    """Refuse an option a command does not declare, exactly as the engine does."""
+    sys.stderr.write("usage: forgel %s [--json]\n" % command)
+    sys.stderr.write(
+        "forgel %s: error: unrecognized arguments: %s\n" % (command, option)
+    )
+    sys.stderr.flush()
+    raise SystemExit(2)
+
+
 def main(argv):
     if not argv:
         emit({"ok": True})
@@ -214,11 +253,36 @@ def main(argv):
     if command == "version":
         emit({"ok": True, "kind": "version", "text": VERSION, "version": VERSION})
         return
+    project = value_of(argv, "--project")
+    if project and command not in PROJECT_COMMANDS:
+        usage_error(command, "--project")
     if command == "tasks":
-        emit({"ok": True, "tasks": TASKS})
+        emit({"ok": True, "tasks": TASKS_OF.get(project, TASKS)})
         return
     if command == "status":
         emit({"ok": True, "release": RELEASE})
+        return
+    if command == "resume":
+        if os.environ.get("DELIVERY_REFUSE_RESUME"):
+            emit(
+                {
+                    "ok": False,
+                    "error": {"code": "work_disabled", "message": REFUSED},
+                }
+            )
+            return
+        emit({"ok": True, "kind": "control", "text": RESUMED, "paused": False})
+        return
+    if command == "use":
+        key = argv[1] if len(argv) > 1 else ""
+        emit(
+            {
+                "ok": True,
+                "kind": "project",
+                "text": "Using the project %s." % key,
+                "project": key,
+            }
+        )
         return
     if command == "say":
         answer(argv)

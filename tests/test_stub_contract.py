@@ -2,9 +2,11 @@
 
 The stub (``tests/stub_engine.py``) is the authoritative fake for the engine's
 ``forgel <command> --json`` protocol: one JSON object on stdout, the active
-project as ``--project <key>``, ``ok: false`` for failures and exit code 2 plus
-``code: unsupported_command`` for an unsupported command. These tests run it as
-a child process, exactly as the client does, and never import it.
+project as ``--project <key>`` for the commands that declare it, a usage error
+for an option a command does not declare, ``ok: false`` for failures and exit
+code 2 plus ``code: unsupported_command`` for an unsupported command. These
+tests run it as a child process, exactly as the client does, and never import
+it.
 """
 
 from __future__ import annotations
@@ -23,8 +25,9 @@ ROOT = Path(__file__).resolve().parent.parent
 STUB = Path(__file__).resolve().parent / "stub_engine.py"
 sys.path.insert(0, str(ROOT))
 
-# Every project-scoped command from R1 with the client argv that reaches the
-# engine. ``task`` also needs a task listing, which the canned output supplies.
+# Every command that acts on the selected project from R1, with the client argv
+# that reaches the engine. ``task`` also needs a task listing, which the canned
+# output supplies.
 PROJECT_CASES = [
     (("say", "add a login screen"), None),
     (("status",), None),
@@ -32,12 +35,17 @@ PROJECT_CASES = [
     (("task", "t-1"), {"ok": True, "tasks": [{"id": "t-1", "state": "ready"}]}),
     (("accept", "t-1"), None),
     (("rework", "t-1", "the button is dead"), None),
+    (("plan", "ship v1"), None),
+    (("session",), None),
+]
+
+# The commands that act on the installation rather than on a project: the
+# engine declares no project key for them, so the client sends none.
+INSTALLATION_CASES = [
     (("resume",), None),
     (("pause",), None),
-    (("plan", "ship v1"), None),
     (("history",), None),
     (("projects",), None),
-    (("session",), None),
 ]
 
 
@@ -111,7 +119,7 @@ class StubContractTest(unittest.TestCase):
                 self.assertEqual(argv[index + 1], "acme", argv)
 
     def test_no_default_project_key_is_sent_without_use(self) -> None:
-        for args, canned in PROJECT_CASES:
+        for args, canned in PROJECT_CASES + INSTALLATION_CASES:
             with self.subTest(command=args[0]):
                 self.log.unlink(missing_ok=True)
                 if canned is None:
@@ -122,6 +130,37 @@ class StubContractTest(unittest.TestCase):
                 argv = self.recorded_argv()[-1]
                 self.assertNotIn("--project", argv)
                 self.assertNotIn("local", argv)
+
+    def test_an_installation_command_reaches_the_engine_without_a_project(
+        self,
+    ) -> None:
+        # A selected project changes nothing for a command that takes no
+        # project key: the engine accepts it, and none is sent.
+        self.select_project("acme")
+        for args, _canned in INSTALLATION_CASES:
+            with self.subTest(command=args[0]):
+                self.log.unlink(missing_ok=True)
+                self.env.pop("FORGEL_STUB_STDOUT", None)
+                completed = self.run_client(*args)
+                self.assertEqual(completed.returncode, 0, completed.stderr)
+                self.assertEqual(
+                    self.recorded_argv()[-1], list(args) + ["--json"]
+                )
+
+    def test_the_stand_in_refuses_a_project_key_a_command_does_not_declare(
+        self,
+    ) -> None:
+        completed = subprocess.run(
+            [str(self.launcher), "resume", "--project", "acme", "--json"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            env=self.env,
+        )
+
+        self.assertEqual(completed.returncode, 2)
+        self.assertIn("unrecognized arguments", completed.stderr)
+        self.assertEqual(completed.stdout.strip(), "")
 
     def test_ok_false_with_exit_zero_is_a_failure(self) -> None:
         self.env["FORGEL_STUB_STDOUT"] = json.dumps(

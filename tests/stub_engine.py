@@ -33,6 +33,13 @@ COMMANDS = {
 # What the stand-in names itself in the answers that are not its version report.
 ENGINE = {"name": "forgel-stub"}
 
+# The commands that take a project key, as the recorded engine contract says.
+# The engine refuses the option for every other command, so the stand-in does
+# too: a request that carries it is a usage error with no answer object.
+PROJECT_COMMANDS = frozenset(
+    ["say", "status", "tasks", "task", "plan", "session", "use"]
+)
+
 VERSION = os.environ.get("FORGEL_STUB_VERSION", "0.1.0")
 
 
@@ -92,6 +99,16 @@ def main(argv):
             },
             2,
         )
+    if cmd not in PROJECT_COMMANDS and project_of(argv[1:]) is not None:
+        # The engine declares no project key for this command: the option is a
+        # usage error, stated on standard error with no answer object.
+        print("usage: forgel %s [--json]" % cmd, file=sys.stderr)
+        print(
+            "forgel %s: error: unrecognized arguments: --project" % cmd,
+            file=sys.stderr,
+        )
+        sys.stderr.flush()
+        raise SystemExit(2)
     emit(
         {
             "ok": True,
