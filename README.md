@@ -479,29 +479,36 @@ engine that answered: the path configured by `--engine`, `$FORGEL_ENGINE` or
 An interactive session decides which project it is on when it opens, so the
 common cases need no selection step:
 
-- a project you selected explicitly is kept and wins over everything else;
-- the project the startup folder is on — the folder you opened the client in,
-  or any folder above it — is used, and the screen states that it came from the
-  startup folder;
+- the project the startup folder is on — the project that owns the repository
+  that folder lies in, which is the folder you opened the client in or any folder
+  above it — is used, and the screen states that it came from the startup folder.
+  The answer comes from the repositories attached to projects, so a place the
+  client was never used in resolves the same way as one it was used in;
 - otherwise the project the engine is currently working on is used, and the
   screen states that it was inherited from the engine;
 - when neither names a project, the screen says plainly that no project is
   active and shows no other project's task list or work state in its place.
 
 The folder decides before the engine, so exactly one project is chosen rather
-than whichever source answers first. Once it is determined, that project is the
-single project of the session: the header, the working-state section and the
-task list speak about it, and everything the session asks the engine concerns
-it, so tasks of another project never appear. A project that cannot be
-determined — an engine that cannot be asked, or a startup folder that cannot be
-related to a project — is stated in plain words instead of a project being
-guessed.
+than whichever source answers first. A project selected in an earlier session
+never decides the project of a new session. Once it is determined, that project
+is the single project of the session: the header, the working-state section and
+the task list speak about it, and everything the session asks the engine
+concerns it, so tasks of another project never appear. A project that cannot be
+established — the engine cannot be asked or names none, and the startup folder
+names none either — is stated in plain words instead of a project being guessed.
+When only the startup folder cannot be consulted, the project the engine is
+currently working on is used and the screen states that the folder could not be
+consulted instead of presenting the project as folder-derived. The project of a
+working place is reported by the engine; an engine that predates that report
+names no project for a folder, and the session then inherits the project the
+engine is working on.
 
-`switch to <key>` replaces that project for the rest of the session, and the
-folder and the engine never overwrite it afterwards. Selecting a project inside
-a working place records that project for the place in the engine, so the next
-session started in that folder, or in a folder below it, finds it as the
-folder's project.
+`switch to <key>` replaces that project for the rest of the session, and the top
+of the screen then shows the switched project as your own selection. The switch
+belongs to that session alone: it is not recorded for the working place, so a
+later session opened in a folder of an attached project shows that folder's
+project and never the project you switched to.
 
 Every project-scoped command then passes `--project <key>`. The client attaches
 the key to the engine command a request actually becomes: the client's accept,
@@ -511,8 +518,9 @@ than on a project — `resume`, `pause`, `history` and `projects` — take no
 project key, so the client sends none there and the request is never refused as
 malformed. `forgel-code projects` lists what the engine knows about.
 `forgel-code use <key>` selects a project for the one-shot commands as well,
-and they keep sending `--project <key>` until another key is selected. Set
-`FORGEL_CODE_HOME` to move the session file.
+and they keep sending `--project <key>` until another key is selected. A project
+named that way is for those commands only: it never decides which project a
+session opens on. Set `FORGEL_CODE_HOME` to move the session file.
 
 ### Engine calls and the daemon
 

@@ -152,32 +152,43 @@ sends a project key only to the commands that take one, and a request that
 cannot be honoured reaches the owner as a stated failure rather than as work
 done for another project.
 
-## 7. The project a place is on
+## 7. The project a working place is on
 
-The engine keeps its project selection per session, and a session is named with
-`--session <name>`. A session the engine has not seen before selects no project,
-and asking about one selects nothing and changes nothing. The client names a
-session after the working place it runs in, so a project selected in a place
-belongs to that place and to the folders below it.
+The engine reports which project owns a working place. A place inside a
+repository attached to a project belongs to that project — the place itself or
+any folder above it — and a place no attached repository contains belongs to
+none. The answer depends only on the repositories attached to projects: a
+project selected earlier in a session, in a place or through another channel
+never decides it, and asking about a place selects nothing and changes nothing.
 
-`forgel session --json`, with or without `--session <name>`, reports the session
-it answered for in the top-level `session` field and the project selected in
-that session in the top-level `project` field: `null` when that session has no
-project selected, and otherwise an object carrying at least the project key in
-`id` and its name in `name`.
+`forgel session --json --session <place>` asks about one working place, which the
+client names by its canonical path. `forgel session --json`, without a place,
+reports the project the engine is currently working on. Both report the place or
+session they answered for in the top-level `session` field and their project in
+the top-level `project` field: `null` when that place or session has no project,
+and otherwise an object carrying at least the project key in `id` and its name
+in `name`.
 
 ```json
-{"ok": true, "kind": "session", "text": "Session local selects acme (acme-1).", "error": "", "session": "local", "project": {"id": "acme-1", "name": "acme"}}
+{"ok": true, "kind": "session", "text": "Session /work/acme selects acme (acme-1).", "error": "", "session": "/work/acme", "project": {"id": "acme-1", "name": "acme"}}
 ```
 
-`forgel use <key> [--session <name>]` selects the project in that session and
-answers with the same two fields. A key the engine does not know is a failure
-carrying the engine's own error object, and nothing is selected.
+`forgel use <key> [--session <name>]` selects the project in that session, shared
+with the other channels the owner uses, and answers with the same two fields. A
+key the engine does not know is a failure carrying the engine's own error object,
+and nothing is selected. A selection made this way never decides the project of a
+working place.
 
-Guaranteed by the engine side: the session a query names is the one it answered
-for, and the project it reports is the one selected in it. Not guaranteed: the
-text of the answer, or the fields the project object carries beyond its key and
-its name.
+The report of a place's project is provided from engine version 0.5.0-alpha.1
+on. An engine without it reports no project for a place, and the session then
+uses the project the engine is currently working on instead of a project
+remembered from anywhere.
+
+Guaranteed by the engine side: the place or session a query names is the one it
+answered for, the project reported for a place is the project that owns it
+independently of any earlier selection, and the project reported without a place
+is the one the engine is currently working on. Not guaranteed: the text of the
+answer, or the fields the project object carries beyond its key and its name.
 
 ## 8. The events of one request
 

@@ -22,11 +22,11 @@ def session_home() -> Path:
 
 
 class Session:
-    """A tiny key/value store with the active project key.
+    """A tiny key/value store with the project the one-shot commands act on.
 
     A project only counts as selected once ``forgel-code use <key>`` has handed
-    the key to the engine and the engine accepted it. Until then a session
-    resolves the project itself when it opens.
+    the key to the engine and the engine accepted it. An interactive session
+    does not read it: it resolves its own project when it opens.
     """
 
     def __init__(self, path: Optional[Path] = None) -> None:

@@ -1,14 +1,15 @@
 """Resolve the client's active project when a session starts.
 
 The project of a session is decided once, when the session opens, from what the
-engine already keeps and in a fixed order, so exactly one project is chosen
-rather than whichever source answers first:
+engine reports and in a fixed order, so exactly one project is chosen rather
+than whichever source answers first:
 
-1. a project the owner selected explicitly;
-2. the project of the working place the client starts in — the startup folder
-   and every enclosing directory, the closest one first — which is how a folder
-   inside a repository attached to a project names that project;
-3. the project the engine is currently working on.
+1. the project of the working place the client starts in — the project that has
+   attached the repository containing the startup folder, which is the answer
+   the engine reports for that place. A place the client was never used in
+   resolves the same way as one it was used in, and a project selected earlier
+   never decides it;
+2. the project the engine is currently working on.
 
 A source that names no project is passed over. A source that cannot be asked at
 all is reported instead of being guessed, so the session can say plainly that
@@ -22,7 +23,8 @@ from typing import Any, List, NamedTuple, Optional
 
 from .engine import Engine, EngineError
 
-# How the session's project was determined.
+# How the session's project was determined. ``SELECTION`` is the owner's own
+# switch during the session, which only that session keeps.
 SELECTION = "selection"
 FOLDER = "folder"
 ENGINE = "engine"
@@ -44,7 +46,12 @@ class Resolution(NamedTuple):
 
     project: Optional[str]
     origin: str
-    failure: Optional[str] = None
+    # The working place could not be consulted: reported instead of presenting
+    # the project as folder-derived.
+    folder_failure: Optional[str] = None
+    # The project the engine is working on could not be established: reported
+    # instead of presenting a guessed project.
+    engine_failure: Optional[str] = None
 
 
 def places(place: str) -> List[str]:
@@ -80,50 +87,45 @@ def project_key(answer: Any) -> Optional[str]:
     return None
 
 
-def resolve(
-    engine: Engine, place: str, selected: Optional[str] = None
-) -> Resolution:
+def readable(place: str) -> bool:
+    """Whether the startup folder itself can be consulted at all."""
+    try:
+        return os.path.isdir(place) and os.access(place, os.R_OK | os.X_OK)
+    except OSError:
+        return False
+
+
+def resolve(engine: Engine, place: str) -> Resolution:
     """The project of the session that starts in ``place``.
 
-    ``selected`` is a project the owner selected explicitly; it wins over both
-    automatic sources, so an owner's own choice is never overwritten. The folder
-    is asked about before the engine, so a project taken from the startup folder
-    wins over a project inherited from the engine.
+    The engine is asked about the working place first, so a project taken from
+    the startup folder wins over a project inherited from the engine. Its answer
+    is the project that owns the place, never a project selected earlier. A
+    startup folder that cannot be consulted is reported and the engine's own
+    project is used instead of presenting that result as folder-derived.
     """
-    if selected:
-        return Resolution(selected, SELECTION)
     failure: Optional[str] = None
-    for name in places(place):
-        try:
-            answer = engine.run(["session", "--session", name])
-        except EngineError as exc:
-            # The folder cannot be related to an attached repository; the
-            # engine's own project is still asked for, and this is reported.
-            failure = exc.message
-            break
-        found = project_key(answer)
-        if found:
-            return Resolution(found, FOLDER, failure)
+    if not readable(place):
+        # The folder itself cannot be read; the engine's own project is still
+        # asked for, and this is reported.
+        failure = "the folder is not readable"
+    else:
+        for name in places(place):
+            try:
+                answer = engine.run(["session", "--session", name])
+            except EngineError as exc:
+                # The folder cannot be related to an attached repository; the
+                # engine's own project is still asked for, and this is reported.
+                failure = exc.message
+                break
+            found = project_key(answer)
+            if found:
+                return Resolution(found, FOLDER)
     try:
         answer = engine.run(["session"])
     except EngineError as exc:
-        return Resolution(None, UNKNOWN, failure or exc.message)
+        return Resolution(None, UNKNOWN, failure, exc.message)
     found = project_key(answer)
     if found:
         return Resolution(found, ENGINE, failure)
     return Resolution(None, UNKNOWN, failure)
-
-
-def remember_place(engine: Engine, place: str, key: str) -> bool:
-    """Tell the engine which project this working place is on.
-
-    A working place the owner put in a project names that project from then on,
-    so the next session started there — or in a folder below it — finds it as
-    the folder's project. The folder is recorded only for a project the engine
-    accepted; a failure here leaves the selection the owner just made as it is.
-    """
-    try:
-        engine.run(["use", key, "--session", os.path.realpath(place)])
-    except EngineError:
-        return False
-    return True

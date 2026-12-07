@@ -73,6 +73,14 @@ STUB_ENGINE = textwrap.dedent(
     command = argv[0] if argv else ""
     if command == "version":
         payload = {"ok": True, "kind": "version", "text": "0.4.0", "version": "0.4.0"}
+    elif command == "session":
+        project = os.environ.get("SECTION_STUB_PROJECT") or ""
+        payload = {
+            "ok": True,
+            "kind": "session",
+            "text": "session",
+            "project": {"id": project, "name": project} if project else None,
+        }
     elif command == "say":
         payload = {"ok": True, "reply": "the agent answered"}
     elif command == "use":
@@ -290,7 +298,9 @@ class SectionCase(unittest.TestCase):
     ) -> interactive.InteractiveSession:
         """Open a session on the terminal and show the state it reads."""
         if project is not None:
-            self.store.save_project(project)
+            os.environ["SECTION_STUB_PROJECT"] = project
+        else:
+            os.environ.pop("SECTION_STUB_PROJECT", None)
         if current is not None:
             self.set_state(current)
         self.screen = Screen(*self.size)
@@ -301,6 +311,7 @@ class SectionCase(unittest.TestCase):
             self.screen,
             terminal=Terminal(self.screen, self.screen, size=self.size),
         )
+        self.session.resolve_active_project()
         if read:
             self.session.refresh()
         self.session.paint()
@@ -486,7 +497,7 @@ class OpeningScreenTest(SectionCase):
     def test_the_first_screen_is_drawn_before_the_engine_is_asked_for_a_daemon(
         self,
     ) -> None:
-        self.store.save_project("acme")
+        os.environ["SECTION_STUB_PROJECT"] = "acme"
         self.set_state(
             state([{"id": "t-1", "state": "running", "title": "the work"}])
         )

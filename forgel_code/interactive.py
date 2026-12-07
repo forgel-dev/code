@@ -29,7 +29,6 @@ from .project import (
     FOLDER,
     SELECTION,
     UNKNOWN,
-    remember_place,
     resolve as resolve_project,
 )
 from .render import render_human
@@ -1511,6 +1510,12 @@ MESSAGES = {
         "fr": "projet : %s",
         "es": "proyecto: %s",
     },
+    "project_selected": {
+        "en": "project: %s (your own selection)",
+        "ru": "проект: %s (ваш собственный выбор)",
+        "fr": "projet : %s (votre propre sélection)",
+        "es": "proyecto: %s (su propia selección)",
+    },
     "project_from_folder": {
         "en": "project: %s (from the startup folder)",
         "ru": "проект: %s (из папки запуска)",
@@ -1534,6 +1539,12 @@ MESSAGES = {
         "ru": "не удалось определить активный проект: %s",
         "fr": "le projet actif n'a pas pu être déterminé : %s",
         "es": "no se pudo determinar el proyecto activo: %s",
+    },
+    "project_folder_unreadable": {
+        "en": "the startup folder could not be consulted: %s",
+        "ru": "папку запуска не удалось прочитать: %s",
+        "fr": "le dossier de démarrage n'a pas pu être consulté : %s",
+        "es": "no se pudo consultar la carpeta de inicio: %s",
     },
     "tasks": {
         "en": "tasks:",
@@ -3044,12 +3055,16 @@ class InteractiveSession:
             terminal if terminal is not None else Terminal(out, inp, size)
         )
         self.stopped = False
-        self.project: Optional[str] = store.project() if store.selected() else None
-        # How the project was determined: an explicit selection the owner made,
-        # the startup folder, or the engine. A session that could not determine
-        # it from any source states that plainly instead of guessing.
-        self.origin = SELECTION if self.project else UNKNOWN
-        self.project_failure: Optional[str] = None
+        # The project of this session is decided when it opens, from the startup
+        # folder and then from the engine; a selection an earlier session left
+        # behind never decides it. Until then the session names no project.
+        self.project: Optional[str] = None
+        # How the project was determined: the startup folder, the engine, or the
+        # owner's own switch during this session. A session that could not
+        # determine it from any source states that plainly instead of guessing.
+        self.origin = UNKNOWN
+        self.folder_failure: Optional[str] = None
+        self.engine_failure: Optional[str] = None
         self.lang = "en"
         # The language of the last accepted message: a message without a
         # signal of its own keeps it even while an earlier answer still runs.
@@ -3300,16 +3315,18 @@ class InteractiveSession:
     def project_line(self) -> str:
         """The project the session is on, and how it was determined.
 
-        A project taken from the startup folder and one inherited from the
-        engine read differently, so the owner can tell why this project is
-        shown; a project the owner selected explicitly keeps its plain wording.
-        A session with no project says so instead of naming any project.
+        A project taken from the startup folder, one inherited from the engine
+        and one the owner switched to read differently, so the owner can tell
+        why this project is shown. A session with no project says so instead of
+        naming any project.
         """
         if self.project:
             if self.origin == FOLDER:
                 return _message("project_from_folder", self.lang) % self.project
             if self.origin == ENGINE:
                 return _message("project_inherited", self.lang) % self.project
+            if self.origin == SELECTION:
+                return _message("project_selected", self.lang) % self.project
             return _message("project", self.lang) % self.project
         return _message("project_none", self.lang)
 
@@ -3322,11 +3339,11 @@ class InteractiveSession:
         """
         if self.stopped or not self.engine_ready:
             return
-        selected = self.project if self.store.selected() else None
-        resolution = resolve_project(self.engine, self.place, selected)
+        resolution = resolve_project(self.engine, self.place)
         self.project = resolution.project
         self.origin = resolution.origin
-        self.project_failure = resolution.failure
+        self.folder_failure = resolution.folder_failure
+        self.engine_failure = resolution.engine_failure
         # The state kept for the previous project belongs to that project, so
         # the section is drawn again for the project the session is now on.
         self.last_state = None
@@ -4077,10 +4094,10 @@ class InteractiveSession:
             return
         self.store.save_project(key)
         self.project = key
-        # The choice the owner made is the project from now on; the folder and
-        # the engine never overwrite it afterwards.
+        # The choice the owner made is the project of this session from now on;
+        # it is never written to a place, so the folders of a later session are
+        # decided by those folders and not by this switch.
         self.origin = SELECTION
-        remember_place(self.engine, self.place, key)
         self.last_state = None
         self.state_journal = []
         self.section = []
@@ -4199,11 +4216,17 @@ class InteractiveSession:
             # stated, and the next message is accepted as usual.
             self.notice(redact(self.startup_failure), state=FAILED)
             self.startup_failure = None
-        if self.project_failure:
-            # A source that could not be asked is stated plainly instead of a
-            # project being guessed in its place.
+        if self.folder_failure:
+            # The project below is not folder-derived; saying that the folder
+            # could not be consulted keeps the two apart.
             self.notice(
-                _message("project_unknown", self.lang) % self.project_failure
+                _message("project_folder_unreadable", self.lang) % self.folder_failure
+            )
+        if self.engine_failure:
+            # A project that could not be established is stated plainly instead
+            # of a project being guessed in its place.
+            self.notice(
+                _message("project_unknown", self.lang) % self.engine_failure
             )
         # The first screen carries the project the session is on, which was
         # decided above, so the input line is drawn in the place it belongs to.

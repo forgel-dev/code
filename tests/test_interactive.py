@@ -51,6 +51,14 @@ STUB_ENGINE = textwrap.dedent(
                 ]
             },
         }
+    elif command == "session" and os.environ.get("SESSION_STUB_PROJECT"):
+        selected = os.environ["SESSION_STUB_PROJECT"]
+        payload = {
+            "ok": True,
+            "kind": "session",
+            "text": "session",
+            "project": {"id": selected, "name": selected},
+        }
     elif command == "use" and os.environ.get("SESSION_STUB_REJECT_USE"):
         payload = {
             "ok": False,
@@ -121,6 +129,7 @@ class InteractiveCase(unittest.TestCase):
         self.env["FORGEL_ENGINE"] = str(self.engine_path)
         self.env.pop("SESSION_STUB_REJECT_USE", None)
         self.env.pop("SESSION_STUB_REJECT_RESUME", None)
+        self.env.pop("SESSION_STUB_PROJECT", None)
 
     def run_session(self, lines):
         old = dict(os.environ)
@@ -192,10 +201,16 @@ class BareStartTest(InteractiveCase):
 
 
 class SessionFlowTest(InteractiveCase):
-    def test_the_selected_project_is_shown(self) -> None:
+    def test_the_project_of_the_place_is_shown(self) -> None:
+        self.env["SESSION_STUB_PROJECT"] = "acme"
+        _, text = self.run_session([])
+        self.assertIn("project: acme (from the startup folder)", text)
+
+    def test_a_project_selected_by_an_earlier_session_is_not_shown(self) -> None:
         self.store.save_project("acme")
         _, text = self.run_session([])
-        self.assertIn("project: acme", text)
+        self.assertIn("project: none", text)
+        self.assertNotIn("project: acme", text)
 
     def test_a_phrase_is_answered_and_the_session_stays_open(self) -> None:
         code, text = self.run_session(["please look at the release", "status"])

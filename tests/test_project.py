@@ -1,11 +1,11 @@
 """The project a session is on, resolved automatically when it opens.
 
-The client decides the project of a session from the sources the engine keeps,
-in a fixed order: a project the owner selected explicitly, the project of the
-startup folder (that folder or any folder above it), and then the project the
-engine is currently working on. These tests run a stand-in engine as a child
-process, exactly as the client does, and check both the resolution itself and
-what the session shows and asks the engine about.
+The client decides the project of a session from what the engine reports, in a
+fixed order: the project of the startup folder (the project that owns that
+folder or a folder above it), and then the project the engine is currently
+working on. A project selected earlier never decides it. These tests run a
+stand-in engine as a child process, exactly as the client does, and check both
+the resolution itself and what the session shows and asks the engine about.
 """
 
 from __future__ import annotations
@@ -29,11 +29,13 @@ from forgel_code.engine import Engine, EngineError  # noqa: E402
 from forgel_code.session import Session  # noqa: E402
 
 # The stand-in engine speaks the recorded contract: ``session`` reports the
-# session it answered for and the project selected in it, ``use`` selects a
-# project in a session, and a project-scoped read answers the state of the
-# project it was asked about. The selections live in ``PLACE_STUB_STATE`` so
-# they survive the process, exactly as the engine's own do; every argv is
-# appended to ``PLACE_STUB_LOG``.
+# project of the working place it is asked about, ``session`` without a place
+# reports the project the engine is currently working on, and ``use`` selects a
+# project in a session. The repositories a project has attached live under
+# ``attached`` and the projects selected in a session under ``sessions``, kept
+# apart so a test can show that one never decides the other; both live in
+# ``PLACE_STUB_STATE`` so they survive the process. Every argv is appended to
+# ``PLACE_STUB_LOG``.
 STUB_ENGINE = textwrap.dedent(
     """\
     import json
@@ -69,19 +71,29 @@ STUB_ENGINE = textwrap.dedent(
     command = argv[0] if argv else ""
     state = load()
     if command == "version":
-        emit({"ok": True, "kind": "version", "text": "0.4.0", "version": "0.4.0"})
+        emit({"ok": True, "kind": "version", "text": "0.5.0", "version": "0.5.0"})
     if os.environ.get("PLACE_STUB_FAIL") == command:
         sys.stderr.write("the engine is down" + chr(10))
         raise SystemExit(3)
     if command == "session":
-        name = value("--session") or state.get("default", "local")
-        selected = state.get("sessions", {}).get(name)
+        asked = value("--session")
+        if asked is not None and os.environ.get("PLACE_STUB_FAIL_PLACE"):
+            sys.stderr.write("the folder cannot be read" + chr(10))
+            raise SystemExit(3)
+        if asked is None:
+            # The project the engine is currently working on.
+            selected = state.get("sessions", {}).get(state.get("default", "local"))
+        elif os.path.isabs(asked):
+            # The project that owns the working place, never a selection.
+            selected = state.get("attached", {}).get(os.path.realpath(asked))
+        else:
+            selected = state.get("sessions", {}).get(asked)
         emit(
             {
                 "ok": True,
                 "kind": "session",
-                "text": "session %s" % name,
-                "session": name,
+                "text": "session %s" % (asked or "local"),
+                "session": asked or "local",
                 "project": {"id": selected, "name": selected} if selected else None,
             }
         )
@@ -152,7 +164,7 @@ class PlaceCase(unittest.TestCase):
         self.store = Session(self.home / "session" / "session.json")
         self.place = self.home / "work" / "repo"
         self.place.mkdir(parents=True)
-        self.set_state({"tasks": TASKS_OF, "status": {"version": "0.4.0"}})
+        self.set_state({"tasks": TASKS_OF, "status": {"version": "0.5.0"}})
         self.env = {
             "PATH": os.environ.get("PATH", ""),
             "PLACE_STUB_STATE": str(self.state_file),
@@ -173,19 +185,25 @@ class PlaceCase(unittest.TestCase):
         os.replace(temporary, self.state_file)
 
     def attach(self, name, key: str) -> None:
-        """Record that the working place ``name`` is attached to ``key``.
+        """Record that the engine has attached the repository at ``name``.
 
-        The place is recorded by the name the client asks about, which is
-        the canonical one.
+        A project owns a working place through the repositories attached to it,
+        which the engine knows independently of anything selected in a session.
         """
         state = json.loads(self.state_file.read_text(encoding="utf-8"))
-        state.setdefault("sessions", {})[os.path.realpath(str(name))] = key
+        state.setdefault("attached", {})[os.path.realpath(str(name))] = key
         self.set_state(state)
 
     def attach_engine(self, key: str) -> None:
         """Record the project the engine is currently working on."""
         state = json.loads(self.state_file.read_text(encoding="utf-8"))
         state.setdefault("sessions", {})["local"] = key
+        self.set_state(state)
+
+    def select_earlier(self, name, key: str) -> None:
+        """Record a project selected before in the session of ``name``."""
+        state = json.loads(self.state_file.read_text(encoding="utf-8"))
+        state.setdefault("sessions", {})[os.path.realpath(str(name))] = key
         self.set_state(state)
 
     def engine(self) -> Engine:
@@ -203,11 +221,11 @@ class PlaceCase(unittest.TestCase):
     def clear_calls(self) -> None:
         self.log.unlink(missing_ok=True)
 
-    def resolve(self, place=None, selected=None, fail=None):
+    def resolve(self, place=None, fail=None):
         os.environ.update(self.env)
         if fail:
             os.environ["PLACE_STUB_FAIL"] = fail
-        return project.resolve(self.engine(), str(place or self.place), selected)
+        return project.resolve(self.engine(), str(place or self.place))
 
     def run_session(self, lines=(), place=None):
         os.environ.update(self.env)
@@ -240,12 +258,22 @@ class ResolutionTest(PlaceCase):
         self.assertIsNone(project.project_key({}))
         self.assertIsNone(project.project_key([]))
 
-    def test_a_folder_of_an_attached_place_names_its_project(self) -> None:
+    def test_a_folder_of_an_attached_repository_names_its_project(self) -> None:
         self.attach(str(self.place), "acme")
         found = self.resolve()
         self.assertEqual(found.project, "acme")
         self.assertEqual(found.origin, project.FOLDER)
-        self.assertIsNone(found.failure)
+        self.assertIsNone(found.folder_failure)
+        self.assertIsNone(found.engine_failure)
+
+    def test_an_attached_repository_resolves_although_the_client_never_ran_there(
+        self,
+    ) -> None:
+        # Nothing was ever selected in this place and no session of the client
+        # has been held here: the answer comes from the attachment alone.
+        self.attach(str(self.place), "acme")
+        self.assertFalse(self.store.selected())
+        self.assertEqual(self.resolve().origin, project.FOLDER)
 
     def test_an_enclosing_folder_attaches_the_project_it_carries(self) -> None:
         self.attach(str(self.home / "work"), "acme")
@@ -267,6 +295,19 @@ class ResolutionTest(PlaceCase):
         self.assertEqual(found.project, "acme")
         self.assertEqual(found.origin, project.FOLDER)
 
+    def test_a_project_selected_earlier_does_not_decide_the_place(self) -> None:
+        self.select_earlier(self.place, "chosen")
+        found = self.resolve()
+        self.assertIsNone(found.project)
+        self.assertEqual(found.origin, project.UNKNOWN)
+
+    def test_a_project_selected_earlier_does_not_hide_the_engine_project(self) -> None:
+        self.select_earlier(self.place, "chosen")
+        self.attach_engine("other")
+        found = self.resolve()
+        self.assertEqual(found.project, "other")
+        self.assertEqual(found.origin, project.ENGINE)
+
     def test_the_engine_project_is_used_when_no_folder_names_one(self) -> None:
         self.attach_engine("other")
         found = self.resolve()
@@ -277,22 +318,47 @@ class ResolutionTest(PlaceCase):
         found = self.resolve()
         self.assertIsNone(found.project)
         self.assertEqual(found.origin, project.UNKNOWN)
-        self.assertIsNone(found.failure)
-
-    def test_an_explicit_selection_wins_over_both_sources(self) -> None:
-        self.attach(str(self.place), "acme")
-        self.attach_engine("other")
-        self.clear_calls()
-        found = self.resolve(selected="chosen")
-        self.assertEqual(found.project, "chosen")
-        self.assertEqual(found.origin, project.SELECTION)
-        self.assertEqual(self.calls(), [], "an explicit choice asked the engine")
+        self.assertIsNone(found.folder_failure)
+        self.assertIsNone(found.engine_failure)
 
     def test_a_source_that_cannot_be_asked_is_reported(self) -> None:
         found = self.resolve(fail="session")
         self.assertIsNone(found.project)
-        self.assertIsNotNone(found.failure)
-        self.assertIn("engine is down", found.failure)
+        self.assertEqual(found.origin, project.UNKNOWN)
+        # An engine that cannot be asked at all leaves neither source readable.
+        self.assertIsNotNone(found.folder_failure)
+        self.assertIsNotNone(found.engine_failure)
+        self.assertIn("engine is down", found.engine_failure)
+
+    def test_a_folder_that_cannot_be_consulted_is_reported(self) -> None:
+        self.attach_engine("other")
+        os.environ.update(self.env)
+        os.environ["PLACE_STUB_FAIL_PLACE"] = "1"
+        try:
+            found = project.resolve(self.engine(), str(self.place))
+        finally:
+            os.environ.pop("PLACE_STUB_FAIL_PLACE", None)
+        self.assertEqual(found.project, "other")
+        self.assertEqual(found.origin, project.ENGINE)
+        self.assertIn("folder cannot be read", found.folder_failure)
+        self.assertIsNone(found.engine_failure)
+
+    def test_a_folder_that_cannot_be_read_is_reported(self) -> None:
+        self.attach_engine("other")
+        missing = self.home / "no-such-folder"
+        self.clear_calls()
+        os.environ.update(self.env)
+        found = project.resolve(self.engine(), str(missing))
+        self.assertEqual(found.project, "other")
+        self.assertEqual(found.origin, project.ENGINE)
+        self.assertIn("not readable", found.folder_failure)
+        self.assertIsNone(found.engine_failure)
+        # The unreadable folder is not presented as folder-derived at all: it is
+        # not even asked about.
+        self.assertEqual(
+            [call for call in self.calls() if call[:2] == ["session", "--session"]],
+            [],
+        )
 
     def test_the_folder_is_asked_about_before_the_engine(self) -> None:
         self.attach(str(self.place), "acme")
@@ -328,6 +394,39 @@ class ScreenTest(PlaceCase):
         self.assertIn("acme entry point", text)
         self.assertNotIn("open the entry point", text)
 
+    def test_every_project_request_of_the_session_names_the_active_project(self) -> None:
+        self.attach(str(self.place), "acme")
+        self.attach_engine("other")
+        self.clear_calls()
+        self.run_session(
+            [
+                "please look at the work",
+                "plan ship v1",
+                "accept t-1",
+                "rework t-2 the button is dead",
+            ]
+        )
+        scoped = [
+            call
+            for call in self.calls()
+            if call and call[0] in ("say", "plan", "task")
+        ]
+        self.assertTrue(scoped, self.calls())
+        for call in scoped:
+            self.assertIn("--project", call)
+            self.assertEqual(call[call.index("--project") + 1], "acme", call)
+
+    def test_an_installation_request_names_no_project(self) -> None:
+        self.attach(str(self.place), "acme")
+        self.clear_calls()
+        self.run_session(["pause", "resume"])
+        installation = [
+            call for call in self.calls() if call and call[0] in ("pause", "resume")
+        ]
+        self.assertTrue(installation, self.calls())
+        for call in installation:
+            self.assertNotIn("--project", call)
+
     def test_an_engine_project_reads_as_inherited(self) -> None:
         self.attach_engine("other")
         _, text = self.run_session()
@@ -340,6 +439,21 @@ class ScreenTest(PlaceCase):
         self.assertNotIn("acme entry point", text)
         self.assertNotIn("open the entry point", text)
 
+    def test_a_project_selected_by_an_earlier_session_is_not_shown(self) -> None:
+        self.store.save_project("chosen")
+        self.attach(str(self.place), "acme")
+        _, text = self.run_session()
+        self.assertIn("project: acme (from the startup folder)", text)
+        self.assertNotIn("project: chosen", text)
+
+    def test_a_project_selected_by_an_earlier_session_does_not_fill_an_empty_start(
+        self,
+    ) -> None:
+        self.store.save_project("chosen")
+        _, text = self.run_session()
+        self.assertIn("project: none", text)
+        self.assertNotIn("project: chosen", text)
+
     def test_a_source_that_cannot_be_asked_is_stated_on_the_screen(self) -> None:
         os.environ["PLACE_STUB_FAIL"] = "session"
         try:
@@ -350,12 +464,31 @@ class ScreenTest(PlaceCase):
         self.assertIn("the engine is down", text)
         self.assertIn("project: none", text)
 
+    def test_a_folder_that_cannot_be_consulted_leaves_the_engine_project(self) -> None:
+        self.attach_engine("other")
+        os.environ["PLACE_STUB_FAIL_PLACE"] = "1"
+        try:
+            _, text = self.run_session()
+        finally:
+            os.environ.pop("PLACE_STUB_FAIL_PLACE", None)
+        self.assertIn("project: other (inherited from the engine)", text)
+        self.assertIn("the startup folder could not be consulted", text)
+        self.assertIn("the folder cannot be read", text)
+        self.assertNotIn("(from the startup folder)", text)
+
+    def test_a_folder_that_cannot_be_read_leaves_the_engine_project(self) -> None:
+        self.attach_engine("other")
+        _, text = self.run_session(place=self.home / "no-such-folder")
+        self.assertIn("project: other (inherited from the engine)", text)
+        self.assertIn("the startup folder could not be consulted", text)
+        self.assertNotIn("(from the startup folder)", text)
+
     def test_a_switch_during_the_session_replaces_the_resolved_project(self) -> None:
         self.attach(str(self.place), "acme")
         self.clear_calls()
         _, text = self.run_session(["switch to other", "status"])
         self.assertIn("project: acme (from the startup folder)", text)
-        self.assertIn("project: other", text)
+        self.assertIn("project: other (your own selection)", text)
         selected = [call for call in self.calls() if call[:2] == ["use", "other"]]
         self.assertTrue(selected, self.calls())
         later = self.calls()[self.calls().index(selected[0]) + 1:]
@@ -372,38 +505,37 @@ class ScreenTest(PlaceCase):
         switched = [call for call in calls if call[:2] == ["use", "other"]]
         self.assertTrue(switched, calls)
         after = calls[calls.index(switched[0]) + 1:]
-        asked = [
-            call for call in after if call[:1] == ["session"]
-        ]
+        asked = [call for call in after if call[:1] == ["session"]]
         self.assertEqual(
             asked,
             [],
             "the project was resolved again after the owner switched it",
         )
 
-    def test_a_switch_is_remembered_for_the_working_place(self) -> None:
+    def test_a_switch_records_no_working_place(self) -> None:
         self.clear_calls()
         self.run_session(["switch to other"])
-        calls = self.calls()
         recorded = [
             call
-            for call in calls
+            for call in self.calls()
             if call[:2] == ["use", "other"] and "--session" in call
         ]
-        self.assertTrue(recorded, calls)
         self.assertEqual(
-            recorded[0][recorded[0].index("--session") + 1],
-            os.path.realpath(str(self.place)),
+            recorded,
+            [],
+            "the switch was recorded as the project of the working place",
         )
 
-    def test_the_working_place_of_a_previous_switch_is_found_again(self) -> None:
-        self.run_session(["switch to acme"])
-        # A session that carries no selection of its own still finds the
-        # project the place was put in.
-        self.store.path.unlink()
+    def test_a_switch_does_not_decide_a_later_session_in_the_same_place(self) -> None:
+        self.attach(str(self.place), "acme")
+        self.run_session(["switch to other"])
         self.clear_calls()
         _, text = self.run_session()
+        # The restored dialog still shows the switch that was made, but the
+        # session that opens now is on the project of its folder.
         self.assertIn("project: acme (from the startup folder)", text)
+        self.assertNotIn("project: other (inherited from the engine)", text)
+        self.assertNotIn("project: other (from the startup folder)", text)
 
     def test_a_folder_below_an_attached_place_inherits_that_place(self) -> None:
         self.attach(str(self.place), "acme")
@@ -424,7 +556,7 @@ class EngineFailureTest(PlaceCase):
         finally:
             os.environ.pop("PLACE_STUB_FAIL", None)
         self.assertIsNone(resolution.project)
-        self.assertIsNotNone(resolution.failure)
+        self.assertIsNotNone(resolution.engine_failure)
 
     def test_the_resolution_reports_the_engine_error(self) -> None:
         os.environ["PLACE_STUB_FAIL"] = "session"
