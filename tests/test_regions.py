@@ -40,7 +40,7 @@ TASKS = [
     "in progress: t-1 add a login screen",
     "completed 2, last: t-2 write the docs",
 ]
-NO_PROJECT = "project: none selected (the engine uses its own active project)"
+NO_PROJECT = "project: none (neither the startup folder nor the engine names a project)"
 EMPTY_TASKS = "no task in progress, nothing completed and nothing queued"
 NO_PROJECT_TASKS = "no project selected"
 
@@ -168,7 +168,7 @@ class RegionColourTest(unittest.TestCase):
         comp.set_work(list(WORK), [NO_PROJECT])
         comp.set_section([NO_PROJECT_TASKS])
         lines = drawn(comp, 60, 20)
-        project = [row for row in lines if "project: none selected" in row]
+        project = [row for row in lines if "project: none" in row]
         tasks = [row for row in lines if NO_PROJECT_TASKS in row]
         self.assertTrue(project, "\n".join(lines))
         self.assertTrue(tasks, "\n".join(lines))
@@ -309,7 +309,7 @@ class NoColourTest(unittest.TestCase):
         comp.set_work(list(WORK), [NO_PROJECT])
         comp.set_section([NO_PROJECT_TASKS])
         text = "\n".join(drawn(comp, 60, 20))
-        self.assertIn("project: none selected", text)
+        self.assertIn("project: none", text)
         self.assertIn(NO_PROJECT_TASKS, text)
         self.assertNotIn("\x1b", text)
 

@@ -152,7 +152,34 @@ sends a project key only to the commands that take one, and a request that
 cannot be honoured reaches the owner as a stated failure rather than as work
 done for another project.
 
-## 7. The events of one request
+## 7. The project a place is on
+
+The engine keeps its project selection per session, and a session is named with
+`--session <name>`. A session the engine has not seen before selects no project,
+and asking about one selects nothing and changes nothing. The client names a
+session after the working place it runs in, so a project selected in a place
+belongs to that place and to the folders below it.
+
+`forgel session --json`, with or without `--session <name>`, reports the session
+it answered for in the top-level `session` field and the project selected in
+that session in the top-level `project` field: `null` when that session has no
+project selected, and otherwise an object carrying at least the project key in
+`id` and its name in `name`.
+
+```json
+{"ok": true, "kind": "session", "text": "Session local selects acme (acme-1).", "error": "", "session": "local", "project": {"id": "acme-1", "name": "acme"}}
+```
+
+`forgel use <key> [--session <name>]` selects the project in that session and
+answers with the same two fields. A key the engine does not know is a failure
+carrying the engine's own error object, and nothing is selected.
+
+Guaranteed by the engine side: the session a query names is the one it answered
+for, and the project it reports is the one selected in it. Not guaranteed: the
+text of the answer, or the fields the project object carries beyond its key and
+its name.
+
+## 8. The events of one request
 
 A request is answered while the engine works, not only when it ends. Along the
 same channel the engine prints JSON objects for what happens during the
@@ -219,7 +246,7 @@ names no lines the client can read is reported to the owner as a part of the
 proposal that could not be displayed, never as a complete change. A proposal
 carrying no file is no proposal: the client shows no diff and asks nothing.
 
-## 8. Answering a proposal
+## 9. Answering a proposal
 
 The answer travels on the input of the same request that reported the proposal:
 the client writes exactly one JSON object on one line to the request's standard
@@ -240,7 +267,7 @@ the proposal stays unaccepted and the session says what failed and what to do
 next. Leaving the proposal undecided sends no answer at all — the client stops
 the request instead, so the change is never applied.
 
-## 9. Nothing else
+## 10. Nothing else
 
 No other engine interface, mode, input, field or report form is used or
 assumed anywhere in the client or in the project's stand-ins for the engine.

@@ -237,11 +237,11 @@ the display has.
 
 Each sentence is handed to the engine's project agent as one free-form request
 and the agent's answer is shown in the session. The session also shows the
-project it is working on, and reads the task and release state from the engine
-when it opens and after each of your requests, so what a request produced —
-including a change made elsewhere in the meantime — is shown with that request
-and never earlier. While you are not asking anything, the session asks the
-engine for nothing and writes nothing of its own.
+project it is working on and how it found it, and reads the task and release
+state from the engine when it opens and after each of your requests, so what a
+request produced — including a change made elsewhere in the meantime — is shown
+with that request and never earlier. While you are not asking anything, the
+session asks the engine for nothing and writes nothing of its own.
 
 The session summarises the task state beside the input line as one compact
 working-state section of at most two rows, for the project you are working on:
@@ -413,8 +413,10 @@ same output, exit status and `--json` form as before.
 
 Every client command is a thin wrapper over an existing engine command, and
 the engine is always called with `--json`. `<key>` below is the project the
-client session selected with `forgel-code use`; while nothing is selected the
-client passes no `--project` and the engine keeps its own active project.
+client session selected with `forgel-code use`; the interactive session also
+resolves it on its own when it opens, as described under
+[Active project](#active-project). A one-shot command started while nothing was
+selected passes no `--project`, so the engine keeps its own active project.
 
 | Client command | Engine command | Purpose |
 | --- | --- | --- |
@@ -474,16 +476,43 @@ engine that answered: the path configured by `--engine`, `$FORGEL_ENGINE` or
 
 ### Active project
 
-`forgel-code use <key>` hands the key to the engine and, only when the engine
-accepts it, makes it the active project; every project-scoped command then
-passes `--project <key>`. The client attaches the key to the engine command a
-request actually becomes: the client's accept, rework and retry actions are the
-engine's `task` command, so they are scoped through it like any other. The
-commands that act on the installation rather than on a project — `resume`,
-`pause`, `history` and `projects` — take no project key, so the client sends
-none there and the request is never refused as malformed. `forgel-code projects` lists what the engine knows about. Until you
-pick a key no `--project` argument is sent, so the engine's own active project
-is used. Set `FORGEL_CODE_HOME` to move the session file.
+An interactive session decides which project it is on when it opens, so the
+common cases need no selection step:
+
+- a project you selected explicitly is kept and wins over everything else;
+- the project the startup folder is on — the folder you opened the client in,
+  or any folder above it — is used, and the screen states that it came from the
+  startup folder;
+- otherwise the project the engine is currently working on is used, and the
+  screen states that it was inherited from the engine;
+- when neither names a project, the screen says plainly that no project is
+  active and shows no other project's task list or work state in its place.
+
+The folder decides before the engine, so exactly one project is chosen rather
+than whichever source answers first. Once it is determined, that project is the
+single project of the session: the header, the working-state section and the
+task list speak about it, and everything the session asks the engine concerns
+it, so tasks of another project never appear. A project that cannot be
+determined — an engine that cannot be asked, or a startup folder that cannot be
+related to a project — is stated in plain words instead of a project being
+guessed.
+
+`switch to <key>` replaces that project for the rest of the session, and the
+folder and the engine never overwrite it afterwards. Selecting a project inside
+a working place records that project for the place in the engine, so the next
+session started in that folder, or in a folder below it, finds it as the
+folder's project.
+
+Every project-scoped command then passes `--project <key>`. The client attaches
+the key to the engine command a request actually becomes: the client's accept,
+rework and retry actions are the engine's `task` command, so they are scoped
+through it like any other. The commands that act on the installation rather
+than on a project — `resume`, `pause`, `history` and `projects` — take no
+project key, so the client sends none there and the request is never refused as
+malformed. `forgel-code projects` lists what the engine knows about.
+`forgel-code use <key>` selects a project for the one-shot commands as well,
+and they keep sending `--project <key>` until another key is selected. Set
+`FORGEL_CODE_HOME` to move the session file.
 
 ### Engine calls and the daemon
 

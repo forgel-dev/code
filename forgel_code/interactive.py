@@ -24,6 +24,14 @@ from . import __version__, commands, compat, markup, stream
 from .editor import Composer
 from .engine import Engine, EngineError
 from .keys import Key, KeyDecoder
+from .project import (
+    ENGINE,
+    FOLDER,
+    SELECTION,
+    UNKNOWN,
+    remember_place,
+    resolve as resolve_project,
+)
 from .render import render_human
 from .screen import (
     ACTION,
@@ -1503,11 +1511,29 @@ MESSAGES = {
         "fr": "projet : %s",
         "es": "proyecto: %s",
     },
+    "project_from_folder": {
+        "en": "project: %s (from the startup folder)",
+        "ru": "проект: %s (из папки запуска)",
+        "fr": "projet : %s (depuis le dossier de démarrage)",
+        "es": "proyecto: %s (desde la carpeta de inicio)",
+    },
+    "project_inherited": {
+        "en": "project: %s (inherited from the engine)",
+        "ru": "проект: %s (получен от движка)",
+        "fr": "projet : %s (hérité du moteur)",
+        "es": "proyecto: %s (heredado del motor)",
+    },
     "project_none": {
-        "en": "project: none selected (the engine uses its own active project)",
-        "ru": "проект: не выбран (движок использует свой активный проект)",
-        "fr": "projet : aucun sélectionné (le moteur utilise son propre projet actif)",
-        "es": "proyecto: ninguno seleccionado (el motor usa su propio proyecto activo)",
+        "en": "project: none (neither the startup folder nor the engine names a project)",
+        "ru": "проект: нет (ни папка запуска, ни движок не называют проект)",
+        "fr": "projet : aucun (ni le dossier de démarrage ni le moteur n'en nomme un)",
+        "es": "proyecto: ninguno (ni la carpeta de inicio ni el motor nombran un proyecto)",
+    },
+    "project_unknown": {
+        "en": "the active project could not be determined: %s",
+        "ru": "не удалось определить активный проект: %s",
+        "fr": "le projet actif n'a pas pu être déterminé : %s",
+        "es": "no se pudo determinar el proyecto activo: %s",
     },
     "tasks": {
         "en": "tasks:",
@@ -3019,6 +3045,11 @@ class InteractiveSession:
         )
         self.stopped = False
         self.project: Optional[str] = store.project() if store.selected() else None
+        # How the project was determined: an explicit selection the owner made,
+        # the startup folder, or the engine. A session that could not determine
+        # it from any source states that plainly instead of guessing.
+        self.origin = SELECTION if self.project else UNKNOWN
+        self.project_failure: Optional[str] = None
         self.lang = "en"
         # The language of the last accepted message: a message without a
         # signal of its own keeps it even while an earlier answer still runs.
@@ -3267,9 +3298,41 @@ class InteractiveSession:
         self.paint()
 
     def project_line(self) -> str:
+        """The project the session is on, and how it was determined.
+
+        A project taken from the startup folder and one inherited from the
+        engine read differently, so the owner can tell why this project is
+        shown; a project the owner selected explicitly keeps its plain wording.
+        A session with no project says so instead of naming any project.
+        """
         if self.project:
+            if self.origin == FOLDER:
+                return _message("project_from_folder", self.lang) % self.project
+            if self.origin == ENGINE:
+                return _message("project_inherited", self.lang) % self.project
             return _message("project", self.lang) % self.project
         return _message("project_none", self.lang)
+
+    def resolve_active_project(self) -> None:
+        """Decide the session's project once, before the first screen appears.
+
+        The project is resolved when the session opens and never again, so an
+        explicit switch the owner makes later is not overwritten by the folder
+        or by the engine. A source that could not be asked is kept and stated.
+        """
+        if self.stopped or not self.engine_ready:
+            return
+        selected = self.project if self.store.selected() else None
+        resolution = resolve_project(self.engine, self.place, selected)
+        self.project = resolution.project
+        self.origin = resolution.origin
+        self.project_failure = resolution.failure
+        # The state kept for the previous project belongs to that project, so
+        # the section is drawn again for the project the session is now on.
+        self.last_state = None
+        self.state_journal = []
+        self.section = []
+        self.sync_work()
 
     def show_failure(self, exc: EngineError) -> None:
         """State the failure in the owner's language, quoting the engine."""
@@ -4014,6 +4077,10 @@ class InteractiveSession:
             return
         self.store.save_project(key)
         self.project = key
+        # The choice the owner made is the project from now on; the folder and
+        # the engine never overwrite it afterwards.
+        self.origin = SELECTION
+        remember_place(self.engine, self.place, key)
         self.last_state = None
         self.state_journal = []
         self.section = []
@@ -4121,15 +4188,25 @@ class InteractiveSession:
     def run(self) -> int:
         """Open the interactive session and keep it open until the owner leaves."""
         self.terminal.enter()
+        # The project of the session is decided before the first screen is
+        # drawn, so the header, the working-state section and the task list
+        # speak about it from the session's first moment and no command has to
+        # be issued first.
+        self.resolve_active_project()
         if self.startup_failure:
             # An engine that is missing, too old, refusing, slow or unreadable
             # does not close the session: what happened and what to do next is
             # stated, and the next message is accepted as usual.
             self.notice(redact(self.startup_failure), state=FAILED)
             self.startup_failure = None
-        # The input line is drawn before the engine is asked anything, so the
-        # session takes a typed character from its first moment and its first
-        # screen never waits for the engine to be ready.
+        if self.project_failure:
+            # A source that could not be asked is stated plainly instead of a
+            # project being guessed in its place.
+            self.notice(
+                _message("project_unknown", self.lang) % self.project_failure
+            )
+        # The first screen carries the project the session is on, which was
+        # decided above, so the input line is drawn in the place it belongs to.
         self.paint()
         # One runtime works the queue: make sure a daemon is there for the
         # work this session will ask for. The engine holds the single lock,

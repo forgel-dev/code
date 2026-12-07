@@ -25,8 +25,8 @@ class Session:
     """A tiny key/value store with the active project key.
 
     A project only counts as selected once ``forgel-code use <key>`` has handed
-    the key to the engine and the engine accepted it. Until then the client
-    leaves the project choice to the engine's own active project.
+    the key to the engine and the engine accepted it. Until then a session
+    resolves the project itself when it opens.
     """
 
     def __init__(self, path: Optional[Path] = None) -> None:
