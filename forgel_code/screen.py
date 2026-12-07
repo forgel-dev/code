@@ -106,8 +106,13 @@ def cell_width(text: str) -> int:
     return total
 
 
-def _cell_pieces(line: str, room: int) -> List[Tuple[int, str]]:
-    """Split one line into rows of at most ``room`` cells, keeping characters whole."""
+def cell_rows(line: str, width: int) -> List[Tuple[int, str]]:
+    """Split one line into its rows, each with where it starts.
+
+    A row holds at most ``width`` cells and a character is never split, so a
+    wide character that does not fit starts the next row.
+    """
+    room = max(1, width)
     pieces: List[Tuple[int, str]] = []
     start = 0
     used = 0
@@ -124,7 +129,7 @@ def _cell_pieces(line: str, room: int) -> List[Tuple[int, str]]:
 
 def wrap_line(line: str, width: int) -> List[str]:
     """One line of text as the rows it takes on a display ``width`` cells wide."""
-    return [piece for _start, piece in _cell_pieces(line, max(1, width))]
+    return [piece for _start, piece in cell_rows(line, width)]
 
 
 def plain_lines(text: str, width: int) -> List[str]:
@@ -133,6 +138,12 @@ def plain_lines(text: str, width: int) -> List[str]:
     for line in text.split("\n"):
         out.extend(wrap_line(line, width))
     return out
+
+
+def input_room(width: int, prompt: str) -> int:
+    """The cells one drawn row of the input window gives the message it shows."""
+    inner = max(1, width - INPUT_MARGIN)
+    return max(1, inner - cell_width(prompt))
 
 
 def shorten(text: str, room: int) -> str:
@@ -1038,14 +1049,14 @@ class Composition:
         coloured = self.coloured()
         prompt_width = cell_width(prompt)
         inner = max(1, width - INPUT_MARGIN)
-        room = max(1, inner - prompt_width)
+        room = input_room(width, prompt)
         rows_of_text: List[str] = []
         caret_row = 0
         caret_column = 0
         offset = 0
         row_count = 0
         for line in text.split("\n"):
-            pieces = _cell_pieces(line, room)
+            pieces = cell_rows(line, room)
             if 0 <= caret - offset <= len(line):
                 for index, (start, piece) in enumerate(pieces):
                     if caret < offset + start + len(piece):

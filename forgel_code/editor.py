@@ -3,15 +3,17 @@
 The composer holds the text the owner is writing, the caret inside it and the
 messages already submitted. Text has no length limit; a caret moves anywhere,
 including the start and the end of a line and the boundary of a word, and every
-edit takes effect at the caret. Submitted messages are recalled from the
-history, edited and submitted again.
+edit takes effect at the caret. A long line is drawn over several rows, and the
+caret moves over those rows as the owner sees them. Submitted messages are
+recalled from the history, edited and submitted again.
 """
 
 from __future__ import annotations
 
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from .keys import Key
+from .screen import cell_rows, cell_width
 
 WORD_CHARACTERS = frozenset(
     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
@@ -24,13 +26,29 @@ def _is_word(character: str) -> bool:
     )
 
 
+def _fitting(piece: str, column: int) -> int:
+    """How many characters of ``piece`` the first ``column`` of its cells hold."""
+    used = 0
+    for index, character in enumerate(piece):
+        size = cell_width(character)
+        if used + size > column:
+            return index
+        used += size
+    return len(piece)
+
+
 class Composer:
     """The text being composed, its caret and the messages already sent."""
 
-    def __init__(self, history: Optional[List[str]] = None) -> None:
+    def __init__(
+        self, history: Optional[List[str]] = None, width: Optional[int] = None
+    ) -> None:
         self.lines: List[str] = [""]
         self.row = 0
         self.col = 0
+        # The cells one drawn row of the input window gives the message; while
+        # it is unset a typed line is drawn as one row.
+        self.width = width
         self.history: List[str] = list(history or [])
         # The text that was being composed before the history was entered.
         self.draft: str = ""
@@ -104,20 +122,73 @@ class Composer:
             self.col = 0
 
     def up(self) -> bool:
-        """Move the caret one line up; ``False`` when it is on the first."""
-        if self.row == 0:
+        """Move the caret one drawn row up; ``False`` when it cannot move.
+
+        The rows are the ones the input window draws, so a long line that wraps
+        over several rows is walked as the owner sees it. On the first row of a
+        message drawn over several rows the caret goes to the start of the text
+        and stays inside the message; on a message drawn as one row it cannot
+        move, so the history is reachable from there.
+        """
+        rows = self._rows()
+        index, column = self._place(rows)
+        if index > 0:
+            self._land(rows, index - 1, column)
+            return True
+        if len(rows) == 1:
             return False
-        self.row -= 1
-        self.col = min(self.col, len(self.lines[self.row]))
+        self.row = 0
+        self.col = 0
         return True
 
     def down(self) -> bool:
-        """Move the caret one line down; ``False`` when it is on the last."""
-        if self.row >= len(self.lines) - 1:
+        """Move the caret one drawn row down; ``False`` when it cannot move.
+
+        The last row of a message drawn over several rows puts the caret at the
+        end of the text, and a message drawn as one row leaves the caret where
+        it is, so the history is reachable from there.
+        """
+        rows = self._rows()
+        index, column = self._place(rows)
+        if index < len(rows) - 1:
+            self._land(rows, index + 1, column)
+            return True
+        if len(rows) == 1:
             return False
-        self.row += 1
-        self.col = min(self.col, len(self.lines[self.row]))
+        self.row = len(self.lines) - 1
+        self.col = len(self.lines[-1])
         return True
+
+    def _rows(self) -> List[Tuple[int, int, str]]:
+        """Every row the message is drawn in: its line, its start and its text."""
+        rows: List[Tuple[int, int, str]] = []
+        for index, line in enumerate(self.lines):
+            pieces = (
+                [(0, line)]
+                if self.width is None
+                else cell_rows(line, self.width)
+            )
+            rows.extend((index, start, piece) for start, piece in pieces)
+        return rows
+
+    def _place(self, rows: List[Tuple[int, int, str]]) -> Tuple[int, int]:
+        """The row of ``rows`` the caret is drawn on, and its column in cells."""
+        place = (0, 0)
+        for index, (line, start, piece) in enumerate(rows):
+            if line != self.row:
+                continue
+            place = (index, cell_width(piece[:max(0, self.col - start)]))
+            if self.col < start + len(piece):
+                break
+        return place
+
+    def _land(
+        self, rows: List[Tuple[int, int, str]], index: int, column: int
+    ) -> None:
+        """Put the caret on ``rows[index]`` at ``column`` cells, as far as it goes."""
+        line, start, piece = rows[index]
+        self.row = line
+        self.col = start + _fitting(piece, column)
 
     def home(self) -> None:
         self.col = 0
@@ -261,9 +332,9 @@ class Composer:
     def handle(self, key: Key) -> Optional[str]:
         """Apply one key; ``submit`` and ``leave`` are the session's to act on.
 
-        A plain Up or Down moves the caret inside a multiline message and
-        recalls a submitted message while the message is one line, so the
-        history is reachable without a separate key.
+        A plain Up or Down moves the caret over the rows the message is drawn
+        in and recalls a submitted message while the message is drawn as a
+        single row, so the history is reachable without a separate key.
         """
         name = key.name
         if name == "char":

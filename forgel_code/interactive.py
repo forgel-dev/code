@@ -48,6 +48,7 @@ from .screen import (
     LogPainter,
     ScreenPainter,
     cell_width,
+    input_room,
     plain_lines,
 )
 from .session import Session
@@ -3997,9 +3998,23 @@ class InteractiveSession:
             if text.strip():
                 self.submit(text)
             return
+        self.fit_composer()
         if self.composer.handle(key) == "leave":
             self.leave_requested = True
         self.paint()
+
+    def fit_composer(self) -> None:
+        """Let the caret move over the rows the input window draws.
+
+        The width is the one the window draws the message with, read at the
+        keystroke, so a message that wraps over several rows is navigated as the
+        owner sees it and a redrawn window is followed at once. A surface that
+        draws no window leaves the message as the lines it was typed in.
+        """
+        if not self.terminal.is_tty():
+            return
+        width, _height = self.terminal.size()
+        self.composer.width = input_room(width, PROMPT)
 
     def show_details(self) -> None:
         """Show the whole of what the turn above shortened, once.

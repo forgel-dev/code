@@ -222,8 +222,10 @@ The prompt is a normal line editor: every character you type appears in the
 input line as you press it, whatever the session is doing — an answer arriving,
 a slow or failing engine, a notice, a redrawn screen — and the line you are
 writing is never taken away from you by anything the session shows. The arrow
-keys move the caret and recall earlier messages, editing works anywhere in the
-line or word, a message may span several lines, and a pasted block keeps its
+keys move the caret, over the rows a long line is drawn in as well as between
+lines, and recall earlier messages while what you are writing fits on one row.
+Editing works anywhere in the line or word, a message may span several lines,
+and a pasted block keeps its
 text without a practical length limit. The answer appears in the scrollback
 area while it is being written, so the prompt stays live: you can keep reading,
 scroll, type the next message or interrupt the run from the keyboard. A message

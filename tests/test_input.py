@@ -130,6 +130,113 @@ class EditorTest(unittest.TestCase):
         self.assertEqual(composer.text(), "日本語")
 
 
+class DrawnRowsTest(unittest.TestCase):
+    """Up and Down walk the rows a long message is drawn in, not its lines."""
+
+    def composer(self, text: str, width: int = 10, history=None) -> Composer:
+        composer = Composer(history=history, width=width)
+        composer.insert(text)
+        return composer
+
+    def walked(self, composer: Composer, key: str, times: int):
+        """Where the caret stands after pressing ``key`` ``times`` times."""
+        seen = [composer.caret()]
+        for _ in range(times):
+            composer.handle(Key(key))
+            seen.append(composer.caret())
+        return seen
+
+    def test_down_walks_every_drawn_row_and_reaches_the_end(self) -> None:
+        text = "abcdefghijklmnopqrstuvwxyz"
+        composer = self.composer(text)
+        composer.handle(Key("home"))
+        self.assertEqual(
+            self.walked(composer, "down", 4), [0, 10, 20, len(text), len(text)]
+        )
+        self.assertEqual(self.walked(composer, "up", 5), [len(text), 16, 6, 0, 0, 0])
+
+    def test_the_text_past_the_wrap_can_be_reached_and_edited(self) -> None:
+        composer = self.composer("abcdefghijklmnopqrst")
+        composer.handle(Key("home"))
+        composer.handle(Key("down"))
+        self.assertEqual(composer.caret(), 10)
+        composer.handle(Key("char", "X"))
+        self.assertEqual(composer.text(), "abcdefghijXklmnopqrst")
+        self.assertEqual(composer.caret(), 11)
+
+    def test_down_on_the_last_row_reaches_the_end_and_typing_appends_there(self) -> None:
+        composer = self.composer("abcdefghijklmnopqrst")
+        composer.handle(Key("home"))
+        composer.handle(Key("down"))
+        composer.handle(Key("down"))
+        self.assertEqual(composer.caret(), 20)
+        composer.handle(Key("char", "!"))
+        self.assertEqual(composer.text(), "abcdefghijklmnopqrst!")
+
+    def test_the_horizontal_place_is_kept_and_clamped_to_a_shorter_row(self) -> None:
+        composer = self.composer("abcdefghijklmnopqrst")
+        composer.handle(Key("home"))
+        for _ in range(7):
+            composer.handle(Key("right"))
+        self.assertEqual(self.walked(composer, "down", 1), [7, 17])
+        self.assertEqual(self.walked(composer, "up", 1), [17, 7])
+        # The last row holds four characters, so the caret stops at its end.
+        composer = self.composer("abcdefghijklmn")
+        composer.handle(Key("home"))
+        for _ in range(7):
+            composer.handle(Key("right"))
+        self.assertEqual(self.walked(composer, "down", 1), [7, 14])
+
+    def test_moving_inside_a_wrapped_message_never_recalls_a_message(self) -> None:
+        text = "a draft that is longer than one drawn row"
+        composer = self.composer(text, history=["an earlier message"])
+        # The caret walks up to the first row without the message changing.
+        while composer.caret() != 0:
+            composer.handle(Key("up"))
+            self.assertEqual(composer.text(), text)
+        composer.handle(Key("up"))
+        self.assertEqual(composer.text(), text)
+        self.assertEqual(composer.caret(), 0)
+        # Down from the last row reaches the end and keeps the message too.
+        for _ in range(6):
+            composer.handle(Key("down"))
+            self.assertEqual(composer.text(), text)
+        self.assertEqual(composer.caret(), len(text))
+
+    def test_a_message_drawn_as_one_row_still_recalls_the_history(self) -> None:
+        composer = self.composer(
+            "a short draft", width=20, history=["an earlier message"]
+        )
+        composer.handle(Key("up"))
+        self.assertEqual(composer.text(), "an earlier message")
+        composer.handle(Key("down"))
+        self.assertEqual(composer.text(), "a short draft")
+
+    def test_a_redrawn_window_is_followed_at_once(self) -> None:
+        text = "x" * 25
+        composer = self.composer(text)
+        composer.handle(Key("home"))
+        composer.width = 5
+        self.assertEqual(self.walked(composer, "down", 5), [0, 5, 10, 15, 20, 25])
+        self.assertEqual(self.walked(composer, "up", 5), [25, 20, 15, 10, 5, 0])
+        # At the width where the whole message is one row, the history is back.
+        composer.history = ["an earlier message"]
+        composer.width = 25
+        composer.handle(Key("up"))
+        self.assertEqual(composer.text(), "an earlier message")
+
+    def test_a_wide_character_is_never_split_by_the_caret(self) -> None:
+        composer = self.composer("abcdef\n日本", width=4)
+        for _ in range(3):
+            composer.handle(Key("up"))
+        self.assertEqual(composer.caret(), 0)
+        for _ in range(3):
+            composer.handle(Key("right"))
+        self.assertEqual(self.walked(composer, "down", 2), [3, 6, 8])
+        composer.handle(Key("char", "x"))
+        self.assertEqual(composer.text(), "abcdef\n日x本")
+
+
 class ScreenInputTest(unittest.TestCase):
     def test_the_caret_column_counts_display_cells(self) -> None:
         comp = composition()
@@ -177,6 +284,25 @@ class ScreenInputTest(unittest.TestCase):
         lines, cursor = comp.frame(30, 16, text, PROMPT, text.index("second") + 6)
         self.assertIn("second line", "\n".join(lines))
         self.assertLess(cursor[0], len(lines))
+
+    def test_the_drawn_rows_hold_the_width_the_window_gives_them(self) -> None:
+        comp = composition()
+        width = 31
+        room = screen.input_room(width, PROMPT)
+        text = "".join(str(index % 10) for index in range(room * 3))
+        lines, _cursor = comp.input_lines(width, text, PROMPT, 0)
+        rows = lines[1:-1]
+        self.assertEqual(len(rows), 3)
+        for index, row in enumerate(rows):
+            head = PROMPT if index == 0 else " " * len(PROMPT)
+            self.assertTrue(
+                row.startswith(
+                    screen.INPUT_SIDE + " " + head + text[index * room:(index + 1) * room]
+                ),
+                row,
+            )
+        self.assertEqual([len(piece) for _start, piece in screen.cell_rows(text, room)],
+                         [room, room, room])
 
     def test_a_small_display_keeps_the_frame_and_the_caret_inside(self) -> None:
         comp = composition()
