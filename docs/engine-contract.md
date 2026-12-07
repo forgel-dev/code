@@ -145,7 +145,8 @@ engine accepts that option for `say`, `status`, `tasks`, `task`, `plan` and
 `session`; `use` takes the selected key as its own positional argument.
 
 The commands that act on the installation rather than on a project — `resume`,
-`pause`, `history`, `projects` and `daemon` — take no project key. The engine
+`pause`, `history`, `projects`, `active`, `project-for` and `daemon` — take no
+project key. The engine
 refuses an option a command does not declare as a usage error: a non-zero exit
 status, a message on standard error and no answer object. The client therefore
 sends a project key only to the commands that take one, and a request that
@@ -154,23 +155,39 @@ done for another project.
 
 ## 7. The project a working place is on
 
-The engine reports which project owns a working place. A place inside a
-repository attached to a project belongs to that project — the place itself or
-any folder above it — and a place no attached repository contains belongs to
-none. The answer depends only on the repositories attached to projects: a
-project selected earlier in a session, in a place or through another channel
-never decides it, and asking about a place selects nothing and changes nothing.
+The engine answers two project questions independently of each other: which
+project owns a working place, and which project holds the engine's current work.
+Reading either answer selects nothing and changes nothing.
 
-`forgel session --json --session <place>` asks about one working place, which the
-client names by its canonical path. `forgel session --json`, without a place,
-reports the project the engine is currently working on. Both report the place or
-session they answered for in the top-level `session` field and their project in
-the top-level `project` field: `null` when that place or session has no project,
-and otherwise an object carrying at least the project key in `id` and its name
-in `name`.
+A project owns a working place when one of the repositories attached to it
+contains that folder — the folder itself or any folder below it. Where several
+attached repositories contain the same folder, the innermost one decides. A
+place no attached repository contains belongs to none. The answer depends only
+on the repositories attached to projects: a project selected earlier in a
+session, in a place or through another channel never decides it, and asking
+about a place selects nothing and changes nothing.
+
+`forgel project-for <folder> --json` asks which project owns a working place,
+which the client names by the startup folder's absolute path. Its answer is the
+usual envelope with the project in the top-level `project` field: `null` when no
+attached repository contains the folder, and otherwise an object carrying at
+least the project key in `id` and its name in `name`. The top-level `folder`
+field repeats the folder asked about.
 
 ```json
-{"ok": true, "kind": "session", "text": "Session /work/acme selects acme (acme-1).", "error": "", "session": "/work/acme", "project": {"id": "acme-1", "name": "acme"}}
+{"ok": true, "kind": "project_for", "text": "Folder /work/acme belongs to acme (acme-1).", "error": "", "folder": "/work/acme", "project": {"id": "acme-1", "name": "acme"}}
+```
+
+A folder that is missing or cannot be read is a failure: non-zero exit status and
+an answer carrying `"ok": false` with the reason in its top-level `error`, or the
+reason on standard error. It is never reported as a folder no project owns.
+
+`forgel active --json` asks which project holds the engine's current work. Its
+answer carries the same top-level `project` field: `null` when no project is
+active, and otherwise the project object.
+
+```json
+{"ok": true, "kind": "active", "text": "The engine is working on acme (acme-1).", "error": "", "project": {"id": "acme-1", "name": "acme"}}
 ```
 
 `forgel use <key> [--session <name>]` selects the project in that session, shared
@@ -179,15 +196,14 @@ key the engine does not know is a failure carrying the engine's own error object
 and nothing is selected. A selection made this way never decides the project of a
 working place.
 
-The report of a place's project is provided from engine version 0.5.0-alpha.1
-on. An engine without it reports no project for a place, and the session then
-uses the project the engine is currently working on instead of a project
-remembered from anywhere.
+Both reports are provided from engine version 0.5.0-alpha.1 on. An engine
+without them fails both questions, and the session then reports that the project
+could not be determined instead of using a project remembered from anywhere.
 
-Guaranteed by the engine side: the place or session a query names is the one it
-answered for, the project reported for a place is the project that owns it
-independently of any earlier selection, and the project reported without a place
-is the one the engine is currently working on. Not guaranteed: the text of the
+Guaranteed by the engine side: the folder a query names is the one it answered
+for, the project reported for a folder is the project that owns it independently
+of any earlier selection, and the project reported without a folder is the one
+whose work the engine is currently advancing. Not guaranteed: the text of the
 answer, or the fields the project object carries beyond its key and its name.
 
 ## 8. The events of one request

@@ -73,14 +73,17 @@ STUB_ENGINE = textwrap.dedent(
     command = argv[0] if argv else ""
     if command == "version":
         payload = {"ok": True, "kind": "version", "text": "0.4.0", "version": "0.4.0"}
-    elif command == "session":
+    elif command == "project-for":
         project = os.environ.get("SECTION_STUB_PROJECT") or ""
         payload = {
             "ok": True,
-            "kind": "session",
-            "text": "session",
+            "kind": "project_for",
+            "text": "folder",
+            "folder": argv[1] if len(argv) > 1 else "",
             "project": {"id": project, "name": project} if project else None,
         }
+    elif command == "active":
+        payload = {"ok": True, "kind": "active", "text": "active", "project": None}
     elif command == "say":
         payload = {"ok": True, "reply": "the agent answered"}
     elif command == "use":

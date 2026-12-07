@@ -499,10 +499,10 @@ established — the engine cannot be asked or names none, and the startup folder
 names none either — is stated in plain words instead of a project being guessed.
 When only the startup folder cannot be consulted, the project the engine is
 currently working on is used and the screen states that the folder could not be
-consulted instead of presenting the project as folder-derived. The project of a
-working place is reported by the engine; an engine that predates that report
-names no project for a folder, and the session then inherits the project the
-engine is working on.
+consulted instead of presenting the project as folder-derived. Both answers are
+reported by the engine from the version that reports them; an engine that cannot
+answer them leaves the project undetermined instead of falling back to a project
+remembered from anywhere.
 
 `switch to <key>` replaces that project for the rest of the session, and the top
 of the screen then shows the switched project as your own selection. The switch

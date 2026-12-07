@@ -51,14 +51,17 @@ STUB_ENGINE = textwrap.dedent(
                 ]
             },
         }
-    elif command == "session" and os.environ.get("SESSION_STUB_PROJECT"):
+    elif command == "project-for" and os.environ.get("SESSION_STUB_PROJECT"):
         selected = os.environ["SESSION_STUB_PROJECT"]
         payload = {
             "ok": True,
-            "kind": "session",
-            "text": "session",
+            "kind": "project_for",
+            "text": "folder",
+            "folder": argv[1] if len(argv) > 1 else "",
             "project": {"id": selected, "name": selected},
         }
+    elif command == "active":
+        payload = {"ok": True, "kind": "active", "text": "active", "project": None}
     elif command == "use" and os.environ.get("SESSION_STUB_REJECT_USE"):
         payload = {
             "ok": False,
