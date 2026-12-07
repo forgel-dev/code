@@ -19,7 +19,12 @@ has to see, and fails when any of them is withdrawn:
   session: the resume is accepted, everything shown as resumed state is that
   project's, no invalid-request rejection appears anywhere in the session, and
   a resume the engine refuses is stated in plain words while the session stays
-  usable and the terminal is given back as it was found.
+  usable and the terminal is given back as it was found;
+* the running work and its progress: the task being worked on and the stage a
+  release has reached are named in the working-state section while the request
+  runs, follow the work as it moves, keep the section in its place and its two
+  rows, and settle on the outcome the work reached — while scrolling and typing
+  keep writing nothing outside that section and the input line.
 
 The client under test is the copy the real ``install.sh`` installed for ordinary
 use. It is started by name from a working place unrelated to the source tree, on
@@ -72,6 +77,26 @@ FENCE_OPEN = "┌"
 FENCE_CLOSE = "└"
 TABLE_BAR = "│"
 TABLE_CROSS = "┼"
+
+# The keys a reader of the screen uses: the terminal pages and the session's own
+# interrupt.
+PAGE_UP = "\x1b[5~"
+PAGE_DOWN = "\x1b[6~"
+INTERRUPT = "\x1b"
+
+# How the working-state section begins a row, whatever it is saying.
+SECTION_PREFIXES = (
+    "in progress: ",
+    "completed ",
+    "queued ",
+    "release stage: ",
+    "no task in progress",
+    "no project selected",
+    "failed: ",
+    "interrupted: ",
+    "the work failed",
+    "the work was interrupted",
+)
 
 # How long the proof waits for one visible step before it fails.
 WAIT = 60.0
@@ -256,6 +281,7 @@ class WholeSessionProofTest(InstalledCase):
         self.say_log = observation / "say.log"
         self.answer_log = observation / "answer.log"
         self.open_marker = observation / "still-answering"
+        self.live_state = observation / "live.json"
         self.addCleanup(lambda: self.open_marker.unlink(missing_ok=True))
         # The working place holds a file a rejected proposal would change.
         (self.workplace / "notes.md").write_text("the old note\n", encoding="utf-8")
@@ -277,6 +303,7 @@ class WholeSessionProofTest(InstalledCase):
                 "DELIVERY_SAY_LOG": str(self.say_log),
                 "DELIVERY_ANSWER_LOG": str(self.answer_log),
                 "DELIVERY_OPEN_MARKER": str(self.open_marker),
+                "DELIVERY_LIVE_STATE": str(self.live_state),
                 "DELIVERY_APPLY_ROOT": str(self.workplace),
             }
         )
@@ -331,6 +358,46 @@ class WholeSessionProofTest(InstalledCase):
 
     def decisions(self):
         return _record(self.answer_log)
+
+    # -- reading the screen ----------------------------------------------
+
+    def parts(self, shown: str):
+        """The screen as its journal, its section rows and its input row.
+
+        The section stands directly above the framed input window, so what the
+        section says is read from the rows that touch that frame; everything
+        above them is the journal.
+        """
+        rows = [row.rstrip() for row in shown.split("\n")]
+        top = len(rows)
+        for index in range(len(rows) - 1, -1, -1):
+            if rows[index].startswith(screen.INPUT_TOP_LEFT):
+                top = index
+                break
+        index = top - 1
+        section = []
+        while index >= 0 and rows[index].startswith(SECTION_PREFIXES):
+            section.insert(0, rows[index])
+            index -= 1
+        input_row = rows[top + 1] if top + 1 < len(rows) else ""
+        return rows[: index + 1], section, input_row
+
+    def section(self, shown: str):
+        return self.parts(shown)[1]
+
+    def wait_for_section(self, session, *fragments: str) -> str:
+        """The screen once the section says all of ``fragments``."""
+        return session.wait_for(
+            lambda shown: any(
+                all(fragment in row for fragment in fragments)
+                for row in self.section(shown)
+            ),
+            "the working-state section never said: %s" % ", ".join(fragments),
+        )
+
+    def assert_compact(self, shown: str, where: str) -> None:
+        section = self.section(shown)
+        self.assertLessEqual(len(section), 2, "%s:\n%s" % (where, shown))
 
     # -- the proof -------------------------------------------------------
 
@@ -721,6 +788,165 @@ class WholeSessionProofTest(InstalledCase):
         plain.type_line("exit")
         self.assertEqual(plain.wait(), 0)
         self.leaves_the_terminal_as_it_found_it(plain)
+
+    def test_the_running_work_and_its_progress_are_shown_live(self) -> None:
+        """One session watches its work and a release move while they happen."""
+        session = self.start_session(self.workplace)
+        # The owner puts the session in the project whose work is watched, from
+        # the session's own input line.
+        session.type_line("use acme")
+        session.wait_for(
+            lambda shown: "project: acme" in " ".join(shown.split()),
+            "the session never showed the selected project",
+        )
+
+        # -- a release whose stage advances while it runs -----------------
+        session.type_line("run the release")
+        audit = self.wait_for_section(session, "release stage: audit")
+        self.assertTrue(
+            self.open_marker.exists(),
+            "the stage the release reached was only shown once it had ended",
+        )
+        self.assert_compact(audit, "the section grew while a release ran")
+        journal, section, _input = self.parts(audit)
+        self.assertIn("release stage: audit", section[0])
+
+        finalize = self.wait_for_section(session, "release stage: finalize")
+        self.assert_compact(finalize, "the section grew while a release ran")
+        self.assertNotIn(
+            "release stage: audit",
+            finalize,
+            "the stage the release left behind stayed on the screen",
+        )
+        self.assertEqual(
+            self.parts(finalize)[0],
+            journal,
+            "the progress of the release was written outside its section",
+        )
+
+        publishing = self.wait_for_section(session, "release stage: publish")
+        self.assert_compact(publishing, "the section grew while a release ran")
+        self.assertNotIn("release stage: audit", publishing)
+        self.assertNotIn("release stage: finalize", publishing)
+        self.assertEqual(
+            self.parts(publishing)[0],
+            journal,
+            "the progress of the release was written outside its section",
+        )
+
+        settled = session.wait_for(
+            lambda shown: "The release is published." in shown
+            and not any("release stage:" in row for row in self.section(shown)),
+            "the section never settled once the release had ended",
+        )
+        self.assert_compact(settled, "the section grew after the release ended")
+
+        # -- the task being worked on moves, while the owner keeps typing --
+        session.type_line("move the work")
+        session.wait_for(
+            lambda _shown: self.open_marker.exists(),
+            "the request never reached the agent",
+        )
+        for character in "notes":
+            session.send(character)
+        typed = session.wait_for(
+            lambda shown: any(
+                line.startswith(screen.INPUT_SIDE + " " + PROMPT + "notes")
+                for line in shown.split("\n")
+            ),
+            "characters typed while the work ran never appeared in the input line",
+        )
+        self.assertTrue(
+            self.open_marker.exists(),
+            "typing was only possible once the work had ended",
+        )
+        first = self.wait_for_section(session, "in progress: a-1 acme entry point")
+        self.assertTrue(
+            self.open_marker.exists(),
+            "the task in progress was only shown once the work had ended",
+        )
+        self.assert_compact(first, "the section grew while work ran")
+        journal, section, input_row = self.parts(first)
+        self.assertTrue(section[0].startswith("in progress: a-1"), section)
+        self.assertIn("notes", input_row)
+        self.assertEqual(self.parts(typed)[2], input_row)
+
+        second = self.wait_for_section(session, "in progress: a-3 acme release notes")
+        self.assert_compact(second, "the section grew while work ran")
+        journal_after, section_after, input_after = self.parts(second)
+        self.assertTrue(section_after[0].startswith("in progress: a-3"), section_after)
+        self.assertIn("completed 2, last: a-2 acme settings", section_after[1])
+        self.assertNotIn("in progress: a-1", second)
+        self.assertEqual(
+            input_after, input_row, "the progress took away the text being typed"
+        )
+        self.assertIn("notes", input_after)
+        self.assertEqual(
+            journal_after,
+            journal,
+            "the progress of the work was written outside its section",
+        )
+
+        # -- a long request: scrolling writes nothing, and it settles ------
+        session.type_line("wait for the lock")
+        session.wait_for(
+            lambda _shown: self.open_marker.exists(),
+            "the request never reached the agent",
+        )
+        waiting = self.wait_for_section(session, "in progress: a-1 acme entry point")
+        self.assert_compact(waiting, "the section grew while work ran")
+        written = session.raw()
+        for key in (PAGE_UP, PAGE_DOWN):
+            session.send(key)
+        time.sleep(0.3)
+        self.assertEqual(
+            session.raw(),
+            written,
+            "scrolling while the work ran made the session write to the screen",
+        )
+
+        session.send(INTERRUPT)
+        interrupted = session.wait_for(
+            lambda shown: any(
+                row.startswith("interrupted: a-1 acme entry point")
+                for row in self.section(shown)
+            ),
+            "the interrupted work was not shown as interrupted",
+        )
+        self.assertNotIn(
+            "in progress: a-1",
+            interrupted,
+            "the interrupted work was still shown as running",
+        )
+        self.assertIn("interrupted, the shown part stays", interrupted)
+        self.assert_compact(interrupted, "the section grew after the work ended")
+
+        # The text typed during the work is still there: the owner clears it and
+        # the session takes the next message.
+        for _character in "notes":
+            session.send("\x7f")
+
+        # -- work that ends in failure is shown as failed ------------------
+        session.type_line("fail the work")
+        failed = session.wait_for(
+            lambda shown: any(
+                row.startswith("failed: a-1 acme entry point")
+                for row in self.section(shown)
+            ),
+            "the work that ended in failure was not shown as failed",
+        )
+        self.assertNotIn(
+            "in progress: a-1",
+            failed,
+            "work that ended in failure was still shown as running",
+        )
+        self.assertIn("failed: the engine did not complete the request.", failed)
+        self.assert_compact(failed, "the section grew after the work ended")
+
+        # -- the terminal is given back as it was found --------------------
+        session.type_line("exit")
+        self.assertEqual(session.wait(), 0)
+        self.leaves_the_terminal_as_it_found_it(session)
 
 
 if __name__ == "__main__":

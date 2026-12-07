@@ -29,7 +29,10 @@ Scenario state, so the proof can see what happened:
 * ``DELIVERY_ANSWER_LOG`` — every proposal answer exactly as it arrived;
 * ``DELIVERY_OPEN_MARKER`` — present while a request is still being answered;
 * ``DELIVERY_APPLY_ROOT`` — the working place an accepted proposal is applied to;
-* ``DELIVERY_REFUSE_RESUME`` — present when a resume is refused.
+* ``DELIVERY_REFUSE_RESUME`` — present when a resume is refused;
+* ``DELIVERY_LIVE_STATE`` — the work a running request reports while it works:
+  the project's tasks and the stage its release reached, so a read made
+  meanwhile sees the work moving.
 """
 
 import json
@@ -38,6 +41,14 @@ import sys
 import time
 
 VERSION = os.environ.get("DELIVERY_ENGINE_VERSION", "0.5.0")
+
+# Where the running request publishes the work it is doing, so a request for the
+# project's state made meanwhile reports it.
+LIVE = os.environ.get("DELIVERY_LIVE_STATE") or ""
+
+# How long one stage of a scripted piece of work lasts, so a read made while the
+# request runs catches every stage it passes through.
+STAGE = 1.5
 
 # The work of the project the proof selects through the session's own
 # interface, told apart from the work of no project.
@@ -102,6 +113,32 @@ ONE_FILE = [
 def emit(payload):
     sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
     sys.stdout.flush()
+
+
+def publish(tasks=None, stage=""):
+    """State the work the running request is doing, for a read made meanwhile."""
+    if not LIVE:
+        return
+    value = {}
+    if tasks is not None:
+        value["tasks"] = list(tasks)
+    if stage:
+        value["stage"] = stage
+    temporary = LIVE + ".tmp"
+    with open(temporary, "w", encoding="utf-8") as handle:
+        json.dump(value, handle)
+    os.replace(temporary, LIVE)
+
+
+def published():
+    """The work the running request last stated."""
+    if not LIVE:
+        return {}
+    try:
+        with open(LIVE, encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return {}
 
 
 def record(name, payload):
@@ -213,17 +250,93 @@ def change_the_notes():
         emit({"kind": "text", "text": "\nThe note is written."})
 
 
+def run_the_release():
+    """A release whose stage advances while the request is open."""
+    for stage in ("audit", "finalize", "publish"):
+        publish(stage=stage)
+        time.sleep(STAGE)
+    publish()
+    emit({"kind": "text", "text": "\nThe release is published."})
+
+
+def move_the_work():
+    """The task being worked on moving from one task to the next."""
+    publish(
+        tasks=[
+            {"id": "a-1", "state": "running", "title": "acme entry point"},
+            {"id": "a-2", "state": "done", "title": "acme settings"},
+            {"id": "a-3", "state": "queued", "title": "acme release notes"},
+        ]
+    )
+    time.sleep(STAGE)
+    publish(
+        tasks=[
+            {"id": "a-1", "state": "done", "title": "acme entry point"},
+            {"id": "a-2", "state": "done", "title": "acme settings"},
+            {"id": "a-3", "state": "running", "title": "acme release notes"},
+        ]
+    )
+    time.sleep(STAGE)
+    publish(
+        tasks=[
+            {"id": "a-1", "state": "done", "title": "acme entry point"},
+            {"id": "a-2", "state": "done", "title": "acme settings"},
+            {"id": "a-3", "state": "done", "title": "acme release notes"},
+        ]
+    )
+    emit({"kind": "text", "text": "\nBoth tasks are done."})
+
+
+def fail_the_work():
+    """Work that starts, is shown as running, and then ends in failure."""
+    publish(
+        tasks=[
+            {"id": "a-1", "state": "running", "title": "acme entry point"},
+            {"id": "a-3", "state": "queued", "title": "acme release notes"},
+        ]
+    )
+    time.sleep(STAGE)
+    emit(
+        {
+            "ok": False,
+            "error": {"code": "work_failed", "message": "the work cannot be finished"},
+        }
+    )
+    return 1
+
+
+def wait_for_the_lock():
+    """Work that keeps running until the owner stops it."""
+    publish(
+        tasks=[
+            {"id": "a-1", "state": "running", "title": "acme entry point"},
+            {"id": "a-3", "state": "queued", "title": "acme release notes"},
+        ]
+    )
+    time.sleep(60.0)
+    return 0
+
+
 def answer(argv):
     request = value_of(argv, "--text")
     record("DELIVERY_SAY_LOG", {"event": "start", "text": request, "time": time.time()})
     mark_open(request)
     message = request.split("\n", 1)[0]
+    code = 0
     if "inspect the entry point" in message:
         inspect()
     elif "write it down" in message:
         write_it_down()
     elif "change the notes" in message:
         change_the_notes()
+    elif "run the release" in message:
+        run_the_release()
+    elif "move the work" in message:
+        move_the_work()
+    elif "fail the work" in message:
+        code = fail_the_work()
+    elif "wait for the lock" in message:
+        code = wait_for_the_lock()
     elif "keep going" in message:
         emit({"kind": "text", "text": "Continuing the same conversation after the restart."})
     elif "hello elsewhere" in message:
@@ -232,6 +345,8 @@ def answer(argv):
         emit({"kind": "text", "text": "Understood."})
     mark_closed()
     record("DELIVERY_SAY_LOG", {"event": "end", "text": request, "time": time.time()})
+    if code:
+        raise SystemExit(code)
     emit({"ok": True})
 
 
@@ -257,10 +372,14 @@ def main(argv):
     if project and command not in PROJECT_COMMANDS:
         usage_error(command, "--project")
     if command == "tasks":
-        emit({"ok": True, "tasks": TASKS_OF.get(project, TASKS)})
+        emit({"ok": True, "tasks": published().get("tasks") or TASKS_OF.get(project, TASKS)})
         return
     if command == "status":
-        emit({"ok": True, "release": RELEASE})
+        release = dict(RELEASE)
+        stage = published().get("stage")
+        if stage:
+            release["stage"] = stage
+        emit({"ok": True, "release": release})
         return
     if command == "resume":
         if os.environ.get("DELIVERY_REFUSE_RESUME"):

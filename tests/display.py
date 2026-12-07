@@ -31,17 +31,28 @@ class Display:
         self.row = 0
         self.column = 0
         self.history: list = []
+        # What arrived of a control sequence the stream has not finished. A
+        # terminal waits for the rest of it instead of showing its bytes, so
+        # where a read ends never changes what the screen holds.
+        self.pending = ""
 
     # -- writing --------------------------------------------------------
 
     def write(self, text: str) -> None:
         """Apply what the client wrote, as the terminal would."""
+        if self.pending:
+            text = self.pending + text
+            self.pending = ""
         index = 0
         while index < len(text):
             character = text[index]
             if character == "\x1b":
                 found = CONTROL.match(text, index)
                 if found is None:
+                    rest = text[index:]
+                    if rest == "\x1b" or rest.startswith("\x1b["):
+                        self.pending = rest
+                        return
                     index += 1
                     continue
                 self._control(found.group(1), found.group(2))

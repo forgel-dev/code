@@ -238,10 +238,11 @@ the display has.
 Each sentence is handed to the engine's project agent as one free-form request
 and the agent's answer is shown in the session. The session also shows the
 project it is working on and how it found it, and reads the task and release
-state from the engine when it opens and after each of your requests, so what a
-request produced — including a change made elsewhere in the meantime — is shown
-with that request and never earlier. While you are not asking anything, the
-session asks the engine for nothing and writes nothing of its own.
+state from the engine when it opens, while one of your requests runs and after
+each of them, so what a request produced — including a change made elsewhere in
+the meantime — is shown with that request and never earlier. While you are not
+asking anything, the session asks the engine for nothing and writes nothing of
+its own.
 
 The session summarises the task state beside the input line as one compact
 working-state section of at most two rows, for the project you are working on:
@@ -256,6 +257,19 @@ are finished. When the work moves, those same rows are updated in place: the
 task now in progress, the newly last completed task and the new next task with
 their counts, with no line added and nothing else on the screen moving; a
 section that would say what it already says is not shown again.
+
+While one of your requests runs, the same section shows the work as it happens
+instead of waiting for the answer: it names the task the engine reports as being
+worked on, and, while a release runs, the stage that release has reached. The
+name changes as the work moves from one task or stage to the next, the section
+keeps its place and its at-most-two rows, and nothing outside it is written — so
+the conversation above stays in the terminal's own scrollback, a selection on it
+survives until you copy it, and the message you are typing is never taken away.
+A moment in which the engine reports nothing new keeps the running work named
+rather than emptying the section, and when the work ends the section settles on
+the outcome it actually reached: work that fails reads as failed, work you
+interrupt reads as interrupted, and a completed result is shown as it always
+was. A run whose output is captured as text is unchanged.
 
 The areas of the screen are drawn apart from each other. The project you are
 working on, the task list beside it, the current work and the input window each

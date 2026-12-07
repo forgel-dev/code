@@ -2,10 +2,10 @@
 
 The owner writes sentences. The client turns one sentence into at most one of
 the engine's own commands, shows what the engine answered, and reads the task
-and release state from the engine when the session opens and after every
-request, so what a request produced is shown with it and nothing is read while
-the owner is idle. It never calls a model, never reads a project and never runs
-a check.
+and release state from the engine when the session opens, while one of its
+requests runs and after every request, so what a request produced is shown with
+it and nothing is read while the owner is idle. It never calls a model, never
+reads a project and never runs a check.
 
 The session speaks the owner's language: its own wording exists in English,
 Russian, French and Spanish, and the owner's sentence reaches the engine
@@ -105,6 +105,9 @@ PLAN_KEYS = ("tasks", "plan", "steps", "items")
 REPLY_KEYS = ("reply", "answer", "text", "message")
 RELEASE_KEYS = ("release", "milestone", "status")
 
+# The fields a release answer may use for the stage the release has reached.
+RELEASE_STAGE_KEYS = ("stage", "step")
+
 # The states a task reports while it is being worked on, when it is finished
 # and while it waits for its turn. A task in any other state — a failed or a
 # cancelled one — is neither in progress, completed nor queued, so the section
@@ -140,6 +143,10 @@ TASK_QUEUED_STATES = frozenset(
 
 # What separates the parts of one row of the working-state section.
 SECTION_SEPARATOR = " · "
+
+# How often the state of the running work is read while a request runs, so the
+# working-state section follows the work as it moves.
+LIVE_STATE_INTERVAL = 0.4
 
 ID_ALPHABET = frozenset(
     "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ._-#"
@@ -1576,6 +1583,36 @@ MESSAGES = {
         "fr": "en cours : %s",
         "es": "en curso: %s",
     },
+    "section_failed": {
+        "en": "failed: %s",
+        "ru": "не выполнено: %s",
+        "fr": "échec : %s",
+        "es": "falló: %s",
+    },
+    "section_interrupted": {
+        "en": "interrupted: %s",
+        "ru": "прервано: %s",
+        "fr": "interrompu : %s",
+        "es": "interrumpido: %s",
+    },
+    "section_failed_alone": {
+        "en": "the work failed",
+        "ru": "работа не выполнена",
+        "fr": "le travail a échoué",
+        "es": "el trabajo falló",
+    },
+    "section_interrupted_alone": {
+        "en": "the work was interrupted",
+        "ru": "работа прервана",
+        "fr": "le travail a été interrompu",
+        "es": "el trabajo se interrumpió",
+    },
+    "section_stage": {
+        "en": "release stage: %s",
+        "ru": "этап релиза: %s",
+        "fr": "étape de publication : %s",
+        "es": "etapa de la publicación: %s",
+    },
     "section_completed": {
         "en": "completed %d, last: %s",
         "ru": "завершено %d, последняя: %s",
@@ -2924,13 +2961,23 @@ def task_name(entry: Dict[str, Any]) -> str:
     return " ".join(part for part in parts if part) or "?"
 
 
-def work_section(entries: Sequence[Dict[str, Any]], lang: str) -> List[str]:
+def work_section(
+    entries: Sequence[Dict[str, Any]],
+    lang: str,
+    running: Optional[str] = None,
+    stage: Optional[str] = None,
+    outcome: Optional[str] = None,
+) -> List[str]:
     """The working-state section of one project, as at most two rows.
 
-    The rows name the task in progress, the last completed task with how many
-    tasks are completed and the next queued task with how many tasks are still
-    queued. A part with nothing to count is left out rather than shown as a
-    zero, so the section never states a count that is not there.
+    The first row names the work in progress — the task the engine reports as
+    being worked on, or the task the session watched while a request ran — and,
+    once that work ended in failure or interruption, the outcome it actually
+    reached. The stage a running release reached is named beside it. The second
+    row names the last completed task with how many tasks are completed and the
+    next queued task with how many tasks are still queued. A part with nothing
+    to count is left out rather than shown as a zero, so the section never
+    states a count that is not there.
     """
     working = next(
         (entry for entry in entries if task_state(entry) in TASK_WORKING_STATES),
@@ -2940,23 +2987,46 @@ def work_section(entries: Sequence[Dict[str, Any]], lang: str) -> List[str]:
     queued = [
         entry for entry in entries if task_state(entry) in TASK_QUEUED_STATES
     ]
-    rows: List[str] = []
-    if working is not None:
-        rows.append(_message("section_working", lang) % task_name(working))
+    name = running or (task_name(working) if working is not None else "")
     parts: List[str] = []
+    if outcome in (FAILED, INTERRUPTED):
+        key = "section_failed" if outcome == FAILED else "section_interrupted"
+        if name:
+            parts.append(_message(key, lang) % name)
+        else:
+            parts.append(_message(key + "_alone", lang))
+    elif name:
+        parts.append(_message("section_working", lang) % name)
+    if stage:
+        parts.append(_message("section_stage", lang) % stage)
+    rows: List[str] = [SECTION_SEPARATOR.join(parts)] if parts else []
+    counts: List[str] = []
     if done:
-        parts.append(
+        counts.append(
             _message("section_completed", lang) % (len(done), task_name(done[-1]))
         )
     if queued:
-        parts.append(
+        counts.append(
             _message("section_queued", lang) % (len(queued), task_name(queued[0]))
         )
-    if parts:
-        rows.append(SECTION_SEPARATOR.join(parts))
+    if counts:
+        rows.append(SECTION_SEPARATOR.join(counts))
     if not rows:
         rows.append(_message("section_empty", lang))
     return rows
+
+
+def release_stage(payload: Any) -> Optional[str]:
+    """The stage the release an answer reports has reached, if it names one."""
+    if not isinstance(payload, dict):
+        return None
+    for key in RELEASE_KEYS:
+        value = payload.get(key)
+        if isinstance(value, dict):
+            stage = _field(value, RELEASE_STAGE_KEYS)
+            if stage:
+                return stage
+    return None
 
 
 def release_text(payload: Any) -> Optional[str]:
@@ -3074,6 +3144,15 @@ class InteractiveSession:
         # its journal, and the compact working-state section it draws in place.
         self.state_journal: List[str] = []
         self.section: List[str] = []
+        # The project's tasks and the stage its release reported, as they were
+        # last read, so the section can be composed again as the work moves.
+        self.work_entries: List[Dict[str, Any]] = []
+        self.release_stage: Optional[str] = None
+        # The task the session watched as in progress while a request ran, and
+        # the outcome that request reached. They are what the section settles on
+        # when the work ends, and they are cleared when the next work starts.
+        self.running_task: Optional[str] = None
+        self.work_outcome: Optional[str] = None
         # The state-read failure stated last, so one outage is stated once
         # instead of on every read.
         self.state_failure: Optional[str] = None
@@ -3662,16 +3741,19 @@ class InteractiveSession:
         text is the state a captured stream reads. A terminal keeps the project
         — stated plainly when none is selected — and the release in its journal,
         and draws the working-state section itself: at most two rows naming the
-        task in progress, the last completed task with the number of completed
-        tasks and the next queued task with the number of tasks still queued,
-        for the selected project only — or, with no project selected, a plain
-        statement that there is none, naming no task at all.
+        work in progress — the task, the stage a running release reached and the
+        outcome the last work reached — the last completed task with the number
+        of completed tasks and the next queued task with the number of tasks
+        still queued, for the selected project only — or, with no project
+        selected, a plain statement that there is none, naming no task at all.
         """
         with self.state_lock:
             tasks = self.engine.run(self.command("tasks"))
             status = self.engine.run(self.command("status"))
 
         entries = task_entries(tasks)
+        self.work_entries = entries
+        self.release_stage = release_stage(status)
         release = release_text(status) or _message("release_unknown", self.lang)
         text = [self.project_line(), _message("tasks", self.lang)]
         if entries:
@@ -3682,12 +3764,82 @@ class InteractiveSession:
 
         journal = [self.project_line()]
         journal.append(_message("release", self.lang) % release)
-        section = (
-            work_section(entries, self.lang)
-            if self.project
-            else [_message("section_no_project", self.lang)]
-        )
+        section = self.section_lines()
         return text, journal, section
+
+    def section_lines(self) -> List[str]:
+        """The working-state section for the work the session last read.
+
+        A section with no project selected names no task of any project. The
+        work the session is running is named as in progress — with the stage the
+        release has reached beside it — and settles on the outcome it reached
+        once it ends, so the section says what the work is doing instead of
+        standing still on what it did.
+        """
+        if not self.project:
+            return [_message("section_no_project", self.lang)]
+        return work_section(
+            self.work_entries,
+            self.lang,
+            running=self.running_task,
+            stage=self.release_stage,
+            outcome=self.work_outcome,
+        )
+
+    def show_section(self) -> None:
+        """Compose the section for the work as it stands and draw it.
+
+        Only the section is written: the conversation, the state above it and
+        the input line stay as they are, so the terminal's own scrollback, its
+        selection and the text being typed are never disturbed by progress. A
+        section that says what it already says is not drawn again.
+        """
+        kept = [redact(line) for line in self.section_lines()]
+        if kept == self.section:
+            return
+        self.section = kept
+        self.sync_work()
+        self.paint()
+
+    def settle_section(self, state: str) -> None:
+        """Settle the section on the outcome the work actually reached.
+
+        Work that failed or was interrupted keeps the name of what it was doing
+        and states how it ended; work that ended successfully leaves the state
+        it produced, which the read that follows shows.
+        """
+        self.work_outcome = state if state in (FAILED, INTERRUPTED) else None
+        if self.work_outcome is None:
+            self.running_task = None
+        self.show_section()
+
+    def follow_work(self) -> None:
+        """Follow the work of the running request in the working-state section.
+
+        The engine is asked what the project's tasks and the release stage are
+        while the request runs, so the section names the task being worked on
+        and the stage the release reached and follows them as they move. A read
+        that fails leaves the section as it stands: a quiet moment keeps the
+        running work visible instead of emptying the section. A session on no
+        project has no work of its own to name, so it stays as it is.
+        """
+        if self.stopped or not self.project:
+            return
+        try:
+            tasks = self.engine.run(self.command("tasks"))
+            status = self.engine.run(self.command("status"))
+        except EngineError:
+            return
+        entries = task_entries(tasks)
+        working = next(
+            (entry for entry in entries if task_state(entry) in TASK_WORKING_STATES),
+            None,
+        )
+        if working is not None:
+            self.running_task = task_name(working)
+        self.work_entries = entries
+        self.release_stage = release_stage(status)
+        self.show_section()
 
     def state_snapshot(
         self, quiet: bool = False
@@ -3998,11 +4150,14 @@ class InteractiveSession:
     def speak(self, text: str) -> None:
         """Send one free-form request; the answer is shown as it arrives."""
         self.active = True
+        self.running_task = None
+        self.work_outcome = None
         earlier = list(self.composition.blocks)
         self.composition.add_answer(LIVE)
         state = self.settle(self.answer(self.request_text(earlier, text)))
         self.finish_actions()
         self.composition.finish(state)
+        self.settle_section(state)
         self.active = False
         self.worker = None
         self.keep()
@@ -4023,6 +4178,13 @@ class InteractiveSession:
         self.sync_work()
         self.paint()
         runner.start()
+        # The work is followed while it runs, so the section names what is
+        # being worked on and the stage the release reached as they move. The
+        # read happens in this thread, between waiting for what the engine
+        # reports, so no second reader ever races the request.
+        while runner.running():
+            self.follow_work()
+            runner.join(LIVE_STATE_INTERVAL)
         runner.join()
         return self.result
 
@@ -4148,6 +4310,10 @@ class InteractiveSession:
         self._use_language(str(intent.get("lang") or self.lang))
         self.active = True
         self.forget_proposal()
+        # The work starting now replaces what the previous one settled on.
+        self.running_task = None
+        self.work_outcome = None
+        self.show_section()
         owner = str(intent.get("owner") or "")
         # The turns of the conversation that came before this message, the
         # restored ones included: the agent reads them with the message.
@@ -4187,6 +4353,10 @@ class InteractiveSession:
         self.active = False
         self.forget_proposal()
         self.worker = None
+        # The section settles on the outcome the work actually reached; work
+        # that ended successfully leaves the state it produced, which the read
+        # below shows.
+        self.settle_section(state)
         # The state the request produced is read now, after the answer ended:
         # a change made elsewhere appears with this request and not before it.
         self.refresh()

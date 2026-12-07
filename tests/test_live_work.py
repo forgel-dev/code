@@ -1,0 +1,644 @@
+"""The running work and its progress, shown live in the working-state section.
+
+While a request runs the section names the work in progress — the task the
+engine reports as being worked on, and the stage a running release has reached —
+and follows it as it moves, in place and within the section's two rows. When the
+work ends the section settles on the outcome that work actually reached, and
+progress touches nothing but the section and the input line: the journal above
+it keeps every row, a selection on it stays, and the text the owner is typing is
+never taken away.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import shlex
+import stat
+import sys
+import tempfile
+import textwrap
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from forgel_code import interactive, screen  # noqa: E402
+from forgel_code.engine import Engine  # noqa: E402
+from forgel_code.keys import Key  # noqa: E402
+from forgel_code.session import Session  # noqa: E402
+from forgel_code.terminal import Terminal  # noqa: E402
+from tests.display import Display  # noqa: E402
+
+PROMPT = "forgel> "
+
+# The rows of the section, whatever it is saying: the work it names, its stage
+# and the outcome it settled on.
+SECTION_PREFIXES = (
+    "in progress: ",
+    "completed ",
+    "queued ",
+    "release stage: ",
+    "no task in progress",
+    "no project selected",
+)
+
+# A stand-in engine that runs a scripted piece of work: while a request is open
+# it publishes what the project's tasks and the release stage are, so a read
+# made meanwhile reports the work moving. A request that fails ends with the
+# engine's own failure, and one that is stopped keeps running until the client
+# stops it.
+STUB_ENGINE = textwrap.dedent(
+    """\
+    import json
+    import os
+    import sys
+    import time
+
+    argv = sys.argv[1:]
+    command = argv[0] if argv else ""
+    STATE = os.environ["LIVE_STUB_STATE"]
+    OPEN = os.environ.get("LIVE_STUB_OPEN") or ""
+
+
+    def publish(tasks=(), stage=""):
+        value = {"tasks": list(tasks), "stage": stage}
+        temporary = STATE + ".tmp"
+        with open(temporary, "w", encoding="utf-8") as handle:
+            json.dump(value, handle)
+        os.replace(temporary, STATE)
+
+
+    def read_state():
+        try:
+            with open(STATE, encoding="utf-8") as handle:
+                return json.load(handle)
+        except (OSError, ValueError):
+            return {}
+
+
+    def emit(payload):
+        sys.stdout.write(json.dumps(payload, ensure_ascii=False) + chr(10))
+        sys.stdout.flush()
+
+
+    def mark(text):
+        if OPEN:
+            with open(OPEN, "w", encoding="utf-8") as handle:
+                handle.write(text)
+
+
+    def unmark():
+        if OPEN:
+            try:
+                os.unlink(OPEN)
+            except OSError:
+                pass
+
+
+    def text_option():
+        for index, argument in enumerate(argv):
+            if argument == "--text" and index + 1 < len(argv):
+                return argv[index + 1]
+            if argument.startswith("--text="):
+                return argument.split("=", 1)[1]
+        return ""
+
+
+    def say(text):
+        mark(text)
+        if text.startswith("watch the work"):
+            publish([{"id": "t-1", "state": "running", "title": "open the entry point"},
+                     {"id": "t-2", "state": "ready", "title": "record the decision"}])
+            time.sleep(1.2)
+            publish([{"id": "t-1", "state": "done", "title": "open the entry point"},
+                     {"id": "t-2", "state": "running", "title": "record the decision"}])
+            time.sleep(1.2)
+            publish([{"id": "t-1", "state": "done", "title": "open the entry point"},
+                     {"id": "t-2", "state": "done", "title": "record the decision"}])
+            emit({"kind": "text", "text": "The work is done."})
+        elif text.startswith("run the release"):
+            publish((), "audit")
+            time.sleep(1.2)
+            emit({"kind": "text", "text": chr(10) + "The release is being audited."})
+            publish((), "finalize")
+            time.sleep(1.2)
+            emit({"kind": "text", "text": chr(10) + "The release is being finalized."})
+            publish(())
+            emit({"kind": "text", "text": chr(10) + "The release is published."})
+        elif text.startswith("quiet work"):
+            publish([{"id": "t-5", "state": "running", "title": "wait for the check"}])
+            time.sleep(2.4)
+            emit({"kind": "text", "text": "The quiet work ended."})
+        elif text.startswith("fail the work"):
+            publish([{"id": "t-3", "state": "running", "title": "publish the release"}])
+            time.sleep(1.2)
+            emit({"ok": False, "error": {"code": "work_failed",
+                                         "message": "the work cannot be finished"}})
+            unmark()
+            raise SystemExit(1)
+        elif text.startswith("hang on"):
+            publish([{"id": "t-4", "state": "running", "title": "wait for the lock"}])
+            time.sleep(30.0)
+        elif text.startswith("watch the locked task"):
+            publish([{"id": "t-6", "state": "running",
+                      "title": "use password=hunter2"}])
+            time.sleep(1.2)
+        unmark()
+
+
+    if command == "version":
+        emit({"ok": True, "kind": "version", "text": "0.4.0", "version": "0.4.0"})
+    elif command == "project-for":
+        project = os.environ.get("LIVE_STUB_PROJECT") or ""
+        emit({"ok": True, "kind": "project_for", "text": "folder",
+              "folder": argv[1] if len(argv) > 1 else "",
+              "project": {"id": project, "name": project} if project else None})
+    elif command == "active":
+        emit({"ok": True, "text": "active", "project": None})
+    elif command == "tasks":
+        state = read_state()
+        emit({"ok": True, "tasks": state.get("tasks")
+              or [{"id": "t-9", "state": "ready", "title": "the queued work"}]})
+    elif command == "status":
+        state = read_state()
+        release = {"version": "0.4.0", "state": "open"}
+        if state.get("stage"):
+            release["stage"] = state["stage"]
+        emit({"ok": True, "release": release})
+    elif command == "say":
+        say(text_option())
+        emit({"ok": True})
+    else:
+        emit({"ok": True})
+    """
+)
+
+
+def _write_engine(directory: Path) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    script = directory / "live_stub.py"
+    script.write_text(STUB_ENGINE, encoding="utf-8")
+    launcher = directory / "forgel"
+    launcher.write_text(
+        '#!/bin/sh\nexec %s %s "$@"\n'
+        % (shlex.quote(sys.executable), shlex.quote(str(script))),
+        encoding="utf-8",
+    )
+    launcher.chmod(
+        launcher.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
+    )
+    return launcher
+
+
+class Watched(Display):
+    """A terminal that keeps the row each erase of the screen starts on."""
+
+    def __init__(self, columns: int = 80, lines: int = 24) -> None:
+        super().__init__(columns, lines)
+        self.erased: list = []
+
+    def _control(self, parameters: str, final: str) -> None:
+        if final == "J":
+            self.erased.append(self.row)
+        super()._control(parameters, final)
+
+
+class Screen(io.StringIO):
+    """Output that is a terminal: what is written is drawn on its display."""
+
+    def __init__(self, columns: int = 80, lines: int = 20) -> None:
+        super().__init__()
+        self.display = Watched(columns, lines)
+
+    def isatty(self) -> bool:
+        return True
+
+    def write(self, text: str) -> int:
+        self.display.write(text)
+        return len(text)
+
+    def text(self) -> str:
+        return self.display.text()
+
+
+class SectionShapeTest(unittest.TestCase):
+    """The section as it is composed from the work the session holds."""
+
+    def test_the_running_task_is_named_and_the_stage_is_named_beside_it(self) -> None:
+        rows = interactive.work_section(
+            [
+                {"id": "t-1", "state": "running", "title": "open the entry point"},
+                {"id": "t-2", "state": "ready", "title": "record the decision"},
+            ],
+            "en",
+            running="t-1 open the entry point",
+            stage="audit",
+        )
+        self.assertLessEqual(len(rows), 2, rows)
+        self.assertEqual(
+            rows[0], "in progress: t-1 open the entry point · release stage: audit"
+        )
+        self.assertIn("queued 1, next: t-2 record the decision", rows[1])
+
+    def test_a_release_stage_is_named_even_with_no_task_of_its_own(self) -> None:
+        rows = interactive.work_section([], "en", stage="finalize")
+        self.assertEqual(rows, ["release stage: finalize"])
+
+    def test_a_failed_work_settles_on_what_it_reached(self) -> None:
+        rows = interactive.work_section(
+            [],
+            "en",
+            running="t-3 publish the release",
+            outcome=screen.FAILED,
+        )
+        self.assertEqual(rows[0], "failed: t-3 publish the release")
+
+    def test_an_interrupted_work_settles_on_what_it_reached(self) -> None:
+        rows = interactive.work_section(
+            [], "en", running="t-4 wait for the lock", outcome=screen.INTERRUPTED
+        )
+        self.assertEqual(rows[0], "interrupted: t-4 wait for the lock")
+
+    def test_an_outcome_with_no_work_named_is_still_stated(self) -> None:
+        failed = interactive.work_section([], "en", outcome=screen.FAILED)
+        interrupted = interactive.work_section(
+            [], "en", outcome=screen.INTERRUPTED
+        )
+        self.assertEqual(failed[0], "the work failed")
+        self.assertEqual(interrupted[0], "the work was interrupted")
+
+    def test_the_settled_outcome_takes_the_place_of_the_running_work(self) -> None:
+        rows = interactive.work_section(
+            [{"id": "t-1", "state": "running", "title": "open the entry point"}],
+            "en",
+            running="t-1 open the entry point",
+            outcome=screen.FAILED,
+        )
+        self.assertNotIn("in progress", "\n".join(rows))
+        self.assertEqual(rows[0], "failed: t-1 open the entry point")
+
+    def test_the_section_speaks_the_owners_language(self) -> None:
+        for language, wording in (
+            ("ru", "не выполнено: t-1"),
+            ("fr", "échec : t-1"),
+            ("es", "falló: t-1"),
+        ):
+            with self.subTest(language=language):
+                rows = interactive.work_section(
+                    [], language, running="t-1", outcome=screen.FAILED
+                )
+                self.assertIn(wording, rows[0])
+
+    def test_a_long_running_work_is_shortened_to_the_display(self) -> None:
+        comp = screen.Composition(
+            {"dialog": "dialog", "answer": "answer", "state": "state"}
+        )
+        comp.set_section(
+            interactive.work_section(
+                [],
+                "en",
+                running="t-1 a task name that is far longer than any row can hold",
+                stage="a stage name that is long as well",
+            )
+        )
+        drawn = comp.section_lines(30)
+        self.assertLessEqual(len(drawn), 2, drawn)
+        for row in drawn:
+            self.assertLessEqual(screen.cell_width(row), 30, row)
+        self.assertIn("t-1", drawn[0])
+
+
+class LiveCase(unittest.TestCase):
+    """A session whose engine moves the work while a request runs."""
+
+    size = (80, 24)
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = Path(self.tmp.name)
+        self.engine_path = _write_engine(self.home / "bin")
+        self.state_file = self.home / "live.json"
+        self.open_marker = self.home / "open"
+        self.store = Session(self.home / "session" / "session.json")
+        saved = dict(os.environ)
+        self.addCleanup(self.restore, saved)
+        os.environ.clear()
+        os.environ.update(
+            {
+                "NO_COLOR": "1",
+                "FORGEL_CODE_HOME": str(self.home / "session"),
+                "LIVE_STUB_STATE": str(self.state_file),
+                "LIVE_STUB_OPEN": str(self.open_marker),
+            }
+        )
+
+    def restore(self, saved: dict) -> None:
+        os.environ.clear()
+        os.environ.update(saved)
+
+    def open(self, project: str = "acme", read: bool = True):
+        if project is not None:
+            os.environ["LIVE_STUB_PROJECT"] = project
+        else:
+            os.environ.pop("LIVE_STUB_PROJECT", None)
+        self.screen = Screen(*self.size)
+        self.session = interactive.InteractiveSession(
+            Engine(str(self.engine_path)),
+            self.store,
+            self.screen,
+            self.screen,
+            terminal=Terminal(self.screen, self.screen, size=self.size),
+        )
+        self.session.resolve_active_project()
+        if read:
+            self.session.refresh()
+        self.session.paint()
+        return self.session
+
+    # -- driving ---------------------------------------------------------
+
+    def send(self, text: str) -> None:
+        """Send one message; its request runs while the test watches."""
+        self.session.submit(text)
+
+    def wait_for(self, predicate, description: str, timeout: float = 20.0) -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if predicate():
+                return
+            time.sleep(0.02)
+        raise AssertionError(
+            "%s\nThe section said: %r\nThe screen showed:\n%s"
+            % (description, self.session.section, self.screen.text())
+        )
+
+    def wait_for_section(self, *fragments: str) -> None:
+        self.wait_for(
+            lambda: any(
+                all(fragment in row for fragment in fragments)
+                for row in self.session.section
+            ),
+            "the section never showed: %s" % ", ".join(fragments),
+        )
+
+    def wait_for_idle(self) -> None:
+        self.assertTrue(
+            self.session.wait_for_idle(30.0),
+            "the request never ended:\n%s" % self.screen.text(),
+        )
+
+    def section(self):
+        return list(self.session.section)
+
+    # -- reading the screen ----------------------------------------------
+
+    def layout(self):
+        """The screen as its journal, its section rows and its input row."""
+        rows = [row.rstrip() for row in self.screen.text().split("\n")]
+        top = len(rows) - 1
+        while top >= 0 and not rows[top].startswith(screen.INPUT_TOP_LEFT):
+            top -= 1
+        input_row = rows[top + 1] if 0 <= top < len(rows) - 1 else ""
+        index = top - 1
+        section_rows = []
+        while index >= 0 and rows[index].startswith(SECTION_PREFIXES):
+            section_rows.insert(0, rows[index])
+            index -= 1
+        return rows[: index + 1], section_rows, input_row
+
+    def section_start_row(self) -> int:
+        """The row of the display the section starts on."""
+        rows = ["".join(row).rstrip() for row in self.screen.display.rows]
+        for index, row in enumerate(rows):
+            if row.startswith(SECTION_PREFIXES):
+                return index
+        return len(rows)
+
+
+class RunningWorkTest(LiveCase):
+    """The work in progress while its request still runs."""
+
+    def test_the_section_names_the_running_task_before_the_answer_arrives(self) -> None:
+        self.open()
+        self.send("watch the work")
+        self.wait_for_section("in progress: t-1 open the entry point")
+        self.assertTrue(
+            self.open_marker.exists(),
+            "the running work was only shown once the request had ended",
+        )
+        _journal, rows, _input = self.layout()
+        self.assertLessEqual(len(rows), 2, rows)
+        self.assertEqual(rows[0], "in progress: t-1 open the entry point")
+        self.wait_for_idle()
+
+    def test_the_section_follows_the_work_as_it_moves(self) -> None:
+        self.open()
+        self.send("watch the work")
+        self.wait_for_section("in progress: t-1 open the entry point")
+        self.wait_for_section("in progress: t-2 record the decision")
+        _journal, rows, _input = self.layout()
+        self.assertLessEqual(len(rows), 2, rows)
+        self.assertEqual(rows[0], "in progress: t-2 record the decision")
+        # The work that moved on is not left behind anywhere on the screen: the
+        # section was replaced in place instead of being appended to.
+        shown = self.screen.text()
+        self.assertNotIn("in progress: t-1", shown)
+        self.assertEqual(shown.count("in progress:"), 1, shown)
+        self.assertIn("completed 1, last: t-1 open the entry point", rows[1])
+        self.wait_for_idle()
+
+    def test_the_section_settles_on_the_work_it_reached(self) -> None:
+        self.open()
+        self.send("watch the work")
+        self.wait_for_idle()
+        self.assertIn(
+            "completed 2, last: t-2 record the decision", self.section()
+        )
+        self.assertNotIn("in progress", "\n".join(self.section()))
+
+    def test_the_section_names_the_stage_a_release_reached_and_follows_it(self) -> None:
+        self.open()
+        self.send("run the release")
+        self.wait_for_section("release stage: audit")
+        # The release the stage belongs to is stated in its own area; the
+        # progress of the release adds no line beside it.
+        before = self.screen.text()
+        self.assertEqual(before.count("release: 0.4.0 open"), before.count("release:"))
+        self.wait_for_section("release stage: finalize")
+        shown = self.screen.text()
+        self.assertNotIn("release stage: audit", shown)
+        self.assertEqual(shown.count("release stage:"), 1, shown)
+        self.assertEqual(
+            shown.count("release: 0.4.0 open"),
+            before.count("release: 0.4.0 open"),
+            "the progress of the release added a line outside the section",
+        )
+        self.wait_for_idle()
+        self.wait_for(
+            lambda: not any("release stage:" in row for row in self.session.section),
+            "the section kept naming a stage after the release ended",
+        )
+        self.assertIn("The release is published.", self.screen.text())
+
+    def test_a_quiet_period_keeps_the_running_work_and_writes_nothing(self) -> None:
+        self.open()
+        self.send("quiet work")
+        self.wait_for_section("in progress: t-5 wait for the check")
+        before = self.screen.text()
+        self.screen.display.erased.clear()
+        # Several reads report the same work: it stays named, and the screen is
+        # left exactly as it is.
+        time.sleep(1.2)
+        self.assertIn("in progress: t-5 wait for the check", self.section())
+        self.assertEqual(self.screen.text(), before)
+        self.assertEqual(self.screen.display.erased, [])
+        self.assertTrue(self.open_marker.exists(), "the work had already ended")
+        self.wait_for_idle()
+
+    def test_the_section_of_a_session_with_no_project_names_no_task(self) -> None:
+        self.open(project=None)
+        self.send("watch the work")
+        self.wait_for(
+            lambda: self.open_marker.exists(),
+            "the request never started",
+        )
+        self.assertEqual(self.section(), ["no project selected"])
+        self.assertNotIn("t-1", self.screen.text())
+        self.wait_for_idle()
+
+    def test_the_running_work_is_masked_before_it_is_shown(self) -> None:
+        self.open()
+        self.send("watch the locked task")
+        self.wait_for_section("in progress: t-6")
+        self.assertIn("[redacted]", self.screen.text())
+        self.assertNotIn("hunter2", self.screen.text())
+        self.assertNotIn("hunter2", "\n".join(self.section()))
+        self.wait_for_idle()
+
+
+class SettledOutcomeTest(LiveCase):
+    """What the section says once the work has ended."""
+
+    def test_work_that_fails_is_shown_as_failed(self) -> None:
+        self.open()
+        self.send("fail the work")
+        self.wait_for_section("in progress: t-3 publish the release")
+        self.wait_for_idle()
+        rows = self.section()
+        self.assertTrue(rows[0].startswith("failed: t-3 publish the release"), rows)
+        self.assertNotIn("in progress", "\n".join(rows))
+        # The completed result is shown exactly as it was before the change.
+        shown = self.screen.text()
+        self.assertIn("failed: the engine did not complete the request.", shown)
+        self.assertIn("the engine said:", shown)
+
+    def test_work_that_is_interrupted_is_shown_as_interrupted(self) -> None:
+        self.open()
+        self.send("hang on")
+        self.wait_for_section("in progress: t-4 wait for the lock")
+        self.session.dispatch(Key("interrupt"))
+        self.wait_for_idle()
+        rows = self.section()
+        self.assertTrue(
+            rows[0].startswith("interrupted: t-4 wait for the lock"), rows
+        )
+        self.assertNotIn("in progress", "\n".join(rows))
+
+    def test_the_next_work_replaces_the_settled_outcome(self) -> None:
+        self.open()
+        self.send("fail the work")
+        self.wait_for_idle()
+        self.assertTrue(self.section()[0].startswith("failed: "), self.section())
+        self.send("quiet work")
+        self.wait_for_section("in progress: t-5 wait for the check")
+        self.assertNotIn("failed:", "\n".join(self.section()))
+        self.wait_for_idle()
+
+
+class TerminalStaysUsableTest(LiveCase):
+    """Progress is written to the section and to the input line, and nowhere else."""
+
+    def test_progress_leaves_the_journal_and_the_typed_text_as_they_are(self) -> None:
+        self.open()
+        self.send("watch the work")
+        self.wait_for_section("in progress: t-1 open the entry point")
+        for character in "abc":
+            self.session.dispatch(Key("char", character))
+        journal_before, _section, input_before = self.layout()
+        self.assertTrue(input_before.startswith(screen.INPUT_SIDE + " " + PROMPT + "abc"))
+        self.screen.display.erased.clear()
+
+        self.wait_for_section("in progress: t-2 record the decision")
+
+        journal_after, _section_after, input_after = self.layout()
+        self.assertEqual(input_after, input_before)
+        self.assertIn(PROMPT + "abc", input_after)
+        self.assertEqual(journal_after, journal_before)
+        # Only the rows of the section were written again, never a row of the
+        # conversation above them.
+        self.assertTrue(self.screen.display.erased, "the section was never drawn")
+        first = self.section_start_row()
+        self.assertTrue(
+            all(row >= first for row in self.screen.display.erased),
+            "a row above the section was rewritten: %r, the section starts on %d:\n%s"
+            % (self.screen.display.erased, first, self.screen.text()),
+        )
+        self.wait_for_idle()
+
+    def test_scrolling_and_a_window_that_kept_its_size_write_nothing(self) -> None:
+        self.open()
+        self.send("quiet work")
+        self.wait_for_section("in progress: t-5 wait for the check")
+        before = self.screen.getvalue()
+        for name in ("page-up", "page-down", "dialog-top", "dialog-bottom", "redraw"):
+            self.session.dispatch(Key(name))
+        self.assertEqual(self.screen.getvalue(), before)
+        self.wait_for_idle()
+
+
+class CapturedStreamTest(unittest.TestCase):
+    """A run read as text is not given the progress of a drawn screen."""
+
+    def test_the_state_of_a_captured_stream_is_unchanged(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        home = Path(tmp.name)
+        engine_path = _write_engine(home / "bin")
+        saved = dict(os.environ)
+        self.addCleanup(self.restore, saved)
+        os.environ.clear()
+        os.environ.update(
+            {
+                "NO_COLOR": "1",
+                "FORGEL_CODE_HOME": str(home / "session"),
+                "LIVE_STUB_STATE": str(home / "live.json"),
+                "LIVE_STUB_OPEN": str(home / "open"),
+                "LIVE_STUB_PROJECT": "acme",
+            }
+        )
+        out = io.StringIO()
+        session = interactive.InteractiveSession(
+            Engine(str(engine_path)),
+            Session(home / "session" / "session.json"),
+            out,
+            io.StringIO(""),
+        )
+        session.resolve_active_project()
+        session.speak("watch the work")
+        shown = out.getvalue()
+        self.assertIn("The work is done.", shown)
+        self.assertNotIn("in progress:", shown)
+        self.assertNotIn("release stage:", shown)
+
+    def restore(self, saved: dict) -> None:
+        os.environ.clear()
+        os.environ.update(saved)
+
+
+if __name__ == "__main__":
+    unittest.main()

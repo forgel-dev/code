@@ -14,7 +14,8 @@ with `forgel version --json`, answering which version a target would install
 with `--resolve`, and removing the installation. The engine's own installer is
 the source for the modes, inputs and the forms it accepts while reading a
 version report. The engine's published command surface is the source for the
-options each client-facing command declares.
+options each client-facing command declares, and its published project state is
+the source for the release and the release stage that state reports.
 
 ## 1. Obtaining the engine's own installation
 
@@ -273,7 +274,26 @@ names no lines the client can read is reported to the owner as a part of the
 proposal that could not be displayed, never as a complete change. A proposal
 carrying no file is no proposal: the client shows no diff and asks nothing.
 
-## 9. Answering a proposal
+## 9. The release the project state reports
+
+`forgel status --json` answers the state of the project's work, and carries the
+release that work belongs to in the top-level `release` field as an object with
+at least the release's version and its state. While a release runs, the answer
+also names the stage the release has reached, in `stage` or in `step`:
+
+```json
+{"ok": true, "kind": "status", "text": "The release 0.4.0 is being audited.", "release": {"version": "0.4.0", "state": "running", "stage": "audit"}}
+```
+
+Guaranteed by the engine side: a stage named in an answer is the stage the
+release had reached when the answer was given, and an answer that names no stage
+carries no stage the caller may read. Not guaranteed: the wording of a stage, or
+any field of the release beyond its version, its state and its stage.
+
+The client reads that stage and nothing else of it: it states the stage in its
+working-state section while the release runs and holds no stage of its own.
+
+## 10. Answering a proposal
 
 The answer travels on the input of the same request that reported the proposal:
 the client writes exactly one JSON object on one line to the request's standard
@@ -294,7 +314,7 @@ the proposal stays unaccepted and the session says what failed and what to do
 next. Leaving the proposal undecided sends no answer at all — the client stops
 the request instead, so the change is never applied.
 
-## 10. Nothing else
+## 11. Nothing else
 
 No other engine interface, mode, input, field or report form is used or
 assumed anywhere in the client or in the project's stand-ins for the engine.
