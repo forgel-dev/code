@@ -4297,7 +4297,14 @@ class InteractiveSession:
     def start_worker(self) -> None:
         """Start the next accepted request when the engine is free."""
         with self.queue_lock:
-            if self.worker_thread is not None and self.worker_thread.is_alive():
+            thread = self.worker_thread
+            if (
+                thread is not None
+                and thread is not threading.current_thread()
+                and thread.is_alive()
+            ):
+                # A request still running holds the next one back; the request
+                # that just ended may hand it over from its own thread.
                 return
             if not self.queued:
                 return
@@ -4375,11 +4382,15 @@ class InteractiveSession:
         # The state the request produced is read now, after the answer ended:
         # a change made elsewhere appears with this request and not before it.
         self.refresh()
-        with self.queue_lock:
-            self.worker_thread = None
         self.sync_work()
         self.paint()
+        # The request hands the next one over from its own thread, and only
+        # then stops counting as the running work: the terminal is never drawn
+        # on by a request the session already took for idle.
         self.start_worker()
+        with self.queue_lock:
+            if self.worker_thread is threading.current_thread():
+                self.worker_thread = None
 
     def handle(self, text: str) -> str:
         """Carry out one sentence; ``leave`` ends the session."""

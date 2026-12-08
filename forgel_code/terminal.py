@@ -48,6 +48,9 @@ class Terminal:
         self.lock = threading.Lock()
         self.decoder = codecs.getincrementaldecoder("utf-8")("replace")
         self.entered = False
+        # Whether the terminal was already given back: nothing is written to a
+        # terminal the session left, so the row and the cursor it left stand.
+        self.left = False
         self.eof = False
         self._saved: Optional[list] = None
 
@@ -83,6 +86,10 @@ class Terminal:
 
     def write(self, text: str) -> None:
         with self.lock:
+            if self.left:
+                # A terminal the session gave back is not drawn on again: a
+                # drawing that arrives late leaves no row and no caret behind.
+                return
             self.out.write(text)
             self.out.flush()
 
@@ -90,6 +97,7 @@ class Terminal:
         """Take the keyboard and draw on the terminal as it is."""
         if not self.is_tty():
             return
+        self.left = False
         self._raw()
         self.entered = True
 
@@ -99,9 +107,15 @@ class Terminal:
             return
         # The session ends on a line of its own, so the next output of the
         # terminal starts below what the session showed, and its styling is
-        # given back as it was found.
-        self.write(RESET + SHOW_CURSOR + "\r\n")
-        self.entered = False
+        # given back as it was found. From here on nothing else is written, so
+        # what the session left is the last thing the terminal shows.
+        with self.lock:
+            if self.left:
+                return
+            self.left = True
+            self.out.write(RESET + SHOW_CURSOR + "\r\n")
+            self.out.flush()
+            self.entered = False
         self._cooked()
 
     # -- reading keys ---------------------------------------------------

@@ -19,6 +19,7 @@ import stat
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -30,7 +31,7 @@ from forgel_code import interactive, screen  # noqa: E402
 from forgel_code.engine import Engine  # noqa: E402
 from forgel_code.keys import Key  # noqa: E402
 from forgel_code.session import Session  # noqa: E402
-from forgel_code.terminal import Terminal  # noqa: E402
+from forgel_code.terminal import RESET, SHOW_CURSOR, Terminal  # noqa: E402
 from tests.display import Display  # noqa: E402
 
 PROMPT = "forgel> "
@@ -599,6 +600,60 @@ class TerminalStaysUsableTest(LiveCase):
             self.session.dispatch(Key(name))
         self.assertEqual(self.screen.getvalue(), before)
         self.wait_for_idle()
+
+
+class EndingRequestTest(LiveCase):
+    """A request still counts as running while it composes and draws its end."""
+
+    def test_the_last_state_is_composed_while_the_request_still_runs(self) -> None:
+        self.open()
+        real_sync_work = self.session.sync_work
+        drawn_while_idle: list = []
+
+        def checked_sync_work() -> bool:
+            thread = threading.current_thread()
+            if (
+                self.session.worker is None
+                and thread is not threading.main_thread()
+                and self.session.worker_thread is not thread
+            ):
+                # The request composed a state of its own after the session had
+                # already stopped counting it as the running work.
+                drawn_while_idle.append(thread.name)
+            return real_sync_work()
+
+        self.session.sync_work = checked_sync_work  # type: ignore[method-assign]
+        self.send("watch the work")
+        self.assertTrue(self.session.wait_for_idle(30.0), "the request never ended")
+        self.assertEqual(
+            drawn_while_idle,
+            [],
+            "a request composed and drew its last state after it stopped counting "
+            "as the running work",
+        )
+
+
+class TerminalGivenBackTest(unittest.TestCase):
+    """A terminal the session gave back is not drawn on by anything after it."""
+
+    def test_nothing_is_written_after_the_terminal_is_given_back(self) -> None:
+        class Recorded(io.StringIO):
+            def isatty(self) -> bool:
+                return True
+
+        output = Recorded()
+        terminal = Terminal(output, output, size=(80, 24))
+        terminal.enter()
+        terminal.write("a drawn frame")
+        terminal.leave()
+        terminal.write("a late drawing")
+        shown = output.getvalue()
+        self.assertTrue(
+            shown.endswith(RESET + SHOW_CURSOR + "\r\n"),
+            "the terminal was not left on a fresh line with its cursor shown: %r"
+            % shown[-120:],
+        )
+        self.assertNotIn("a late drawing", shown)
 
 
 class CapturedStreamTest(unittest.TestCase):
