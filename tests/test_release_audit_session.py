@@ -452,11 +452,30 @@ class WholeSessionProofTest(InstalledCase):
         return rows[top + 1:bottom]
 
     def message_rows(self, shown: str):
-        """The message as the input window draws it, its frame taken away."""
-        return [
-            row.strip().strip(screen.INPUT_SIDE).strip()
-            for row in self.input_rows(shown)
-        ]
+        """The message the input window draws, one row at a time.
+
+        The rows are read from the window itself: its border is taken away, the
+        prompt that heads the first row and the blank head that heads the rows
+        after it are dropped, and the cells that only fill a row to the window's
+        width are dropped. Every character and every space that was typed stays,
+        in the row the window drew it in.
+        """
+        try:
+            rows = self.input_rows(shown)
+        except (ValueError, StopIteration):
+            return []
+        heads = [PROMPT] + [" " * screen.cell_width(PROMPT)] * (len(rows) - 1)
+        drawn = []
+        for row, head in zip(rows, heads):
+            if not (
+                row.startswith(screen.INPUT_SIDE + " " + head)
+                and row.endswith(" " + screen.INPUT_SIDE)
+            ):
+                return []
+            drawn.append(
+                row[len(screen.INPUT_SIDE) + 1 + len(head):-2].rstrip(" ")
+            )
+        return drawn
 
     def wait_for_caret(self, session, row: int, column: int = -1) -> None:
         """The caret once it stands on the given row of the message, and column."""
@@ -486,13 +505,22 @@ class WholeSessionProofTest(InstalledCase):
         session.wait_for_text("state: ready for the next message")
 
         # One long message, drawn over three rows: the row it starts on, a row
-        # the wrap made and the row that carries its end.
+        # the wrap made and the row that carries its end. It is typed once, and
+        # the rows the input window draws are compared with the text that was
+        # typed: a character or a space that went missing while it was typed is
+        # a row that does not read as the message.
         room = screen.input_room(width, PROMPT)
-        first = "first-row-marker "
-        last = "last-row-marker"
-        session.send(first + "a" * (room - len(first)) + "b" * room + last)
-        session.wait_for_text(last)
-        self.assertEqual(len(self.input_rows(session.screen())), 3)
+        first = "first row marker "
+        last = "last row marker"
+        typed_message = first + "a" * (room - len(first)) + "b" * room + last
+        wrapped = [first + "a" * (room - len(first)), "b" * room, last]
+        session.send(typed_message)
+        drawn = session.wait_for(
+            lambda shown: self.message_rows(shown) == wrapped,
+            "the input window never drew the message that was typed",
+        )
+        self.assertEqual(self.message_rows(drawn), wrapped)
+        self.assertEqual(len(self.input_rows(drawn)), 3)
 
         # Up from the end walks into the row the wrap made and keeps the
         # message: the text there is placed under the caret and edited.
@@ -537,7 +565,7 @@ class WholeSessionProofTest(InstalledCase):
         session.send("^")
         started = session.wait_for_text("^" + first)
         self.assertTrue(
-            self.message_rows(started)[0].startswith(PROMPT + "^" + first),
+            self.message_rows(started)[0].startswith("^" + first),
             "the beginning of the message was not reachable from the first row:\n%s"
             % started,
         )
@@ -571,6 +599,20 @@ class WholeSessionProofTest(InstalledCase):
             "the end of the message was not reachable once the window was redrawn",
         )
         self.assertNotIn("just checking", "\n".join(self.message_rows(redrawn)))
+
+        # The message reaches the engine as the input window drew it: every
+        # character and every space that was typed, in the same order.
+        handed = "".join(self.message_rows(session.screen()))
+        session.send("\r")
+        session.wait_for(
+            lambda _shown: len(self.ends()) >= 2,
+            "the message typed into the window never reached the engine",
+        )
+        self.assertEqual(
+            self.starts()[-1]["text"].split("\n", 1)[0],
+            handed,
+            "the message that reached the engine was not the message that was typed",
+        )
 
         # The message is cleared with the session's own editing keys, and the
         # session is left with the terminal given back as it was found.
@@ -1028,10 +1070,7 @@ class WholeSessionProofTest(InstalledCase):
         for character in "notes":
             session.send(character)
         typed = session.wait_for(
-            lambda shown: any(
-                line.startswith(screen.INPUT_SIDE + " " + PROMPT + "notes")
-                for line in shown.split("\n")
-            ),
+            lambda shown: self.message_rows(shown) == ["notes"],
             "characters typed while the work ran never appeared in the input line",
         )
         self.assertTrue(
