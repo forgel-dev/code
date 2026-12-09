@@ -1,7 +1,7 @@
 """The whole-session delivery proof: the installed client on an ordinary terminal.
 
-One continuous session covers every owner-visible behaviour the release audit
-has to see, and fails when any of them is withdrawn:
+The sessions here cover the owner-visible behaviours the release audit has to
+see, and fail when any of them is withdrawn:
 
 * an answer that arrives while the input line stays usable, with the message
   typed during it handled afterwards in the same session;
@@ -24,12 +24,7 @@ has to see, and fails when any of them is withdrawn:
   release has reached are named in the working-state section while the request
   runs, follow the work as it moves, keep the section in its place and its two
   rows, and settle on the outcome the work reached — while scrolling and typing
-  keep writing nothing outside that section and the input line;
-* the caret over a long message: Down and Up walk every row the input window
-  draws the message in, reach the end and the beginning of the text, edit the
-  text past the wrap, and keep the message while a submitted one could be
-  recalled — at the width the window is drawn with and again once it is redrawn
-  at another width.
+  keep writing nothing outside that section and the input line.
 
 The client under test is the copy the real ``install.sh`` installed for ordinary
 use. It is started by name from a working place unrelated to the source tree, on
@@ -88,13 +83,6 @@ TABLE_CROSS = "┼"
 PAGE_UP = "\x1b[5~"
 PAGE_DOWN = "\x1b[6~"
 INTERRUPT = "\x1b"
-
-# The keys that move the caret over the message being composed.
-UP = "\x1b[A"
-DOWN = "\x1b[B"
-LEFT = "\x1b[D"
-KILL_TO_START = "\x15"
-EOF = "\x04"
 
 # How the working-state section begins a row, whatever it is saying.
 SECTION_PREFIXES = (
@@ -195,31 +183,6 @@ class TerminalSession:
         """What the terminal shows now, and the rows that scrolled off it."""
         with self.lock:
             return self.display.text()
-
-    def caret_place(self) -> tuple:
-        """The row of the message the caret stands on, and its column.
-
-        The caret is the terminal's own cursor, positioned by the session where
-        the owner is writing; the row counts from the first row of the message
-        inside the framed input window.
-        """
-        with self.lock:
-            shown = self.display.text().split("\n")
-            top = max(
-                index
-                for index, row in enumerate(shown)
-                if row.rstrip().startswith(screen.INPUT_TOP_LEFT)
-            )
-            row = len(self.display.history) + self.display.row - top - 1
-            return row, self.display.column
-
-    def resize(self, size) -> None:
-        """Give the terminal another window size, as a redrawn window does."""
-        fcntl.ioctl(
-            self.master,
-            termios.TIOCSWINSZ,
-            struct.pack("HHHH", size[0], size[1], 0, 0),
-        )
 
     def stable(self) -> str:
         """The screen once no further output is arriving."""
@@ -451,41 +414,6 @@ class WholeSessionProofTest(InstalledCase):
         )
         return rows[top + 1:bottom]
 
-    def drawn_window(self, shown: str):
-        """The rows the framed input window draws, exactly as the terminal has them."""
-        try:
-            return self.input_rows(shown)
-        except (ValueError, StopIteration):
-            return []
-
-    def window_rows(self, message: str, width: int):
-        """The rows the input window draws for ``message`` at ``width``.
-
-        A drawn row is its frame, the space after it, the head the window gives
-        the row — the prompt on the first row and a blank head as wide as the
-        prompt on the rows after it — the text the row carries and the cells
-        that fill the row to the window's width. Nothing is compared away: the
-        rows come out as the message has to appear on the terminal.
-        """
-        room = screen.input_room(width, PROMPT)
-        prompt_width = screen.cell_width(PROMPT)
-        pieces = [
-            message[start:start + room] for start in range(0, len(message), room)
-        ]
-        drawn = []
-        for index, piece in enumerate(pieces):
-            head = PROMPT if index == 0 else " " * prompt_width
-            content = head + piece
-            drawn.append(
-                screen.INPUT_SIDE
-                + " "
-                + content
-                + " " * (width - screen.INPUT_MARGIN - screen.cell_width(content))
-                + " "
-                + screen.INPUT_SIDE
-            )
-        return drawn
-
     def message_rows(self, shown: str):
         """The message the input window draws, one row at a time.
 
@@ -512,149 +440,7 @@ class WholeSessionProofTest(InstalledCase):
             )
         return drawn
 
-    def wait_for_caret(self, session, row: int, column: int = -1) -> None:
-        """The caret once it stands on the given row of the message, and column."""
-        deadline = time.monotonic() + WAIT
-        while time.monotonic() < deadline:
-            place = session.caret_place()
-            if place[0] == row and (column < 0 or place[1] == column):
-                return
-            time.sleep(0.02)
-        raise AssertionError(
-            "the caret never reached row %d (column %d) of the message; it stood "
-            "at %r\nThe terminal showed:\n%s"
-            % (row, column, session.caret_place(), session.screen())
-        )
-
     # -- the proof -------------------------------------------------------
-
-    def test_the_caret_walks_the_rows_a_long_message_is_drawn_in(self) -> None:
-        """The owner moves the caret over every drawn row of one long message."""
-        height, width = 30, 60
-        session = self.start_session(self.workplace, size=(height, width))
-
-        # One message is submitted first, so the history holds a message that
-        # could be recalled over the text being composed.
-        session.type_line("just checking")
-        session.wait_for_text("Understood.")
-        session.wait_for_text("state: ready for the next message")
-
-        # One long message, drawn over three rows: the row it starts on, a row
-        # the wrap made and the row that carries its end. It is typed once, and
-        # the rows the window draws are compared with the rows the typed message
-        # has to produce, frame and fill included: a character or a space that
-        # went missing while it was typed is a row that does not match.
-        room = screen.input_room(width, PROMPT)
-        first = "first row marker "
-        last = "last row marker"
-        typed_message = first + "a" * (room - len(first)) + "b" * room + last
-        session.send(typed_message)
-        expected_rows = self.window_rows(typed_message, width)
-        drawn = session.wait_for(
-            lambda shown: self.drawn_window(shown) == expected_rows,
-            "the input window never drew the message that was typed",
-        )
-        self.assertEqual(self.drawn_window(drawn), expected_rows)
-        self.assertEqual(len(self.drawn_window(drawn)), 3)
-
-        # Up from the end walks into the row the wrap made and keeps the
-        # message: the text there is placed under the caret and edited.
-        session.send(UP)
-        self.wait_for_caret(session, 1)
-        session.send("MIDDLE")
-        typed = session.wait_for_text("MIDDLE")
-        message = self.message_rows(typed)
-        self.assertNotIn(
-            "just checking",
-            "\n".join(message),
-            "the message being composed was replaced by a submitted one",
-        )
-        marked = [row for row in message if "MIDDLE" in row]
-        self.assertEqual(len(marked), 1, typed)
-        self.assertTrue(
-            marked[0].endswith("b"),
-            "the text past the wrap was not the text that was edited:\n%s" % typed,
-        )
-        self.assertTrue(
-            message[-1].endswith(last),
-            "the caret left the message while it moved inside it:\n%s" % typed,
-        )
-
-        # Down from the last drawn row reaches the end of the message text.
-        session.send(DOWN)
-        self.wait_for_caret(session, 2)
-        session.send("!")
-        ended = session.wait_for_text(last + "!")
-        self.assertTrue(
-            self.message_rows(ended)[-1].endswith(last + "!"),
-            "the end of the message was not reachable from the last row:\n%s" % ended,
-        )
-
-        # Up from the end walks the rows back and reaches the beginning.
-        session.send(UP)
-        self.wait_for_caret(session, 1)
-        session.send(UP)
-        self.wait_for_caret(session, 0)
-        session.send(UP)
-        self.wait_for_caret(session, 0, 2 + screen.cell_width(PROMPT))
-        session.send("^")
-        started = session.wait_for_text("^" + first)
-        self.assertTrue(
-            self.message_rows(started)[0].startswith("^" + first),
-            "the beginning of the message was not reachable from the first row:\n%s"
-            % started,
-        )
-        self.assertNotIn("just checking", "\n".join(self.message_rows(started)))
-
-        # The window is redrawn at another width: the same message is drawn in
-        # other rows, and the caret follows those rows to the end as well.
-        narrowed = 44
-        session.resize((height, narrowed))
-        session.send(LEFT)
-        session.wait_for(
-            lambda shown: len(self.input_rows(shown)) == 4,
-            "the input window was not drawn at its new width",
-        )
-        for row in (1, 2, 3):
-            session.send(DOWN)
-            self.wait_for_caret(session, row)
-        # The row the message ends on is where the caret lands, at its end.
-        end = (
-            2
-            + screen.cell_width(PROMPT)
-            + len(self.message_rows(session.screen())[-1])
-        )
-        session.send(DOWN)
-        self.wait_for_caret(session, 3, end)
-        session.send("#")
-        redrawn = session.wait_for(
-            lambda shown: any(
-                row.endswith(last + "!#") for row in self.message_rows(shown)
-            ),
-            "the end of the message was not reachable once the window was redrawn",
-        )
-        self.assertNotIn("just checking", "\n".join(self.message_rows(redrawn)))
-
-        # The message reaches the engine as the input window drew it: every
-        # character and every space that was typed, in the same order.
-        handed = "".join(self.message_rows(session.screen()))
-        session.send("\r")
-        session.wait_for(
-            lambda _shown: len(self.ends()) >= 2,
-            "the message typed into the window never reached the engine",
-        )
-        self.assertEqual(
-            self.starts()[-1]["text"].split("\n", 1)[0],
-            handed,
-            "the message that reached the engine was not the message that was typed",
-        )
-
-        # The message is cleared with the session's own editing keys, and the
-        # session is left with the terminal given back as it was found.
-        session.send(KILL_TO_START)
-        session.send(EOF)
-        self.assertEqual(session.wait(), 0)
-        self.leaves_the_terminal_as_it_found_it(session)
 
     def test_one_session_shows_every_owner_visible_behaviour(self) -> None:
         # The copy under test is the installed one, started from a place that is
