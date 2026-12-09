@@ -19,15 +19,21 @@
 # $HOME/.profile and a warning that names the edited file. After writing the
 # block the installer starts that shell as a login interactive shell from a
 # cleared environment, in a process group of its own, under a hard time limit.
-# A watchdog stops that shell once the limit elapses, and the installer times
-# the check itself: a shell that outlived the limit fails the installation,
-# whatever the ordering of its own exit and the watchdog's timeout record. The
-# absence of a recorded timeout at the moment the check's result arrives is
-# never taken as evidence that the check kept its bound. Nothing the check
-# started outlives it: the dedicated group, and the descendants that left it,
-# are stopped on every exit path. The installer then checks that
-# ``forgel-code`` resolves to the launcher it just wrote. Re-running replaces
-# the installation; running with ``--uninstall`` removes it again.
+# It waits for that shell to finish answering and takes the verdict from that
+# answer: a shell that needs a while is judged by what it says, and a shell that
+# resolves something other than the launcher it just wrote fails the
+# installation. A watchdog stops a shell that reaches the limit, and the
+# installer times the check itself, so reaching the limit is always a failure
+# that says the shell did not answer, whatever the ordering of that shell's own
+# exit and the watchdog's timeout record. The absence of a recorded timeout at
+# the moment the check's result arrives is never taken as evidence that the
+# check kept its bound, and a shell that answered inside the limit keeps its own
+# outcome. Nothing the check started outlives it: the dedicated group, and the
+# descendants that left it, are stopped on every exit path. The installer
+# records what the fresh session resolved, on the passing and on the failing
+# path, and a failure names the change it made, where the client went and the
+# next step. Re-running replaces the installation; running with ``--uninstall``
+# removes it again.
 #
 # Installing the client alone is not enough to use it, so the same run also
 # makes sure an engine the client supports is in place. The engine publishes its
@@ -1088,8 +1094,11 @@ report_resolved() {
     printf '%s\n' "$1" | sed -n 's/^forgel-fresh-resolved=//p' | tail -n 1
 }
 
-# The defined failure report: the edited file, the exact block, the shell that
-# was checked and the PATH that shell reported.
+# The defined failure report: the change the installer made, where the client
+# was placed, what the fresh session resolved and what the owner can do next.
+# Reaching the bound is reported as a shell that did not answer; a shell that
+# answered inside the bound is reported with its own status, which is never
+# the same message, so the two cannot be confused.
 verification_failure() {
     shell=$1
     profile=$2
@@ -1100,24 +1109,34 @@ verification_failure() {
     echo "install.sh: the fresh login shell did not put forgel-code on PATH" >&2
     case $status in
         0) ;;
-        124) echo "install.sh: the check was stopped after ${limit}s; a timed-out or signalled check is a failure" >&2 ;;
+        124) echo "install.sh: the fresh login shell did not answer; the check was stopped after ${limit}s and a stopped check is a failure" >&2 ;;
         start) echo "install.sh: the fresh login shell could not be started" >&2 ;;
         *) echo "install.sh: the fresh login shell exited with status $status" >&2 ;;
     esac
+    echo "install.sh: configuration change: the PATH block below was added to $profile" >&2
     echo "install.sh: login shell: $shell" >&2
     echo "install.sh: profile file: $profile" >&2
+    echo "install.sh: the client was placed in: $PREFIX" >&2
     echo "install.sh: launcher: $LAUNCHER" >&2
     echo "install.sh: PATH block written:" >&2
     print_block >&2
+    if [ -n "$resolved" ]; then
+        echo "install.sh: the fresh login shell resolved forgel-code to: $resolved" >&2
+    else
+        echo "install.sh: the fresh login shell did not find forgel-code on its PATH" >&2
+    fi
     echo "install.sh: PATH in the fresh shell: ${fresh_path:-<empty>}" >&2
     echo "install.sh: forgel-code resolves to: ${resolved:-<not found>}" >&2
-    echo "install.sh: check that $shell reads $profile when it starts a login session" >&2
+    echo "install.sh: next step: check that $shell reads $profile when it starts a login session, then open a new terminal and run 'forgel-code'; if it still does not resolve, run 'install.sh --uninstall' and install again." >&2
     return 0
 }
 
-# Verify the block in a freshly started login interactive shell. The check
-# passes only when that shell answered in time, exited cleanly and resolved
-# ``forgel-code`` to the launcher just written, character for character.
+# Verify the block in a freshly started login interactive shell. The installer
+# waits for that shell to answer and takes the verdict from that answer: the
+# check passes only when the shell finished inside the bound, ended with its own
+# success and resolved ``forgel-code`` to the launcher just written, character
+# for character. Everything else fails and says which of those happened, and a
+# shell that reached the bound is always one of them.
 verify_profile() {
     shell=$1
     profile=$2
@@ -1222,9 +1241,15 @@ install_client() {
         return 1
     fi
     printf '%s\n' "$installed"
-    echo "Installed into $PREFIX"
-    echo "Launcher: $LAUNCHER"
-    add_path
+    echo "Client files placed in $PREFIX"
+    echo "Launcher placed at $LAUNCHER"
+    if ! add_path; then
+        return 1
+    fi
+    # The installation is reported as a success only once the path it put in
+    # place has been checked; a run whose check failed never reaches this line.
+    echo "Forgel Code is installed."
+    return 0
 }
 
 # Order two versions with the project's release ordering.

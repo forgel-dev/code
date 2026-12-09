@@ -52,15 +52,20 @@ profiles that carry it, leaves exactly one entry. There is no unguarded
 
 After writing the block the installer checks it: it starts the detected login
 shell as a login interactive shell from a cleared environment, under a bounded
-time limit enforced without GNU `timeout`, and requires `command -v forgel-code`
-to resolve to the launcher it just wrote. On success it prints the detected
-shell, the edited profile file and the path that fresh shell resolved. If the
-check fails, or the shell does not answer within the limit, it exits non-zero
-and prints on stderr the edited profile file, the exact block it wrote, the
-shell it checked, the `PATH` that shell saw and what `forgel-code` resolved to,
-so a profile your login shell never reads is never reported as active.
-Re-running keeps exactly one marked block and leaves the rest of the file as it
-was.
+time limit enforced without GNU `timeout`, waits for that shell to answer and
+requires `command -v forgel-code` to resolve to the launcher it just wrote. A
+shell that needs a while is waited for and judged by its own answer. On success
+it prints the detected shell, the edited profile file, the path that fresh shell
+resolved and a statement that the installation succeeded. If the check fails, or
+the shell does not answer within the limit, the run never claims success: it
+exits non-zero and prints on stderr the configuration change it made, where the
+client was placed, the exact block it wrote, the shell it checked, the `PATH`
+that shell saw, what `forgel-code` resolved to there — a location, or a plain
+statement that it was not found — and the next step to take. A shell that does
+not answer is reported as such, and a shell that answered with its own failure is
+reported with that outcome instead of as a timeout, so a profile your login shell
+never reads is never reported as active. Re-running keeps exactly one marked
+block and leaves the rest of the file as it was.
 
 ### The engine
 
