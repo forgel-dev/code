@@ -6,7 +6,7 @@
 - Release train: `20261207103830172322_make-the-forgel-code-terminal-client-choose-its-`
 - Preset: python
 - Version files: none
-- GitHub release: pending
+- GitHub release: https://github.com/forgel-dev/code/releases/tag/v0.7.0
 
 ## Tasks
 
