@@ -183,6 +183,38 @@ class FreshShellAnswerTest(unittest.TestCase):
         self.assertIn(str(self.launcher), result.stderr)
         self.assertIn("next step:", result.stderr)
 
+    def test_a_failure_names_the_change_the_placement_and_the_next_step(self) -> None:
+        """A failing check explains what was done, where it went and what to do."""
+        # The shell ends inside the bound without the block ever reaching it, so
+        # the run fails and has to explain itself to the owner.
+        self.start_with("exit 3\n")
+
+        result = self.install()
+
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn(
+            "configuration change: the PATH block below was added to %s" % self.profile,
+            result.stderr,
+            "the failure did not name the configuration change it made:\n%s"
+            % result.stderr,
+        )
+        self.assertIn(
+            "the client was placed in: %s" % self.prefix,
+            result.stderr,
+            "the failure did not name where the client was placed:\n%s" % result.stderr,
+        )
+        self.assertIn("launcher: %s" % self.launcher, result.stderr)
+        self.assertIn(NOT_FOUND_STATEMENT, result.stderr)
+        self.assertIn("forgel-code resolves to: <not found>", result.stderr)
+        self.assertIn(
+            "next step: check that %s reads %s" % (LOGIN_SHELL, self.profile),
+            result.stderr,
+            "the failure did not give the owner a concrete next step:\n%s"
+            % result.stderr,
+        )
+        self.assertIn("open a new terminal and run 'forgel-code'", result.stderr)
+        self.assertNotIn(SUCCESS_STATEMENT, result.stdout)
+
     def test_a_shell_that_never_answers_fails_at_the_bound(self) -> None:
         """Reaching the bound is a failure that says the shell did not answer."""
         pid_file = self.base / "quiet-shell.pid"
