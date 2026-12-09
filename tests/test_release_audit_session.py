@@ -451,6 +451,41 @@ class WholeSessionProofTest(InstalledCase):
         )
         return rows[top + 1:bottom]
 
+    def drawn_window(self, shown: str):
+        """The rows the framed input window draws, exactly as the terminal has them."""
+        try:
+            return self.input_rows(shown)
+        except (ValueError, StopIteration):
+            return []
+
+    def window_rows(self, message: str, width: int):
+        """The rows the input window draws for ``message`` at ``width``.
+
+        A drawn row is its frame, the space after it, the head the window gives
+        the row — the prompt on the first row and a blank head as wide as the
+        prompt on the rows after it — the text the row carries and the cells
+        that fill the row to the window's width. Nothing is compared away: the
+        rows come out as the message has to appear on the terminal.
+        """
+        room = screen.input_room(width, PROMPT)
+        prompt_width = screen.cell_width(PROMPT)
+        pieces = [
+            message[start:start + room] for start in range(0, len(message), room)
+        ]
+        drawn = []
+        for index, piece in enumerate(pieces):
+            head = PROMPT if index == 0 else " " * prompt_width
+            content = head + piece
+            drawn.append(
+                screen.INPUT_SIDE
+                + " "
+                + content
+                + " " * (width - screen.INPUT_MARGIN - screen.cell_width(content))
+                + " "
+                + screen.INPUT_SIDE
+            )
+        return drawn
+
     def message_rows(self, shown: str):
         """The message the input window draws, one row at a time.
 
@@ -506,21 +541,21 @@ class WholeSessionProofTest(InstalledCase):
 
         # One long message, drawn over three rows: the row it starts on, a row
         # the wrap made and the row that carries its end. It is typed once, and
-        # the rows the input window draws are compared with the text that was
-        # typed: a character or a space that went missing while it was typed is
-        # a row that does not read as the message.
+        # the rows the window draws are compared with the rows the typed message
+        # has to produce, frame and fill included: a character or a space that
+        # went missing while it was typed is a row that does not match.
         room = screen.input_room(width, PROMPT)
         first = "first row marker "
         last = "last row marker"
         typed_message = first + "a" * (room - len(first)) + "b" * room + last
-        wrapped = [first + "a" * (room - len(first)), "b" * room, last]
         session.send(typed_message)
+        expected_rows = self.window_rows(typed_message, width)
         drawn = session.wait_for(
-            lambda shown: self.message_rows(shown) == wrapped,
+            lambda shown: self.drawn_window(shown) == expected_rows,
             "the input window never drew the message that was typed",
         )
-        self.assertEqual(self.message_rows(drawn), wrapped)
-        self.assertEqual(len(self.input_rows(drawn)), 3)
+        self.assertEqual(self.drawn_window(drawn), expected_rows)
+        self.assertEqual(len(self.drawn_window(drawn)), 3)
 
         # Up from the end walks into the row the wrap made and keeps the
         # message: the text there is placed under the caret and edited.
