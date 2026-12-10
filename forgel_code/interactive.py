@@ -23,7 +23,7 @@ from typing import Any, Dict, List, Optional, Sequence, TextIO, Tuple
 from . import __version__, commands, compat, markup, slash, stream
 from .editor import Composer
 from .engine import Engine, EngineError
-from .keys import Key, KeyDecoder, as_pasted, is_pasted_block
+from .keys import Key, KeyDecoder, as_pasted
 from .project import (
     FOLDER,
     NONE,
@@ -4402,17 +4402,19 @@ class InteractiveSession:
         """The keys that arrived, or none when the owner has not typed.
 
         A terminal that marks a paste hands it over as one key carrying the whole
-        block, so no line break of it is a send. One that gives no separate
-        signal for a paste hands its text over as ordinary keystrokes: the line
-        breaks that further keys follow in the same read are content of the
-        input window, and a line break that ends what arrived is the owner's own
-        send, exactly as it is when nothing is pasted.
+        block, so no line break of it is a send, and the keys the owner presses
+        are acted on exactly as they were typed. Only a terminal that answers
+        that it gives no separate signal for a paste hands the text of a paste
+        over as ordinary keystrokes: there the line breaks that further keys
+        follow in the same read are content of the input window, and a line break
+        that ends what arrived is the owner's own send, exactly as it is when
+        nothing is pasted.
         """
         data = self.terminal.read(timeout)
         if not data:
             return []
         keys = self.decoder.feed(data)
-        if not keys or not self.terminal.is_tty() or not is_pasted_block(keys):
+        if not keys or not self.terminal.is_tty() or self.terminal.marks_pastes():
             return keys
         return as_pasted(keys)
 

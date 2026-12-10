@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import codecs
 import os
+import re
 import shutil
 import sys
 import threading
@@ -30,6 +31,13 @@ SHOW_CURSOR = "\x1b[?25h"
 # block of text instead of handing it over as keystrokes that could send it.
 PASTE_ON = "\x1b[?2004h"
 PASTE_OFF = "\x1b[?2004l"
+
+# Asking the terminal whether it knows that mode: a terminal that answers with
+# state ``0`` does not know it and so gives no separate signal for a paste, and
+# one that answers with any other state marks every pasted block as a paste.
+PASTE_QUERY = "\x1b[?2004$p"
+PASTE_REPORT = re.compile(r"\x1b\[\?2004;(\d+)\$y")
+PASTE_REPORT_START = "\x1b[?2004;"
 
 # The width and height of a screen the terminal does not report.
 FALLBACK_SIZE = (80, 24)
@@ -57,6 +65,9 @@ class Terminal:
         # terminal the session left, so the row and the cursor it left stand.
         self.left = False
         self.eof = False
+        # What the terminal answered about marking a paste, until it answers.
+        self.paste_marks: Optional[bool] = None
+        self.report_pending = ""
         self._saved: Optional[list] = None
 
     # -- capabilities ---------------------------------------------------
@@ -67,6 +78,16 @@ class Terminal:
             return bool(self.out.isatty() and self.inp.isatty())
         except (AttributeError, ValueError):
             return False
+
+    def marks_pastes(self) -> bool:
+        """Whether a pasted block arrives marked as a paste.
+
+        Only a terminal that answers that it does not know the bracketed paste
+        mode gives no separate signal for a paste; until such an answer arrives
+        the terminal is taken at its word, so a line break the owner presses is
+        never read as a line of anything they pasted.
+        """
+        return self.paste_marks is not False
 
     def size(self) -> Tuple[int, int]:
         """The visible width and height, in characters."""
@@ -107,7 +128,9 @@ class Terminal:
         self.entered = True
         # A pasted block is asked to arrive as a block of text: the terminal
         # marks it, so none of its line breaks is read as the owner's own send.
-        self.write(PASTE_ON)
+        # The query then asks whether the terminal knows that mode at all, so a
+        # terminal that does not know it is not mistaken for one that does.
+        self.write(PASTE_ON + PASTE_QUERY)
 
     def leave(self) -> None:
         """Give the terminal back with its settings as they were found."""
@@ -131,8 +154,40 @@ class Terminal:
     def read(self, timeout: float = READ_TIMEOUT) -> str:
         """The characters that arrived, decoded; empty when none did."""
         if not self.is_tty():
-            return self._read_stream(timeout)
-        return self._read_tty(timeout)
+            data = self._read_stream(timeout)
+        else:
+            data = self._read_tty(timeout)
+        return self._answer(data) if data else data
+
+    def _answer(self, data: str) -> str:
+        """Take the terminal's answer about the paste marking out of its keys.
+
+        The answer is the terminal speaking, not the owner: its state is kept
+        and none of it reaches the session as a key of its own.
+        """
+        text = self.report_pending + data
+        self.report_pending = ""
+        found = PASTE_REPORT.search(text)
+        while found is not None:
+            self.paste_marks = found.group(1) != "0"
+            text = text[: found.start()] + text[found.end():]
+            found = PASTE_REPORT.search(text)
+        held = self._report_prefix(text)
+        if held:
+            self.report_pending = text[len(text) - held:]
+            text = text[: len(text) - held]
+        return text
+
+    @staticmethod
+    def _report_prefix(text: str) -> int:
+        """How much of the end of ``text`` may still be the start of an answer."""
+        for length in range(min(len(text), len(PASTE_REPORT_START)), 2, -1):
+            if PASTE_REPORT_START.startswith(text[-length:]):
+                return length
+        start = text.rfind(PASTE_REPORT_START)
+        if start >= 0 and PASTE_REPORT.match(text, start) is None:
+            return len(text) - start
+        return 0
 
     def _read_stream(self, timeout: float) -> str:
         """Read a stream that is not a terminal, waiting at most ``timeout``."""

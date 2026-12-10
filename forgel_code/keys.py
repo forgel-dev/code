@@ -219,10 +219,12 @@ def is_pasted_block(keys: List[Key]) -> bool:
 
     A terminal that gives no separate signal for a paste hands the text over as
     ordinary keystrokes, so a line break of a pasted block arrives looking like
-    the owner's own Enter. The owner's Enter ends what was typed: nothing of the
-    message is handed over after it, so a line break that other keys follow in
-    the same read came from a pasted block. A line break that is the last key of
-    what arrived is the owner's send.
+    the owner's own Enter. There the owner's Enter ends what was typed: nothing
+    of the message is handed over after it, so a line break that other keys
+    follow in the same read came from a pasted block. A line break that is the
+    last key of what arrived is the owner's send. A terminal that marks pastes
+    is never read this way: it says so, and every key it hands over is the
+    owner's own.
     """
     breaks = [index for index, key in enumerate(keys) if key.name in LINE_BREAKS]
     return bool(breaks) and breaks[0] < len(keys) - 1
@@ -233,7 +235,9 @@ def as_pasted(keys: List[Key]) -> List[Key]:
 
     A line break that further keys follow in the same read is a line of the
     pasted text; one that is the last key of the read is the owner's own send
-    and stays one, exactly as it behaves when nothing is pasted.
+    and stays one, exactly as it behaves when nothing is pasted. This is what a
+    terminal that gives no separate signal for a paste leaves to be worked out;
+    a terminal that marks pastes sends the block as one ``paste`` key instead.
     """
     last = len(keys) - 1
     return [
