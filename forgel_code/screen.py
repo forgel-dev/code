@@ -90,6 +90,20 @@ DIFF_FILE = "▸ "
 # How many rows of one file's diff are shown before the rest is stated.
 PROPOSAL_PREVIEW_ROWS = 8
 
+# What an agent's question is drawn with: the line that opens it, the mark of
+# the question the owner is answering, the mark of one still waiting, and the
+# checkbox controls of a question that accepts several answers. A question is
+# told apart from a single-answer one by those checkboxes, so a surface without
+# colour shows the difference as well.
+QUESTION_LINE = "? "
+QUESTION_PICK = "❯ "
+QUESTION_WAIT = "  "
+QUESTION_CHECKED = "[x] "
+QUESTION_UNCHECKED = "[ ] "
+QUESTION_HINT = "  "
+# What separates an option's label from its short description.
+QUESTION_DETAIL = " — "
+
 
 def cell_width(text: str) -> int:
     """The width ``text`` takes on the terminal, in character cells.
@@ -586,6 +600,11 @@ class Composition:
         # above the input line so its own rows change without a line being
         # added.
         self.section: List[str] = []
+        # The question the agent is waiting to hear about: its questions, the
+        # option the owner picked and the answer being typed. It is drawn in
+        # place as well, because the highlight and the checkboxes change with
+        # every keystroke.
+        self.question: Optional[Dict[str, Any]] = None
         # The turn whose shortened content was already shown whole, so the
         # owner asking for it again does not show it twice.
         self.detailed: Optional[Tuple[int, int]] = None
@@ -698,6 +717,18 @@ class Composition:
         if wanted == self.section:
             return False
         self.section = wanted
+        self.touch()
+        return True
+
+    def set_question(self, surface: Optional[Dict[str, Any]]) -> bool:
+        """Show ``surface`` as the question waiting for the owner; ``False`` when unchanged.
+
+        ``None`` states that no question is pending, so the surface stops being
+        drawn: a question the engine no longer reports leaves the screen.
+        """
+        if surface == self.question:
+            return False
+        self.question = surface
         self.touch()
         return True
 
@@ -1030,6 +1061,83 @@ class Composition:
             for line in self.section[:MAX_SECTION_ROWS]
         ]
 
+    def question_lines(self, width: int) -> List[str]:
+        """The question waiting for the owner, as the screen draws it.
+
+        The question's own text opens the surface and each ready-made option
+        follows with its label and, when it has one, its short description. A
+        question that accepts one answer marks the option the owner picked; one
+        that accepts several carries a checkbox per option instead, so the two
+        are told apart without colour as well, and its free-text form stands
+        beside the checkboxes rather than in place of them. Several pending
+        questions are one list: the one being answered is first, the count names
+        it and how many wait after it, and each of the others is named below.
+        """
+        surface = self.question
+        if not surface:
+            return []
+        questions = list(surface.get("questions") or [])
+        if not questions:
+            return []
+        labels = self.labels
+        current = questions[0]
+        multiple = bool(current.get("multiple"))
+        options = list(current.get("options") or [])
+        lines = plain_lines(QUESTION_LINE + labels["question_title"], width)
+        position = int(surface.get("position") or 1)
+        total = int(surface.get("total") or len(questions))
+        if total > 1:
+            lines.extend(
+                plain_lines(
+                    QUESTION_HINT
+                    + labels["question_count"]
+                    % (position, total, max(0, total - position)),
+                    width,
+                )
+            )
+        lines.extend(plain_lines(QUESTION_PICK + str(current.get("text") or ""), width))
+        if multiple:
+            lines.extend(
+                plain_lines(QUESTION_HINT + labels["question_multiple"], width)
+            )
+        choice = int(surface.get("choice", -1))
+        checked = set(surface.get("checked") or [])
+        for position, option in enumerate(options):
+            mark = QUESTION_PICK if position == choice else QUESTION_WAIT
+            if multiple:
+                mark += (
+                    QUESTION_CHECKED if position in checked else QUESTION_UNCHECKED
+                )
+            row = mark + str(option.get("label") or "")
+            description = str(option.get("description") or "")
+            if description:
+                row += QUESTION_DETAIL + description
+            lines.extend(plain_lines(row, width))
+        typed = str(surface.get("text") or "")
+        lines.extend(
+            plain_lines(
+                QUESTION_HINT
+                + labels["question_free"]
+                % (typed or labels["question_free_empty"]),
+                width,
+            )
+        )
+        if surface.get("required"):
+            lines.extend(
+                plain_lines(QUESTION_HINT + labels["question_required"], width)
+            )
+        lines.extend(
+            plain_lines(
+                QUESTION_HINT
+                + labels["question_hint_multiple" if multiple else "question_hint"],
+                width,
+            )
+        )
+        for waiting in questions[1:]:
+            text = str(waiting.get("text") or "")
+            lines.extend(plain_lines(QUESTION_WAIT + text, width))
+        return self.region_lines(WORK_REGION, lines)
+
     def input_lines(
         self,
         width: int,
@@ -1108,7 +1216,9 @@ class Composition:
         here gives the whole bottom of the screen at once, for a surface that
         is drawn in one piece rather than written as the session goes. The
         working-state section keeps its place between the state and the input
-        window. A display of ``height`` rows keeps the input window whole and
+        window, and the question waiting for the owner between the section and
+        the window, so what is being answered stands beside the answer being
+        typed. A display of ``height`` rows keeps the input window whole and
         the state above it as far as it has room, so the frame around the text
         is never cut in half.
         """
@@ -1118,6 +1228,7 @@ class Composition:
             state = state[-MAX_STATE_ROWS:]
         head.extend(state)
         head.extend(self.section_lines(width))
+        head.extend(self.question_lines(width))
         rows = MAX_INPUT_ROWS + 2
         if height is not None:
             rows = max(INPUT_MIN_ROWS, min(rows, max(0, height - 1)))
@@ -1197,6 +1308,10 @@ class LogPainter:
         # title of its own yet.
         self.work = ""
         self.stated = False
+        # The question as a captured stream last wrote it: such a surface has
+        # no place to draw in, so the question is written where it stands, once
+        # per change.
+        self.question = ""
         # The actions whose outcome was not known when their turn came, kept
         # in the order they happened and written once their outcome is known.
         self.pending: list = []
@@ -1222,7 +1337,30 @@ class LogPainter:
             self.partial = ""
             self.titled = False
         self._settle_pending(composition)
+        self._question(composition)
         self._work(composition.work_lines(), composition.state_title(self.width))
+
+    def _question(self, composition: "Composition") -> None:
+        """Write the pending question into a surface that has no place to draw it.
+
+        A terminal keeps the question in its live part, where the highlight and
+        the checkboxes change without a line being added. A captured stream has
+        no such part, so the question is written where it stands and written
+        again only when what it holds changed; a question that is no longer
+        pending writes nothing more, and the session's own statement of the
+        answer taken follows it.
+        """
+        if self.drawn:
+            return
+        stated = "\n".join(composition.question_lines(self.width))
+        if stated == self.question:
+            return
+        if stated:
+            # The row a text was still growing ends here, so the question is
+            # written below it and what continues the text starts under that.
+            self._flush_open()
+            self.write(stated + "\n")
+        self.question = stated
 
     def _work(self, lines: Sequence[str], title: str) -> None:
         """Write the state of the work where it changed.
@@ -1450,11 +1588,11 @@ class ScreenPainter:
     Everything the session has to say — the turns of the conversation, the
     agent's answers as they arrive and the state of the work — is written once,
     in the order it happened, so the terminal's own scrollback keeps it, its own
-    pointer selects it and its own clipboard copies it. The only part drawn
-    again in place is the working-state section with the framed input window
-    under it, and it is drawn again only when what it holds changed: an idle
-    session, a scrolled or selected screen and a window that kept its size write
-    nothing at all.
+    pointer selects it and its own clipboard copies it. The only parts drawn
+    again in place are the question waiting for the owner, the working-state
+    section and the framed input window under them, and they are drawn again
+    only when what they hold changed: an idle session, a scrolled or selected
+    screen and a window that kept its size write nothing at all.
     """
 
     def __init__(
@@ -1504,15 +1642,24 @@ class ScreenPainter:
             self.identity_written = True
             self.pending = "\n".join(self.identity) + "\n" + self.pending
         section = composition.section_lines(width)
-        # The input window is drawn whole; the section keeps the rows the
-        # display has left above it, so the frame around the text is never cut.
+        question = composition.question_lines(width)
+        # The input window is drawn whole; the question and the section keep the
+        # rows the display has left above it, so the frame around the text is
+        # never cut. The question comes before the section: it is what the
+        # keyboard is acting on.
         limit = max(0, height - 1)
-        if len(section) > max(0, limit - INPUT_MIN_ROWS):
-            section = section[:max(0, limit - INPUT_MIN_ROWS)]
-        rows = max(INPUT_MIN_ROWS, min(MAX_INPUT_ROWS + 2, limit - len(section)))
+        room = max(0, limit - INPUT_MIN_ROWS)
+        if len(question) > room:
+            question = question[:room]
+        if len(section) > max(0, room - len(question)):
+            section = section[:max(0, room - len(question))]
+        rows = max(
+            INPUT_MIN_ROWS,
+            min(MAX_INPUT_ROWS + 2, limit - len(section) - len(question)),
+        )
         region, place = composition.input_lines(width, text, prompt, caret, rows)
-        region = section + region
-        place = (len(section) + place[0], place[1])
+        region = section + question + region
+        place = (len(section) + len(question) + place[0], place[1])
         if not self.pending and region == self.region and place == self.caret:
             # Nothing arrived and the live part holds what it held: the screen
             # stays as it is, with a selection on it untouched.

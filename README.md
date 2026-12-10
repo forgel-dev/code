@@ -369,6 +369,33 @@ what failed and what to do next, and does not treat the proposal as accepted.
 The session's own labels and sentences follow your language, while the file
 names and the proposed lines are shown exactly as the agent reported them.
 
+When the agent needs a decision it cannot take itself, it asks you in the
+session. The question's own words are shown, followed by each ready-made answer
+with the label the agent gave it and, when it gave one, its short explanation,
+and the answer you may type yourself is always offered as well. Up and Down
+move the highlight over the ready-made answers, Enter takes the highlighted one,
+and what you type takes its place, so exactly one of the two is sent. A question that
+accepts several answers carries a checkbox for every answer instead: Tab ticks
+or unticks the highlighted one, several stay ticked at once, and the answer you
+type stands beside them rather than replacing them, so the question is answered
+by the ticked answers together with what you typed. A question with nothing
+ticked and nothing typed sends nothing and says that a choice or a typed answer
+is there to give.
+
+Several questions waiting at the same time are shown as one list: the question
+being answered is marked, the count says how many wait after it, and each is
+answered in turn without leaving the session. Every answer reaches the agent as
+the answer to the question that asked it, exactly once, and the whole set is
+what the agent continues with. While a question is open the keyboard acts inside
+it, the message you already composed stays as it was and is sent afterwards, and
+the rest of the session keeps working: the dialog, the actions, the proposals,
+the working-state section and the progress of the running request stay on the
+screen. Once you answer, the session states that the answer was taken, naming
+the question it belongs to, and the question leaves the screen; a question the
+engine reports as answered or withdrawn leaves it as well. A request that asks
+nothing shows no question at all, and the arrows and Enter keep working exactly
+as before.
+
 Some sentences ask the session for one specific action:
 
 | You write | What the session asks the engine for |

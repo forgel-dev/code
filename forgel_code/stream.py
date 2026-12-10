@@ -29,6 +29,7 @@ from .screen import ACTION_DONE, ACTION_FAILED, ACTION_STARTED
 TEXT = "text"
 ACTION = "action"
 PROPOSAL = "proposal"
+QUESTION = "question"
 
 # The kinds a text event names itself with.
 TEXT_KINDS = frozenset(["text", "delta", "reply", "chunk", "token", "message", "output"])
@@ -94,6 +95,60 @@ FILE_REASON_FIELDS = ("reason", "error", "message", "detail", "explanation")
 # The marker a line of a proposal carries when it is added or removed.
 ADDED_MARKER = "+"
 REMOVED_MARKER = "-"
+
+# The kinds a question event names itself with: the agent needs a decision from
+# the owner and waits for the answer before it continues.
+QUESTION_KINDS = frozenset(["question", "ask", "questions", "input_request", "elicit"])
+
+# The fields a question event may use for its identifier, its own text, its
+# ready-made options, whether it accepts several answers, and its state.
+QUESTION_ID_FIELDS = (
+    "id",
+    "question_id",
+    "call_id",
+    "tool_call_id",
+    "action_id",
+    "step_id",
+)
+QUESTION_TEXT_FIELDS = ("question", "prompt", "ask", "text", "message", "title")
+QUESTION_OPTION_FIELDS = ("options", "choices", "answers", "variants")
+QUESTION_MULTIPLE_FIELDS = ("multiple", "multi", "multi_select", "multiselect", "several")
+QUESTION_STATE_FIELDS = ("state", "status", "phase", "outcome")
+
+# The fields of one ready-made option: the answer it stands for, the label the
+# owner reads and the short description that explains it.
+OPTION_ID_FIELDS = ("id", "key", "value")
+OPTION_LABEL_FIELDS = ("label", "title", "name", "text", "option", "value")
+OPTION_DESCRIPTION_FIELDS = ("description", "detail", "hint", "help", "note")
+
+# The states a question reports. Only a question that is still pending is shown;
+# an answered or a withdrawn one is no longer the owner's to answer.
+QUESTION_PENDING = "pending"
+QUESTION_ANSWERED = "answered"
+QUESTION_WITHDRAWN = "withdrawn"
+PENDING_STATES = frozenset(["", "pending", "ask", "asked", "open", "waiting"])
+ANSWERED_STATES = frozenset(
+    ["answered", "answer", "taken", "accepted", "resolved", "done", "completed"]
+)
+WITHDRAWN_STATES = frozenset(
+    [
+        "withdrawn",
+        "withdraw",
+        "cancel",
+        "cancelled",
+        "canceled",
+        "closed",
+        "dropped",
+        "abandoned",
+        "expired",
+        "gone",
+    ]
+)
+
+# The values a question uses to say that several answers are accepted at once.
+MULTIPLE_VALUES = frozenset(
+    ["1", "true", "yes", "y", "on", "multiple", "multi", "many", "several"]
+)
 
 # The states an action reports: a started one is shown as it begins, a failing
 # one with its reason, and any other state it names is its final outcome.
@@ -332,12 +387,86 @@ def _proposal_event(payload: Dict[str, Any]) -> Optional[Event]:
     )
 
 
+def _question_state(payload: Dict[str, Any]) -> str:
+    """Whether the question still waits for the owner, or is over."""
+    raw = _first(payload, QUESTION_STATE_FIELDS)
+    state = str(raw).strip().lower() if raw is not None else ""
+    if state in ANSWERED_STATES:
+        return QUESTION_ANSWERED
+    if state in WITHDRAWN_STATES:
+        return QUESTION_WITHDRAWN
+    return QUESTION_PENDING
+
+
+def _question_multiple(payload: Dict[str, Any]) -> bool:
+    """Whether the question accepts several answers at once."""
+    value = _first(payload, QUESTION_MULTIPLE_FIELDS)
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    if isinstance(value, str):
+        return value.strip().lower() in MULTIPLE_VALUES
+    return False
+
+
+def _question_option(entry: Any) -> Optional[Dict[str, str]]:
+    """One ready-made option: the answer it stands for, its label and a hint."""
+    if isinstance(entry, str):
+        label = entry.strip()
+        return {"id": label, "label": label, "description": ""} if label else None
+    if not isinstance(entry, dict):
+        return None
+    label = _text_of(_first(entry, OPTION_LABEL_FIELDS))
+    identifier = _text_of(_first(entry, OPTION_ID_FIELDS))
+    description = _text_of(_first(entry, OPTION_DESCRIPTION_FIELDS))
+    # An option that names only one of its answer and its label carries both.
+    label = label or identifier
+    identifier = identifier or label
+    if not label:
+        return None
+    return {"id": identifier, "label": label, "description": description}
+
+
+def _question_options(entries: Any) -> List[Dict[str, str]]:
+    """The ready-made options of one question, in the order given."""
+    if isinstance(entries, (str, dict)):
+        entries = [entries]
+    if not isinstance(entries, (list, tuple)):
+        return []
+    options = [_question_option(entry) for entry in entries]
+    return [option for option in options if option is not None]
+
+
+def _question_event(payload: Dict[str, Any]) -> Optional[Event]:
+    """One question the agent puts to the owner, as the session shows it."""
+    state = _question_state(payload)
+    identifier = _first(payload, QUESTION_ID_FIELDS)
+    text = _text_of(_first(payload, QUESTION_TEXT_FIELDS))
+    options = _question_options(_first(payload, QUESTION_OPTION_FIELDS))
+    if state == QUESTION_PENDING and not text and not options:
+        # Nothing asks the owner anything, so there is no question to show.
+        return None
+    return Event(
+        QUESTION,
+        {
+            "id": _text_of(identifier) if identifier is not None else "",
+            "text": text,
+            "options": options,
+            "multiple": _question_multiple(payload),
+            "state": state,
+        },
+    )
+
+
 def classify(payload: Dict[str, Any]) -> Optional[Event]:
     """The event one JSON object of the stream is, if it is one."""
     if "ok" in payload:
         # The engine's own envelope closes the request; it is not an event.
         return None
     kind = str(payload.get("kind") or payload.get("type") or "").lower()
+    if kind in QUESTION_KINDS:
+        return _question_event(payload)
     if kind in PROPOSAL_KINDS or (
         kind not in TEXT_KINDS
         and kind not in ACTION_KINDS

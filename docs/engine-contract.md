@@ -274,6 +274,36 @@ names no lines the client can read is reported to the owner as a part of the
 proposal that could not be displayed, never as a complete change. A proposal
 carrying no file is no proposal: the client shows no diff and asks nothing.
 
+- **Question.** A question event reports that the agent needs a decision from the
+  owner and is waiting for the answer before it continues. The engine prints it
+  during the request whose answer depends on it, names it with the kind
+  `question` (or `ask`, `questions`, `input_request` or `elicit`), and keeps the
+  request open until the answer arrives. The client reads:
+  - the identifier from `id`, `question_id`, `call_id`, `tool_call_id`,
+    `action_id` or `step_id`;
+  - the question's own text from `question`, `prompt`, `ask`, `text`, `message`
+    or `title`;
+  - the ready-made options from `options`, `choices`, `answers` or `variants`,
+    as a list in the order the agent offered them;
+  - per option, the answer it stands for from `id`, `key` or `value`, the label
+    the owner reads from `label`, `title`, `name`, `text`, `option` or `value`,
+    and its short description from `description`, `detail`, `hint`, `help` or
+    `note`;
+  - whether several answers are accepted at once from `multiple`, `multi`,
+    `multi_select`, `multiselect` or `several`;
+  - the state from `state`, `status`, `phase` or `outcome`: `pending`, `ask`,
+    `asked`, `open`, `waiting`, or a report naming no state, is a question that
+    still waits for the owner; `answered`, `answer`, `taken`, `accepted`,
+    `resolved`, `done` or `completed` means the owner's answer was taken; any
+    other state is a withdrawal.
+
+  The client displays a question while the engine reports it as pending and
+  stops displaying it as soon as it reports it answered or withdrawn. Every
+  question is offered with a free-text answer beside its ready-made options. A
+  question that names neither its own text nor any option is no question: the
+  client shows nothing and asks nothing. The order in which the question events
+  arrive is the order in which the questions were asked.
+
 ## 9. The release the project state reports
 
 `forgel status --json` answers the state of the project's work, and carries the
@@ -314,7 +344,37 @@ the proposal stays unaccepted and the session says what failed and what to do
 next. Leaving the proposal undecided sends no answer at all — the client stops
 the request instead, so the change is never applied.
 
-## 11. Nothing else
+## 11. Answering a question
+
+A question is answered on the input of the same request that reported it: the
+client writes one JSON object on one line for each question the owner answers,
+and the engine reads it as the answer to that question and continues the same
+request.
+
+```json
+{"question": "q-1", "selected": ["postgres"], "text": ""}
+```
+
+- `question` repeats the identifier the question carried, and is the empty
+  string when it carried none;
+- `selected` lists the options the owner chose by the identifier each option
+  carried, in the order they were shown: one option for a question that accepts
+  one answer, every checked option for one that accepts several, and no option
+  when the owner typed an answer instead;
+- `text` is the owner's typed answer, and is the empty string when none was
+  typed. A question that accepts several answers carries the typed answer
+  beside the checked options; a question that accepts one answer carries the
+  typed answer instead of an option, so exactly one of the two is sent.
+
+An answer with nothing selected and no typed answer is never sent: the client
+states that a choice or a typed answer is required. The client writes nothing
+else on that input, sends no answer to a request that is no longer running, and
+treats a write that cannot be delivered as a failure: the answer is not
+reported as taken and the session says what failed and what to do next. Leaving
+a question unanswered sends no answer at all — the client stops the request
+instead.
+
+## 12. Nothing else
 
 No other engine interface, mode, input, field or report form is used or
 assumed anywhere in the client or in the project's stand-ins for the engine.

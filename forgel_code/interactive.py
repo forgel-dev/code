@@ -2086,6 +2086,155 @@ MESSAGES = {
             "para continuar."
         ),
     },
+    "question_title": {
+        "en": "question from the agent",
+        "ru": "вопрос от агента",
+        "fr": "question de l'agent",
+        "es": "pregunta del agente",
+    },
+    "question_count": {
+        "en": "%d of %d · %d still waiting",
+        "ru": "%d из %d · ещё ждут: %d",
+        "fr": "%d sur %d · %d en attente",
+        "es": "%d de %d · %d en espera",
+    },
+    "question_multiple": {
+        "en": "several answers allowed",
+        "ru": "можно выбрать несколько ответов",
+        "fr": "plusieurs réponses possibles",
+        "es": "se permiten varias respuestas",
+    },
+    "question_free": {
+        "en": "your own answer: %s",
+        "ru": "свой ответ: %s",
+        "fr": "votre propre réponse : %s",
+        "es": "su propia respuesta: %s",
+    },
+    "question_free_empty": {
+        "en": "(type it here)",
+        "ru": "(напишите здесь)",
+        "fr": "(écrivez-la ici)",
+        "es": "(escríbala aquí)",
+    },
+    "question_required": {
+        "en": (
+            "nothing was sent: check at least one option or type your own answer."
+        ),
+        "ru": (
+            "ничего не отправлено: отметьте хотя бы один вариант или напишите "
+            "свой ответ."
+        ),
+        "fr": (
+            "rien n'a été envoyé : cochez au moins une option ou écrivez votre "
+            "propre réponse."
+        ),
+        "es": (
+            "no se envió nada: marque al menos una opción o escriba su propia "
+            "respuesta."
+        ),
+    },
+    "question_hint": {
+        "en": "↑/↓ choose · enter confirm · esc leave it unanswered",
+        "ru": "↑/↓ — выбор · enter — подтвердить · esc — оставить без ответа",
+        "fr": "↑/↓ choisir · entrée confirmer · échap laisser sans réponse",
+        "es": "↑/↓ elegir · enter confirmar · esc dejar sin respuesta",
+    },
+    "question_hint_multiple": {
+        "en": "↑/↓ move · tab check · enter confirm · esc leave it unanswered",
+        "ru": (
+            "↑/↓ — переход · tab — отметить · enter — подтвердить · "
+            "esc — оставить без ответа"
+        ),
+        "fr": (
+            "↑/↓ se déplacer · tab cocher · entrée confirmer · "
+            "échap laisser sans réponse"
+        ),
+        "es": (
+            "↑/↓ moverse · tab marcar · enter confirmar · "
+            "esc dejar sin respuesta"
+        ),
+    },
+    "question_taken": {
+        "en": "answer taken: %s — %s",
+        "ru": "ответ принят: %s — %s",
+        "fr": "réponse prise en compte : %s — %s",
+        "es": "respuesta recibida: %s — %s",
+    },
+    "question_undelivered": {
+        "en": (
+            "the answer could not be delivered: the agent is no longer waiting for "
+            "it. Nothing was sent; the session is still open, so send the request "
+            "again."
+        ),
+        "ru": (
+            "ответ не удалось передать: агент его уже не ждёт. Ничего не "
+            "отправлено; сеанс продолжается, поэтому отправьте запрос снова."
+        ),
+        "fr": (
+            "la réponse n'a pas pu être transmise : l'agent ne l'attend plus. "
+            "Rien n'a été envoyé ; la session reste ouverte, renvoyez la demande."
+        ),
+        "es": (
+            "la respuesta no se pudo entregar: el agente ya no la espera. No se "
+            "envió nada; la sesión sigue abierta, así que envíe la solicitud de "
+            "nuevo."
+        ),
+    },
+    "question_left": {
+        "en": (
+            "the question was left unanswered: nothing was sent and the session is "
+            "still open for the next request."
+        ),
+        "ru": (
+            "вопрос оставлен без ответа: ничего не отправлено, сеанс продолжается "
+            "и готов к следующему запросу."
+        ),
+        "fr": (
+            "la question est restée sans réponse : rien n'a été envoyé et la "
+            "session reste ouverte pour la demande suivante."
+        ),
+        "es": (
+            "la pregunta quedó sin respuesta: no se envió nada y la sesión sigue "
+            "abierta para la solicitud siguiente."
+        ),
+    },
+    "question_ended": {
+        "en": "the session ended with the question unanswered: nothing was sent.",
+        "ru": "сеанс завершён, вопрос остался без ответа: ничего не отправлено.",
+        "fr": (
+            "la session s'est terminée avec la question sans réponse : rien n'a "
+            "été envoyé."
+        ),
+        "es": "la sesión terminó con la pregunta sin respuesta: no se envió nada.",
+    },
+    "question_error_undecided": {
+        "en": (
+            "the agent answered with an error while the question waited for your "
+            "answer, so nothing was sent. The session is still open; send the "
+            "request again to continue."
+        ),
+        "ru": (
+            "движок ответил ошибкой, пока вопрос ждал вашего ответа, поэтому "
+            "ничего не отправлено. Сеанс продолжается; отправьте запрос снова, "
+            "чтобы продолжить."
+        ),
+        "fr": (
+            "le moteur a répondu par une erreur pendant que la question attendait "
+            "votre réponse, donc rien n'a été envoyé. La session reste ouverte ; "
+            "renvoyez la demande pour continuer."
+        ),
+        "es": (
+            "el motor respondió con un error mientras la pregunta esperaba su "
+            "respuesta, así que no se envió nada. La sesión sigue abierta; envíe "
+            "la solicitud de nuevo para continuar."
+        ),
+    },
+    "state_answering": {
+        "en": "state: waiting for your answer to %d question(s)",
+        "ru": "состояние: ждём вашего ответа на вопросов: %d",
+        "fr": "état : en attente de votre réponse à %d question(s)",
+        "es": "estado: esperando su respuesta a %d pregunta(s)",
+    },
 }
 
 
@@ -2652,6 +2801,14 @@ SCREEN_WORDS = (
     "proposal_missing",
     "proposal_missing_generic",
     "proposal_unnamed",
+    "question_title",
+    "question_count",
+    "question_multiple",
+    "question_free",
+    "question_free_empty",
+    "question_required",
+    "question_hint",
+    "question_hint_multiple",
 )
 
 
@@ -2993,6 +3150,17 @@ def identity_lines(
     return fitted
 
 
+def question_input(question: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """The answer being given to one question, as the session keeps it.
+
+    ``choice`` is the option the highlight stands on, ``checked`` the options
+    ticked in a question that accepts several answers, ``text`` the owner's own
+    words and ``required`` whether the owner tried to confirm an empty answer.
+    """
+    options = list((question or {}).get("options") or [])
+    return {"choice": 0 if options else -1, "checked": [], "text": "", "required": False}
+
+
 class InteractiveSession:
     """One continuous conversation with the engine's project agent.
 
@@ -3093,6 +3261,16 @@ class InteractiveSession:
         self.proposal: Optional[Dict[str, Any]] = None
         self.proposal_lock = threading.Lock()
         self.decided = False
+        # The questions the agent put and is waiting to hear about, in the order
+        # it asked them, the answer being given to the first of them, the
+        # questions already answered, so none of them is ever answered twice,
+        # and how many of the set are answered, so the surface says which one it
+        # is on.
+        self.questions: List[Dict[str, Any]] = []
+        self.question_input = question_input(None)
+        self.answered_questions: set = set()
+        self.questions_answered = 0
+        self.question_lock = threading.RLock()
         # Whether the engine answered a supported version. A session opened on
         # an engine that could not be confirmed still runs: the failure is
         # stated in the session, and every later request retries the
@@ -3502,6 +3680,331 @@ class InteractiveSession:
                 return True
         return key.name not in DECISION_PASSTHROUGH_KEYS
 
+    # -- questions -------------------------------------------------------
+
+    def pending_questions(self) -> List[Dict[str, Any]]:
+        """The questions the engine still reports as pending, in the order asked."""
+        with self.question_lock:
+            return list(self.questions)
+
+    def current_question(self) -> Optional[Dict[str, Any]]:
+        """The question being answered: the first one the engine is waiting for."""
+        with self.question_lock:
+            return self.questions[0] if self.questions else None
+
+    def report_question(self, data: Dict[str, Any]) -> None:
+        """Take one report of a question: show it while it waits, drop it once over."""
+        identifier = str(data.get("id") or "")
+        state = str(data.get("state") or stream.QUESTION_PENDING)
+        if state != stream.QUESTION_PENDING:
+            # An answered or a withdrawn question is no longer the owner's to
+            # answer, so it stops being displayed.
+            self.forget_question(identifier)
+        else:
+            self.keep_question(identifier, data)
+        self.sync_work()
+        self.paint()
+
+    def keep_question(self, identifier: str, data: Dict[str, Any]) -> bool:
+        """Show one pending question, and never ask one already answered again."""
+        if identifier and identifier in self.answered_questions:
+            return False
+        with self.question_lock:
+            shown = dict(data)
+            shown["state"] = stream.QUESTION_PENDING
+            for position, existing in enumerate(self.questions):
+                if self.same_question(existing, shown, identifier):
+                    # The same question reported again keeps the answer the
+                    # owner is already giving to it.
+                    self.questions[position] = shown
+                    return True
+            self.questions.append(shown)
+            if len(self.questions) == 1:
+                self.question_input = question_input(shown)
+            return True
+
+    def same_question(
+        self, existing: Dict[str, Any], shown: Dict[str, Any], identifier: str
+    ) -> bool:
+        """Whether a report is the question already pending, not a new one."""
+        if identifier:
+            return existing.get("id") == identifier
+        return not existing.get("id") and existing.get("text") == shown.get("text")
+
+    def forget_question(self, identifier: str) -> bool:
+        """Drop a question the engine no longer reports as pending.
+
+        A withdrawal that names no question is the withdrawal of the one being
+        answered, which is the only one the owner could have answered.
+        """
+        with self.question_lock:
+            before = self.questions[0] if self.questions else None
+            if identifier:
+                kept = [item for item in self.questions if item.get("id") != identifier]
+            else:
+                kept = self.questions[1:]
+            if kept == self.questions:
+                return False
+            self.questions = kept
+            after = kept[0] if kept else None
+            if after is not before:
+                self.question_input = question_input(after)
+            return True
+
+    def drop_question(self, question: Dict[str, Any]) -> None:
+        """Stop showing one question whose answer was given."""
+        with self.question_lock:
+            before = self.questions[0] if self.questions else None
+            kept = [item for item in self.questions if item is not question]
+            self.questions = kept
+            after = kept[0] if kept else None
+            if after is not before:
+                self.question_input = question_input(after)
+
+    def clear_questions(self) -> bool:
+        """Drop every pending question: the request that asked them has ended.
+
+        Which questions were answered goes with them: a later request that names
+        a question the way the earlier one did asks it again, and its answer is
+        delivered as well.
+        """
+        with self.question_lock:
+            had = bool(self.questions)
+            self.questions = []
+            self.questions_answered = 0
+            self.answered_questions = set()
+            self.question_input = question_input(None)
+        return had
+
+    def show_question(self) -> None:
+        """Compose the question surface from what the session holds.
+
+        The surface is drawn in place, so the highlight, the checkboxes and the
+        written answer follow every keystroke without a line being added, and it
+        stops being drawn as soon as no question is pending.
+        """
+        with self.question_lock:
+            questions = [dict(question) for question in self.questions]
+            answered = self.questions_answered
+            state = dict(self.question_input)
+        if not questions:
+            self.composition.set_question(None)
+            return
+        options = list(questions[0].get("options") or [])
+        choice = int(state.get("choice", -1))
+        self.composition.set_question(
+            {
+                "questions": questions,
+                "position": answered + 1,
+                "total": answered + len(questions),
+                "choice": choice if 0 <= choice < len(options) else -1,
+                "checked": list(state.get("checked") or []),
+                "text": str(state.get("text") or ""),
+                "required": bool(state.get("required")),
+            }
+        )
+
+    def answer_with(self, key: Key) -> bool:
+        """Act on one key while a question waits: choose, type, confirm or leave.
+
+        The keyboard belongs to the question while one is open, so a key that
+        would type an ordinary message never reaches the agent and the message
+        already composed stays as it was. A key the screen itself acts on still
+        does, and any other key is swallowed.
+        """
+        if key.name in ("interrupt", "escape"):
+            self.leave_questions("question_left")
+            return True
+        if self.current_question() is None:
+            return False
+        if key.name in ("up", "left"):
+            self.move_choice(-1)
+            return True
+        if key.name in ("down", "right"):
+            self.move_choice(1)
+            return True
+        if key.name == "enter":
+            self.confirm_question()
+            return True
+        if key.name == "backspace":
+            self.erase_answer()
+            return True
+        if key.name == "paste":
+            self.type_answer(key.text)
+            return True
+        if key.name == "tab":
+            self.toggle_choice()
+            return True
+        if key.name == "char" and key.text:
+            self.type_answer(key.text)
+            return True
+        return key.name not in DECISION_PASSTHROUGH_KEYS
+
+    def move_choice(self, step: int) -> None:
+        """Move the highlight over the ready-made options of the question."""
+        options = list((self.current_question() or {}).get("options") or [])
+        if not options:
+            return
+        question = self.current_question() or {}
+        with self.question_lock:
+            state = self.question_input
+            choice = int(state.get("choice", -1))
+            if choice < 0:
+                state["choice"] = 0
+            else:
+                state["choice"] = max(0, min(len(options) - 1, choice + step))
+            if not question.get("multiple"):
+                # Going back to an offered answer leaves the typed words out, so
+                # exactly one of the two is ever given.
+                state["text"] = ""
+            state["required"] = False
+        self.paint()
+
+    def type_answer(self, text: str) -> None:
+        """Add the owner's own words to the free-text form of the question."""
+        if not text:
+            return
+        question = self.current_question() or {}
+        with self.question_lock:
+            state = self.question_input
+            state["text"] = str(state.get("text") or "") + text
+            if not question.get("multiple"):
+                # A single-answer question gives one answer: words typed take
+                # the place of the option that was picked.
+                state["choice"] = -1
+            state["required"] = False
+        self.paint()
+
+    def erase_answer(self) -> None:
+        """Take the last written character back out of the free-text form."""
+        with self.question_lock:
+            state = self.question_input
+            text = str(state.get("text") or "")
+            if not text:
+                return
+            state["text"] = text[:-1]
+            state["required"] = False
+        self.paint()
+
+    def toggle_choice(self) -> None:
+        """Tick or untick the option the highlight stands on."""
+        question = self.current_question() or {}
+        if not question.get("multiple"):
+            return
+        with self.question_lock:
+            state = self.question_input
+            choice = int(state.get("choice", -1))
+            if choice < 0:
+                return
+            checked = list(state.get("checked") or [])
+            if choice in checked:
+                checked.remove(choice)
+            else:
+                checked.append(choice)
+            state["checked"] = sorted(checked)
+            state["required"] = False
+        self.paint()
+
+    def confirm_question(self) -> None:
+        """Deliver the answer to the question that asked it.
+
+        A question that accepts one answer gives exactly one of the two: the
+        words that were typed, or the option the highlight stands on. A question
+        that accepts several gives the options ticked at that moment together
+        with the typed words. An answer with nothing chosen is never delivered;
+        the surface says what is missing instead.
+        """
+        question = self.current_question()
+        if question is None:
+            return
+        multiple = bool(question.get("multiple"))
+        options = list(question.get("options") or [])
+        with self.question_lock:
+            state = dict(self.question_input)
+        text = str(state.get("text") or "").strip()
+        choice = int(state.get("choice", -1))
+        if multiple:
+            selected = [
+                str(options[position].get("id") or "")
+                for position in state.get("checked") or []
+                if 0 <= position < len(options)
+            ]
+        else:
+            chosen = options[choice] if 0 <= choice < len(options) else None
+            selected = [] if text or chosen is None else [str(chosen.get("id") or "")]
+        if not selected and not text:
+            with self.question_lock:
+                self.question_input["required"] = True
+            self.paint()
+            return
+        answer = {
+            "question": str(question.get("id") or ""),
+            "selected": selected,
+            "text": text,
+        }
+        runner = self.worker
+        delivered = runner is not None and runner.running() and runner.answer(answer)
+        self.drop_question(question)
+        if not delivered:
+            # Nothing is reported as an accepted answer: the question stays
+            # unanswered and the session says what failed and what to do next.
+            self.sync_work()
+            self.notice(_message("question_undelivered", self.lang), masked=False)
+            return
+        identifier = str(question.get("id") or "")
+        with self.question_lock:
+            if identifier:
+                self.answered_questions.add(identifier)
+            self.questions_answered += 1
+        self.sync_work()
+        self.notice(
+            _message("question_taken", self.lang)
+            % (
+                redact(" ".join(str(question.get("text") or "").split()))[:200]
+                or _message("question_title", self.lang),
+                redact(self.answer_text(question, selected, text)),
+            ),
+            masked=False,
+        )
+
+    def answer_text(
+        self, question: Dict[str, Any], selected: Sequence[str], text: str
+    ) -> str:
+        """The answer as the owner gave it, for the statement that it was taken."""
+        labels = [
+            str(option.get("label") or option.get("id") or "")
+            for option in question.get("options") or []
+            if str(option.get("id") or "") in selected
+        ]
+        parts = [label for label in labels if label]
+        if text:
+            parts.append('"%s"' % text)
+        return ", ".join(parts)
+
+    def leave_questions(self, wording: str) -> None:
+        """Leave the pending questions unanswered, stating why.
+
+        Nothing is sent, so no answer reaches the agent by accident: the request
+        waiting for one is stopped instead.
+        """
+        if not self.clear_questions():
+            return
+        runner = self.worker
+        if runner is not None and runner.running():
+            runner.interrupt()
+        self.sync_work()
+        self.notice(_message(wording, self.lang), masked=False)
+
+    def abandon_questions(self) -> None:
+        """Leave the questions unanswered because the session is ending."""
+        self.leave_questions("question_ended")
+
+    def question_failure(self) -> None:
+        """State that a question the failed request carried stays unanswered."""
+        if not self.clear_questions():
+            return
+        self.notice(_message("question_error_undecided", self.lang), masked=False)
+
     # -- drawing ---------------------------------------------------------
 
     def paint(self) -> None:
@@ -3514,6 +4017,7 @@ class InteractiveSession:
         screen stays as it is and a selection made on it stays selected.
         """
         with self.paint_lock:
+            self.show_question()
             if self.terminal.is_tty():
                 width, height = self.terminal.size()
                 painter = self.screen_painter
@@ -3535,6 +4039,9 @@ class InteractiveSession:
 
     def status_line(self) -> str:
         """What the session is doing, in the owner's language."""
+        questions = self.pending_questions()
+        if questions:
+            return _message("state_answering", self.lang) % len(questions)
         pending = self.pending_proposal()
         if pending is not None:
             return _message("state_deciding", self.lang) % len(
@@ -3865,6 +4372,8 @@ class InteractiveSession:
             name = "enter"
         if self.pending_proposal() is not None and self.decide_with(key):
             return
+        if self.pending_questions() and self.answer_with(key):
+            return
         if name == "interrupt":
             self.interrupt()
             return
@@ -3930,8 +4439,8 @@ class InteractiveSession:
 
     def submit(self, text: str) -> None:
         """Accept one message now, without waiting for the answer in progress."""
-        if self.pending_proposal() is not None:
-            # A new request is accepted only after the decision is taken.
+        if self.pending_proposal() is not None or self.pending_questions():
+            # A new request is accepted only after the decision or the answer.
             return
         if not text.strip():
             return
@@ -3944,9 +4453,10 @@ class InteractiveSession:
 
         A message is accepted whether or not an answer is arriving: what the
         owner sends is shown at once and runs as soon as the engine is free. A
-        proposal waiting for its decision holds the next request back.
+        proposal waiting for its decision, or a question waiting for its
+        answer, holds the next request back.
         """
-        if self.pending_proposal() is not None:
+        if self.pending_proposal() is not None or self.pending_questions():
             return "continue"
         lang = language_of(text, self.next_lang)
         self.next_lang = lang
@@ -3985,6 +4495,11 @@ class InteractiveSession:
 
     def interrupt(self) -> None:
         """Stop the answer that is arriving; the session stays open."""
+        if self.pending_questions():
+            # Interrupting leaves the question unanswered: nothing is sent and
+            # the session stays open for the next request.
+            self.leave_questions("question_left")
+            return
         if self.pending_proposal() is not None:
             # Interrupting the prompt leaves the proposal undecided: nothing is
             # applied and the session stays open for the next request.
@@ -4022,6 +4537,8 @@ class InteractiveSession:
         """
         deadline = time.monotonic() + timeout
         while True:
+            if self.pending_questions():
+                self.abandon_questions()
             if self.pending_proposal() is not None:
                 self.abandon_proposal()
             runner = self.worker
@@ -4061,6 +4578,7 @@ class InteractiveSession:
         self.composition.finish(state)
         self.settle_section(state)
         self.active = False
+        self.clear_questions()
         self.worker = None
         self.keep()
         self.paint()
@@ -4098,6 +4616,9 @@ class InteractiveSession:
             self.composition.report_action(self.action_text(event))
         elif event.kind == stream.PROPOSAL:
             self.offer_proposal(event.data)
+            return
+        elif event.kind == stream.QUESTION:
+            self.report_question(event.data)
             return
         self.paint()
 
@@ -4138,6 +4659,7 @@ class InteractiveSession:
                 EngineError(result.error, result.returncode, result.fields)
             )
             self.proposal_failure()
+            self.question_failure()
             return FAILED
         if not result.streamed:
             text = reply_text(result.payload or {}) or _message("no_reply", self.lang)
@@ -4219,6 +4741,7 @@ class InteractiveSession:
         self._use_language(str(intent.get("lang") or self.lang))
         self.active = True
         self.forget_proposal()
+        self.clear_questions()
         # The work starting now replaces what the previous one settled on.
         self.running_task = None
         self.work_outcome = None
@@ -4261,6 +4784,7 @@ class InteractiveSession:
         self.keep()
         self.active = False
         self.forget_proposal()
+        self.clear_questions()
         self.worker = None
         # The section settles on the outcome the work actually reached; work
         # that ended successfully leaves the state it produced, which the read
