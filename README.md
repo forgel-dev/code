@@ -240,11 +240,11 @@ that gives no separate signal for a paste cannot be told apart from typing:
 there, a line break that ends the pasted text is taken as your own send, so a
 block pasted without a line break at its end waits in the input window and one
 that ends with a line break goes out as if you had pressed Enter. The client
-asks its terminal for that marking when it takes the keyboard, and only a
-terminal that answers that it does not know the marking is read that way, so
-wherever the terminal can tell a paste from typing every key you press stays your
-own. A paste made while an answer is arriving waits in the input window for your
-next message.
+asks its terminal for that marking when it takes the keyboard, and a terminal
+that answers that it does not know the marking — or does not answer at all — is
+read that way, so wherever the terminal can tell a paste from typing every key
+you press stays your own. A paste made while an answer is arriving waits in the
+input window for your next message.
 
 The answer appears in the scrollback
 area while it is being written, so the prompt stays live: you can keep reading,

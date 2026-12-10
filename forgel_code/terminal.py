@@ -80,14 +80,20 @@ class Terminal:
             return False
 
     def marks_pastes(self) -> bool:
-        """Whether a pasted block arrives marked as a paste.
+        """Whether the terminal is known to mark a pasted block as a paste.
 
-        Only a terminal that answers that it does not know the bracketed paste
-        mode gives no separate signal for a paste; until such an answer arrives
-        the terminal is taken at its word, so a line break the owner presses is
-        never read as a line of anything they pasted.
+        A terminal is known to mark a paste only once it answers that it knows
+        the bracketed paste mode or a block arrives already marked as a paste.
+        A terminal that has not answered, and one that answers that it does not
+        know the mode, gives no separate signal for a paste: there a pasted
+        line break is worked out of the keystrokes themselves rather than being
+        taken for the owner's own Enter.
         """
-        return self.paste_marks is not False
+        return self.paste_marks is True
+
+    def saw_marked_paste(self) -> None:
+        """Record a block that arrived marked, whatever the terminal answered."""
+        self.paste_marks = True
 
     def size(self) -> Tuple[int, int]:
         """The visible width and height, in characters."""

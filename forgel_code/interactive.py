@@ -4403,18 +4403,25 @@ class InteractiveSession:
 
         A terminal that marks a paste hands it over as one key carrying the whole
         block, so no line break of it is a send, and the keys the owner presses
-        are acted on exactly as they were typed. Only a terminal that answers
-        that it gives no separate signal for a paste hands the text of a paste
-        over as ordinary keystrokes: there the line breaks that further keys
-        follow in the same read are content of the input window, and a line break
-        that ends what arrived is the owner's own send, exactly as it is when
-        nothing is pasted.
+        are acted on exactly as they were typed. A terminal that gives no
+        separate signal for a paste — one that said it does not know the paste
+        marking, or one that has not said anything at all — hands the text of a
+        paste over as ordinary keystrokes: there the line breaks that further
+        keys follow in the same read are content of the input window, and a line
+        break that ends what arrived is the owner's own send, exactly as it is
+        when nothing is pasted. A block that arrives marked proves the terminal
+        marks pastes even when it never answered, so its keys are the owner's.
         """
         data = self.terminal.read(timeout)
         if not data:
             return []
         keys = self.decoder.feed(data)
-        if not keys or not self.terminal.is_tty() or self.terminal.marks_pastes():
+        if not keys or not self.terminal.is_tty():
+            return keys
+        if any(key.name == "paste" for key in keys):
+            self.terminal.saw_marked_paste()
+            return keys
+        if self.terminal.marks_pastes():
             return keys
         return as_pasted(keys)
 

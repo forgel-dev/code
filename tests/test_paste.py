@@ -108,9 +108,10 @@ class Keyboard(Terminal):
     ``marks`` is what the terminal answered when it was asked whether it marks a
     pasted block: a terminal that knows the paste marking hands a paste over as
     a paste, and one that does not hands its text over as keystrokes.
+    ``marks=None`` is a terminal that never answered the question at all.
     """
 
-    def __init__(self, out: io.StringIO, size=(60, 20), marks: bool = True) -> None:
+    def __init__(self, out: io.StringIO, size=(60, 20), marks=None) -> None:
         super().__init__(out, out, size)
         self.reads = []
         self.paste_marks = marks
@@ -161,7 +162,7 @@ class PasteCase(unittest.TestCase):
     def script(self, steps) -> None:
         self.script_path.write_text(json.dumps(steps), encoding="utf-8")
 
-    def session(self, marks: bool = True) -> interactive.InteractiveSession:
+    def session(self, marks=True) -> interactive.InteractiveSession:
         """A session on a terminal whose keyboard the test feeds."""
         self.screen = Screen()
         self.keyboard = Keyboard(self.screen, marks=marks)
@@ -357,6 +358,35 @@ class PasteFillsTheInputWindowTest(PasteCase):
         self.assertEqual(self.sent(), ["first line\nsecond line"])
         self.assertEqual(session.composer.text(), "third line")
 
+    def test_a_terminal_that_never_answers_gets_the_lines_as_content(self) -> None:
+        # A terminal that knows neither the marking nor the question it was
+        # asked answers nothing. Nothing tells a paste from typing there, so the
+        # break inside what arrived is a line of the text and sends nothing.
+        session = self.session(marks=None)
+        self.assertFalse(session.terminal.marks_pastes())
+        self.arrival(session, "first line" + RETURN + "second line")
+
+        self.assertEqual(session.composer.text(), "first line\nsecond line")
+        self.assert_nothing_sent(session)
+
+        self.arrival(session, RETURN)
+        self.assertTrue(session.wait_for_idle(30))
+        self.assertEqual(self.sent(), ["first line\nsecond line"])
+
+    def test_a_marked_block_shows_an_unanswered_terminal_marks_pastes(self) -> None:
+        # The terminal never answered, yet the block arrived marked: from then
+        # on every key it hands over is the owner's own and none is rewritten.
+        session = self.session(marks=None)
+        self.arrival(session, pasted("one\ntwo"))
+        self.assertTrue(session.terminal.marks_pastes())
+        self.assertEqual(session.composer.text(), "one\ntwo")
+        self.assert_nothing_sent(session)
+
+        self.arrival(session, "hello" + RETURN + "hi")
+        self.assertTrue(session.wait_for_idle(30))
+        self.assertEqual(self.sent(), ["one\ntwohello"])
+        self.assertEqual(session.composer.text(), "hi")
+
 
 class SendByTheOwnerTest(PasteCase):
     """Only the owner's own send carries the input window out."""
@@ -513,10 +543,12 @@ class Client:
     the terminal of the environment does: ``paste_mode`` is the state it reports,
     ``1`` for a terminal that marks every pasted block and ``0`` for one that
     does not know the marking and so gives no separate signal for a paste.
+    ``paste_mode=None`` is a terminal that does not know the question either and
+    never answers it.
     """
 
     def __init__(
-        self, size=(30, 80), env=None, cwd=None, paste_mode: int = 1
+        self, size=(30, 80), env=None, cwd=None, paste_mode=1
     ) -> None:
         self.master, self.slave = pty.openpty()
         fcntl.ioctl(
@@ -544,7 +576,7 @@ class Client:
 
     def answer(self) -> None:
         """Answer the client's question about the paste marking, as a terminal does."""
-        if self.answered or PASTE_QUERY not in self.buffer:
+        if self.answered or self.paste_mode is None or PASTE_QUERY not in self.buffer:
             return
         self.answered = True
         self.send("\x1b[?2004;%d$y" % self.paste_mode)
@@ -611,7 +643,7 @@ class RealTerminalPasteTest(PasteCase):
     seen here and fail the run.
     """
 
-    def start(self, paste_mode: int = 1) -> "Client":
+    def start(self, paste_mode=1) -> "Client":
         """Start the real client and wait for its input line."""
         client = Client(paste_mode=paste_mode)
         self.addCleanup(client.close)
@@ -620,8 +652,11 @@ class RealTerminalPasteTest(PasteCase):
             "the session never showed its input line",
         )
         self.assertTrue(
-            client.answered, "the client never asked whether a paste is marked"
+            PASTE_QUERY in client.buffer,
+            "the client never asked whether a paste is marked",
         )
+        if paste_mode is not None:
+            self.assertTrue(client.answered, "the terminal never answered the question")
         return client
 
     def assert_waits_for_nothing(self, client: "Client") -> None:
@@ -758,6 +793,32 @@ class RealTerminalPasteTest(PasteCase):
         client.read_until(
             lambda _shown: self.sent() == ["\n".join(lines)],
             "the pasted text never reached the engine",
+        )
+        self.assertEqual(self.sent(), ["\n".join(lines)])
+
+    def test_a_terminal_that_never_answers_gets_the_lines_as_content(self) -> None:
+        # A terminal that knows neither the marking nor the question answers
+        # nothing at all: the client never learns that a paste is marked, so the
+        # line breaks of what arrived together are lines of the text and the
+        # text waits in the input window instead of going out.
+        client = self.start(paste_mode=None)
+        lines = ["first line", "second line", "third line"]
+        client.send(RETURN.join(lines))
+        client.read_until(
+            lambda shown: all(line in shown for line in lines),
+            "the pasted lines never arrived in the input window",
+        )
+        self.assert_waits_for_nothing(client)
+        self.assertIn(
+            interactive.PROMPT + "first line",
+            client.buffer,
+            "the pasted text never filled the input window",
+        )
+
+        client.send(RETURN)
+        client.read_until(
+            lambda _shown: self.sent() == ["\n".join(lines)],
+            "the composed text never reached the engine",
         )
         self.assertEqual(self.sent(), ["\n".join(lines)])
 
@@ -983,7 +1044,7 @@ class AskedToMarkPastesTest(unittest.TestCase):
 
     def test_a_terminal_that_knows_the_marking_marks_its_pastes(self) -> None:
         terminal = self.terminal(["\x1b[?2004;1$y"])
-        self.assertTrue(terminal.marks_pastes())
+        self.assertFalse(terminal.marks_pastes())
         self.assertEqual(terminal.read(), "")
         self.assertTrue(terminal.marks_pastes())
 
@@ -998,10 +1059,12 @@ class AskedToMarkPastesTest(unittest.TestCase):
         self.assertEqual(terminal.read(), "")
         self.assertFalse(terminal.marks_pastes())
 
-    def test_an_unanswered_terminal_is_taken_at_its_word(self) -> None:
-        # No answer has arrived yet: nothing the owner presses is rewritten.
+    def test_an_unanswered_terminal_is_not_taken_to_mark_pastes(self) -> None:
+        # No answer has arrived: the client cannot know a paste is marked, so it
+        # makes no such claim and works the lines of what arrived together out
+        # of the keystrokes themselves.
         terminal = self.terminal([])
-        self.assertTrue(terminal.marks_pastes())
+        self.assertFalse(terminal.marks_pastes())
 
 
 class TerminalPasteModeTest(unittest.TestCase):
