@@ -26,6 +26,11 @@ from typing import IO, Optional, Tuple
 RESET = "\x1b[0m"
 SHOW_CURSOR = "\x1b[?25h"
 
+# The bracketed paste mode: with it on, a terminal marks a pasted block as a
+# block of text instead of handing it over as keystrokes that could send it.
+PASTE_ON = "\x1b[?2004h"
+PASTE_OFF = "\x1b[?2004l"
+
 # The width and height of a screen the terminal does not report.
 FALLBACK_SIZE = (80, 24)
 
@@ -100,6 +105,9 @@ class Terminal:
         self.left = False
         self._raw()
         self.entered = True
+        # A pasted block is asked to arrive as a block of text: the terminal
+        # marks it, so none of its line breaks is read as the owner's own send.
+        self.write(PASTE_ON)
 
     def leave(self) -> None:
         """Give the terminal back with its settings as they were found."""
@@ -113,7 +121,7 @@ class Terminal:
             if self.left:
                 return
             self.left = True
-            self.out.write(RESET + SHOW_CURSOR + "\r\n")
+            self.out.write(PASTE_OFF + RESET + SHOW_CURSOR + "\r\n")
             self.out.flush()
             self.entered = False
         self._cooked()

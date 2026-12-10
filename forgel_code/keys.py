@@ -4,7 +4,10 @@ The decoder is fed whatever a read returned and answers the keys it can name,
 in order. A sequence that is not complete yet stays pending until the rest of
 it arrives, so a terminal that hands over an escape sequence in two pieces is
 still read correctly. A pasted block arrives as one ``paste`` key carrying the
-text exactly as it was pasted, line breaks included.
+text exactly as it was pasted, line breaks included. A terminal that gives no
+separate signal for a paste hands its text over as ordinary keystrokes; the
+line breaks of such a block are recognised as content as well, so a paste never
+sends what the owner did not send.
 """
 
 from __future__ import annotations
@@ -73,6 +76,9 @@ ALT_KEYS = {
 # Modifier numbers of a cursor sequence: Ctrl and Alt make a word movement.
 WORD_MODIFIERS = frozenset(["3", "5", "7"])
 
+# The keys that stand for a line break of the text being composed.
+LINE_BREAKS = frozenset(["enter", "newline"])
+
 
 class Key:
     """One key the session acts on: its name, and the text it carried."""
@@ -112,7 +118,8 @@ class KeyDecoder:
                 if end < 0:
                     # The paste is still arriving; nothing of it is acted on.
                     break
-                keys.append(Key("paste", self.pending[len(PASTE_START):end]))
+                block = self.pending[len(PASTE_START):end]
+                keys.append(Key("paste", pasted_text(block)))
                 self.pending = self.pending[end + len(PASTE_END):]
                 continue
             if self.pending.startswith(ESC):
@@ -194,6 +201,33 @@ class KeyDecoder:
             if key == "end":
                 return consumed, Key("dialog-bottom")
         return consumed, Key(key)
+
+
+def pasted_text(text: str) -> str:
+    """The content of a pasted block: its line breaks are lines of the text.
+
+    A terminal hands the line breaks of a pasted block over as returns, so both
+    the break the clipboard added and the pair it wrote become one line break of
+    the text, exactly where the owner pasted it.
+    """
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def is_pasted_block(keys: List[Key]) -> bool:
+    """Whether the keys one read carried are a pasted block rather than typing.
+
+    A terminal that gives no separate signal for a paste hands the text over as
+    ordinary keystrokes, so a line break of a pasted block arrives looking like
+    the owner's own Enter. A person cannot press two of them between two reads,
+    so two line breaks in one read can only come from a pasted block; a line
+    break that arrives on its own stays the owner's send.
+    """
+    return sum(1 for key in keys if key.name in LINE_BREAKS) > 1
+
+
+def as_pasted(keys: List[Key]) -> List[Key]:
+    """The keys of a pasted block, whose line breaks are content, never a send."""
+    return [Key("paste", "\n") if key.name in LINE_BREAKS else key for key in keys]
 
 
 def decode(data: str) -> List[Key]:

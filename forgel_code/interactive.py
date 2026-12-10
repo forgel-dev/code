@@ -23,7 +23,7 @@ from typing import Any, Dict, List, Optional, Sequence, TextIO, Tuple
 from . import __version__, commands, compat, markup, slash, stream
 from .editor import Composer
 from .engine import Engine, EngineError
-from .keys import Key, KeyDecoder
+from .keys import Key, KeyDecoder, as_pasted, is_pasted_block
 from .project import (
     FOLDER,
     NONE,
@@ -4399,11 +4399,19 @@ class InteractiveSession:
         self.composition.set_suggestions(self.suggest.surface())
 
     def read_keys(self, timeout: float = READ_TIMEOUT) -> List[Key]:
-        """The keys that arrived, or none when the owner has not typed."""
+        """The keys that arrived, or none when the owner has not typed.
+
+        A terminal that marks a paste names it as one; one that hands a pasted
+        block over as ordinary keystrokes is read from what arrived together, so
+        the block fills the input window and sends nothing either way.
+        """
         data = self.terminal.read(timeout)
         if not data:
             return []
-        return self.decoder.feed(data)
+        keys = self.decoder.feed(data)
+        if self.terminal.is_tty() and is_pasted_block(keys):
+            return as_pasted(keys)
+        return keys
 
     def dispatch(self, key: Key) -> None:
         """Act on one key: decide a proposal, answer, walk a list, edit or submit."""
