@@ -524,39 +524,42 @@ engine that answered: the path configured by `--engine`, `$FORGEL_ENGINE` or
 
 ### Active project
 
-An interactive session decides which project it is on when it opens, so the
-common cases need no selection step:
+An interactive session is in exactly one of two project modes: it has one
+explicit project, or it has no project at all.
 
-- the project the startup folder is on — the project that owns the repository
-  that folder lies in, which is the folder you opened the client in or any folder
-  above it — is used, and the screen states that it came from the startup folder.
+- a project is set when the startup folder lies inside a repository attached to
+  a project — the project that owns that repository, at its root or any folder
+  below it. The screen states that the project came from the startup folder.
   The answer comes from the repositories attached to projects, so a place the
-  client was never used in resolves the same way as one it was used in;
-- otherwise the project the engine is currently working on is used, and the
-  screen states that it was inherited from the engine;
-- when neither names a project, the screen says plainly that no project is
-  active and shows no other project's task list or work state in its place.
+  client was never used in resolves the same way as one it was used in, and a
+  project selected in an earlier session never decides it;
+- otherwise no project is set. The screen states that plainly, every daemon
+  message appears whatever project it belongs to, nothing is filtered, and
+  nothing the owner sends is attributed to any project.
 
-The folder decides before the engine, so exactly one project is chosen rather
-than whichever source answers first. A project selected in an earlier session
-never decides the project of a new session. Once it is determined, that project
-is the single project of the session: the header, the working-state section and
-the task list speak about it, and everything the session asks the engine
-concerns it, so tasks of another project never appear. A project that cannot be
-established — the engine cannot be asked or names none, and the startup folder
-names none either — is stated in plain words instead of a project being guessed.
-When only the startup folder cannot be consulted, the project the engine is
-currently working on is used and the screen states that the folder could not be
-consulted instead of presenting the project as folder-derived. Both answers are
-reported by the engine from the version that reports them; an engine that cannot
-answer them leaves the project undetermined instead of falling back to a project
-remembered from anywhere.
+The project the engine is currently working on never becomes the session's
+project, neither at start nor later, and a daemon message that names a project
+never makes it active. A startup folder that could not be consulted leaves the
+project undetermined: the screen states that, which reads differently from no
+project being set, and the cause is stated with it. These are the only two
+modes; nothing else selects a project.
 
-`switch to <key>` replaces that project for the rest of the session, and the top
-of the screen then shows the switched project as your own selection. The switch
-belongs to that session alone: it is not recorded for the working place, so a
-later session opened in a folder of an attached project shows that folder's
-project and never the project you switched to.
+With a project active, that project is the single project of the session: only
+its daemon messages appear — a message naming another project is not shown and
+a message naming no project is shown as the engine gave it — the header, the
+working-state section and the task list speak about it, and everything the
+session asks the engine concerns it, so tasks of another project never appear.
+With no project active the working-state section shows no task of any project
+and states that no project is set.
+
+`switch to <key>` sets the active project for the rest of the session, and the
+top of the screen then shows it as your own selection. The switch belongs to
+that session alone: it is not recorded for the working place, so a later
+session opened in a folder of an attached project shows that folder's project
+and never the project you switched to. `clear the project` — also written
+`no project` — clears the active project: from then on the session is in its
+no-project mode, exactly as if no project had been set, and nothing you send is
+attributed to the project that was cleared.
 
 Every project-scoped command then passes `--project <key>`. The client attaches
 the key to the engine command a request actually becomes: the client's accept,

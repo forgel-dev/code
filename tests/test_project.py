@@ -1,11 +1,14 @@
-"""The project a session is on, resolved automatically when it opens.
+"""The two project modes of a session: an explicit project or no project.
 
-The client decides the project of a session from what the engine reports, in a
-fixed order: the project of the startup folder (the project that owns that
-folder or a folder above it), and then the project the engine is currently
-working on. A project selected earlier never decides it. These tests run a
-stand-in engine as a child process, exactly as the client does, and check both
-the resolution itself and what the session shows and asks the engine about.
+The client decides the project of a session from the startup folder alone: the
+project whose attached repository contains that folder. When no attached
+repository contains it, the session has no project at all and shows every
+daemon message unfiltered; a folder that cannot be consulted leaves the project
+undetermined and states that plainly. The project the engine is working on never
+becomes the client's project, and a project selected earlier never decides it.
+These tests run a stand-in engine as a child process, exactly as the client
+does, and check the resolution itself, what the session shows and asks the
+engine about, and which daemon messages appear.
 """
 
 from __future__ import annotations
@@ -154,6 +157,15 @@ STUB_ENGINE = textwrap.dedent(
     if command == "status":
         emit({"ok": True, "release": state.get("status", {})})
     if command == "say":
+        messages = state.get("messages")
+        if messages is None:
+            emit({"ok": True, "reply": "the agent answered"})
+        for message in messages:
+            payload = {"kind": "text", "text": message.get("text", "")}
+            if message.get("project"):
+                payload["project"] = message["project"]
+            sys.stdout.write(json.dumps(payload, ensure_ascii=False) + chr(10))
+            sys.stdout.flush()
         emit({"ok": True, "reply": "the agent answered"})
     emit({"ok": True, "command": command})
     """
@@ -287,13 +299,20 @@ class ResolutionTest(PlaceCase):
         self.assertIsNone(project.project_key({}))
         self.assertIsNone(project.project_key([]))
 
+    def test_a_project_object_keeps_every_name_it_gives(self) -> None:
+        self.assertEqual(
+            project.project_names({"project": {"id": "acme-1", "name": "acme"}}),
+            ("acme-1", "acme"),
+        )
+        self.assertEqual(project.project_names({"project": "acme"}), ("acme",))
+        self.assertEqual(project.project_names({"project": None}), ())
+
     def test_a_folder_of_an_attached_repository_names_its_project(self) -> None:
         self.attach(str(self.place), "acme")
         found = self.resolve()
         self.assertEqual(found.project, "acme")
         self.assertEqual(found.origin, project.FOLDER)
         self.assertIsNone(found.folder_failure)
-        self.assertIsNone(found.engine_failure)
 
     def test_an_attached_repository_resolves_although_the_client_never_ran_there(
         self,
@@ -317,7 +336,9 @@ class ResolutionTest(PlaceCase):
         self.assertEqual(found.project, "acme")
         self.assertEqual(found.origin, project.FOLDER)
 
-    def test_the_folder_wins_over_the_engine(self) -> None:
+    def test_the_folder_decides_although_the_engine_works_on_another_project(
+        self,
+    ) -> None:
         self.attach(str(self.place), "acme")
         self.attach_engine("other")
         found = self.resolve()
@@ -328,7 +349,7 @@ class ResolutionTest(PlaceCase):
         self.select_earlier(self.place, "chosen")
         found = self.resolve()
         self.assertIsNone(found.project)
-        self.assertEqual(found.origin, project.UNKNOWN)
+        self.assertEqual(found.origin, project.NONE)
 
     def test_a_project_selected_earlier_never_decides_an_attached_folder(self) -> None:
         # The same place was selected before, and the repository there is
@@ -339,79 +360,75 @@ class ResolutionTest(PlaceCase):
         self.assertEqual(found.project, "acme")
         self.assertEqual(found.origin, project.FOLDER)
 
-    def test_the_resolution_asks_the_folder_and_the_engine_project(self) -> None:
-        self.attach_engine("other")
+    def test_the_engine_project_is_never_asked_about(self) -> None:
         self.clear_calls()
         self.resolve()
-        self.assertEqual(
-            [call[0] for call in self.calls()],
-            ["project-for", "active"],
-        )
+        self.assertEqual([call[0] for call in self.calls()], ["project-for"])
 
-    def test_a_project_selected_earlier_does_not_hide_the_engine_project(self) -> None:
+    def test_a_project_selected_earlier_does_not_fill_an_empty_folder(self) -> None:
         self.select_earlier(self.place, "chosen")
         self.attach_engine("other")
         found = self.resolve()
-        self.assertEqual(found.project, "other")
-        self.assertEqual(found.origin, project.ENGINE)
+        self.assertIsNone(found.project)
+        self.assertEqual(found.origin, project.NONE)
 
-    def test_the_engine_project_is_used_when_no_folder_names_one(self) -> None:
+    def test_the_engine_project_never_becomes_the_sessions_project(self) -> None:
+        # The engine is working on a project, but no attached repository
+        # contains the startup folder: the session has no project of its own.
         self.attach_engine("other")
         found = self.resolve()
-        self.assertEqual(found.project, "other")
-        self.assertEqual(found.origin, project.ENGINE)
+        self.assertIsNone(found.project)
+        self.assertEqual(found.origin, project.NONE)
 
-    def test_no_project_is_named_when_neither_source_has_one(self) -> None:
+    def test_no_project_is_the_outcome_when_no_attached_repository_contains_it(
+        self,
+    ) -> None:
         found = self.resolve()
         self.assertIsNone(found.project)
-        self.assertEqual(found.origin, project.UNKNOWN)
+        self.assertEqual(found.origin, project.NONE)
         self.assertIsNone(found.folder_failure)
-        self.assertIsNone(found.engine_failure)
 
-    def test_a_source_that_cannot_be_asked_is_reported(self) -> None:
-        found = self.resolve(fail="*")
-        self.assertIsNone(found.project)
-        self.assertEqual(found.origin, project.UNKNOWN)
-        # An engine that cannot be asked at all leaves neither source readable.
-        self.assertIsNotNone(found.folder_failure)
-        self.assertIsNotNone(found.engine_failure)
-        self.assertIn("engine is down", found.engine_failure)
-
-    def test_a_folder_that_cannot_be_consulted_is_reported(self) -> None:
-        self.attach_engine("other")
+    def test_a_folder_that_cannot_be_consulted_leaves_the_project_undetermined(
+        self,
+    ) -> None:
         os.environ.update(self.env)
         os.environ["PLACE_STUB_FAIL_PLACE"] = "1"
         try:
             found = project.resolve(self.engine(), str(self.place))
         finally:
             os.environ.pop("PLACE_STUB_FAIL_PLACE", None)
-        self.assertEqual(found.project, "other")
-        self.assertEqual(found.origin, project.ENGINE)
+        self.assertIsNone(found.project)
+        self.assertEqual(found.origin, project.UNKNOWN)
         self.assertIn("folder cannot be read", found.folder_failure)
-        self.assertIsNone(found.engine_failure)
+
+    def test_a_source_that_cannot_be_asked_is_reported_as_undetermined(self) -> None:
+        found = self.resolve(fail="*")
+        self.assertIsNone(found.project)
+        # An engine that cannot be asked at all cannot relate the folder to any
+        # project, and that is reported instead of being presented as none.
+        self.assertEqual(found.origin, project.UNKNOWN)
+        self.assertIsNotNone(found.folder_failure)
+        self.assertIn("engine is down", found.folder_failure)
 
     def test_a_folder_that_cannot_be_read_is_reported(self) -> None:
-        self.attach_engine("other")
         missing = self.home / "no-such-folder"
         self.clear_calls()
         os.environ.update(self.env)
         found = project.resolve(self.engine(), str(missing))
-        self.assertEqual(found.project, "other")
-        self.assertEqual(found.origin, project.ENGINE)
+        self.assertIsNone(found.project)
+        self.assertEqual(found.origin, project.UNKNOWN)
         self.assertIn("cannot be read", found.folder_failure)
-        self.assertIsNone(found.engine_failure)
-        # The unreadable folder is never presented as folder-derived: the engine
-        # reports that the folder cannot be read, and the answer used is the
-        # engine's own project.
+        # The unreadable folder is never presented as folder-derived and is
+        # never filled in with the project the engine is working on.
         self.assertNotEqual(found.origin, project.FOLDER)
 
-    def test_the_folder_is_asked_about_before_the_engine(self) -> None:
+    def test_only_the_folder_is_asked_about(self) -> None:
         self.attach(str(self.place), "acme")
         self.clear_calls()
         self.resolve()
         calls = self.calls()
         self.assertEqual(calls[0][:2], ["project-for", os.path.abspath(str(self.place))])
-        self.assertNotIn(["active", "--json"], calls)
+        self.assertEqual([call[0] for call in calls], ["project-for"])
 
 
 class ScreenTest(PlaceCase):
@@ -472,14 +489,15 @@ class ScreenTest(PlaceCase):
         for call in installation:
             self.assertNotIn("--project", call)
 
-    def test_an_engine_project_reads_as_inherited(self) -> None:
+    def test_an_engine_project_is_never_shown_as_active(self) -> None:
         self.attach_engine("other")
         _, text = self.run_session()
-        self.assertIn("project: other (inherited from the engine)", text)
+        self.assertIn("project: none (no project is set)", text)
+        self.assertNotIn("project: other", text)
 
     def test_no_project_is_stated_plainly_with_no_task_of_any_project(self) -> None:
         _, text = self.run_session()
-        self.assertIn("project: none", text)
+        self.assertIn("project: none (no project is set)", text)
         self.assertNotIn("project: acme", text)
         self.assertNotIn("acme entry point", text)
         self.assertNotIn("open the entry point", text)
@@ -493,6 +511,19 @@ class ScreenTest(PlaceCase):
 
     def test_a_selection_for_the_place_does_not_decide_the_screen(self) -> None:
         self.select_earlier(self.place, "chosen")
+        self.attach(str(self.place), "acme")
+        _, text = self.run_session()
+        self.assertIn("project: acme (from the startup folder)", text)
+        self.assertNotIn("project: chosen", text)
+
+    def test_a_selection_of_another_place_does_not_decide_this_folder(self) -> None:
+        # An earlier session selected a project in another place, whose
+        # repository is attached to that project; the folder started in belongs
+        # to a different attached repository, and that one decides.
+        other = self.home / "elsewhere"
+        other.mkdir()
+        self.select_earlier(other, "chosen")
+        self.attach(str(other), "chosen")
         self.attach(str(self.place), "acme")
         _, text = self.run_session()
         self.assertIn("project: acme (from the startup folder)", text)
@@ -514,25 +545,30 @@ class ScreenTest(PlaceCase):
             os.environ.pop("PLACE_STUB_FAIL", None)
         self.assertIn("the active project could not be determined", text)
         self.assertIn("the engine is down", text)
-        self.assertIn("project: none", text)
+        # The undetermined project is never presented as no project being set.
+        self.assertNotIn("project: none", text)
 
-    def test_a_folder_that_cannot_be_consulted_leaves_the_engine_project(self) -> None:
+    def test_a_folder_that_cannot_be_consulted_is_undetermined(self) -> None:
         self.attach_engine("other")
         os.environ["PLACE_STUB_FAIL_PLACE"] = "1"
         try:
             _, text = self.run_session()
         finally:
             os.environ.pop("PLACE_STUB_FAIL_PLACE", None)
-        self.assertIn("project: other (inherited from the engine)", text)
+        self.assertIn("the active project could not be determined", text)
         self.assertIn("the startup folder could not be consulted", text)
         self.assertIn("the folder cannot be read", text)
+        self.assertNotIn("project: none", text)
+        self.assertNotIn("project: other", text)
         self.assertNotIn("(from the startup folder)", text)
 
-    def test_a_folder_that_cannot_be_read_leaves_the_engine_project(self) -> None:
+    def test_a_folder_that_cannot_be_read_is_undetermined(self) -> None:
         self.attach_engine("other")
         _, text = self.run_session(place=self.home / "no-such-folder")
-        self.assertIn("project: other (inherited from the engine)", text)
+        self.assertIn("the active project could not be determined", text)
         self.assertIn("the startup folder could not be consulted", text)
+        self.assertNotIn("project: none", text)
+        self.assertNotIn("project: other", text)
         self.assertNotIn("(from the startup folder)", text)
 
     def test_a_switch_during_the_session_replaces_the_resolved_project(self) -> None:
@@ -586,35 +622,163 @@ class ScreenTest(PlaceCase):
         # The restored dialog still shows the switch that was made, but the
         # session that opens now is on the project of its folder.
         self.assertIn("project: acme (from the startup folder)", text)
-        self.assertNotIn("project: other (inherited from the engine)", text)
         self.assertNotIn("project: other (from the startup folder)", text)
 
-    def test_a_folder_below_an_attached_place_inherits_that_place(self) -> None:
+    def test_a_folder_below_an_attached_place_belongs_to_that_place(self) -> None:
         self.attach(str(self.place), "acme")
         below = self.place / "src"
         below.mkdir()
         _, text = self.run_session(place=below)
         self.assertIn("project: acme (from the startup folder)", text)
 
+    def test_a_later_engine_project_never_becomes_the_sessions_project(self) -> None:
+        # The engine worked on another project during this session, and the
+        # project the folder gave is the only one the session is ever on.
+        self.attach(str(self.place), "acme")
+        self.clear_calls()
+        _, text = self.run_session(["status", "please look at the work"])
+        self.assertIn("project: acme (from the startup folder)", text)
+        self.assertNotIn("project: other", text)
+        scoped = [call for call in self.calls() if call and call[0] == "say"]
+        self.assertTrue(scoped, self.calls())
+        self.assertEqual(scoped[0][scoped[0].index("--project") + 1], "acme")
+
+    def test_clearing_the_project_returns_the_session_to_no_project(self) -> None:
+        self.attach(str(self.place), "acme")
+        _, text = self.run_session(
+            ["please look at the work", "clear the project", "status"]
+        )
+        self.assertIn("project: acme (from the startup folder)", text)
+        self.assertIn("project: none (no project is set)", text)
+        calls = self.calls()
+        said = [call for call in calls if call and call[0] == "say"]
+        self.assertTrue(said, calls)
+        self.assertEqual(said[0][said[0].index("--project") + 1], "acme")
+        reads = [call for call in calls if call and call[0] in ("tasks", "status")]
+        # The request before the clear read the project; the read after it is
+        # attributed to no project at all.
+        self.assertTrue(any("--project" in call for call in reads), reads)
+        self.assertNotIn("--project", reads[-1])
+
+    def test_a_cleared_project_is_not_restored_by_the_folder(self) -> None:
+        self.attach(str(self.place), "acme")
+        _, text = self.run_session(["clear the project", "please look at the work"])
+        self.assertIn("project: none (no project is set)", text)
+        scoped = [call for call in self.calls() if call and call[0] == "say"]
+        self.assertTrue(scoped, self.calls())
+        self.assertNotIn("--project", scoped[0])
+
+    def test_the_owner_can_set_a_project_without_a_folder(self) -> None:
+        _, text = self.run_session(["switch to acme", "status"])
+        self.assertIn("project: acme (your own selection)", text)
+        calls = self.calls()
+        selected = calls.index(["use", "acme", "--json"])
+        reads = [
+            call
+            for call in calls[selected + 1:]
+            if call and call[0] in ("tasks", "status")
+        ]
+        self.assertTrue(reads, calls)
+        for call in reads:
+            self.assertEqual(call[call.index("--project") + 1], "acme", call)
+
+
+class MessageModeTest(PlaceCase):
+    """The two modes decide which daemon messages appear on the screen."""
+
+    def messages(self, *entries) -> None:
+        state = json.loads(self.state_file.read_text(encoding="utf-8"))
+        state["messages"] = [
+            {"project": project_key, "text": text} for project_key, text in entries
+        ]
+        self.set_state(state)
+
+    def test_only_the_active_projects_messages_appear(self) -> None:
+        self.attach(str(self.place), "acme")
+        self.messages(("acme", "the acme work moved"), ("other", "the other work moved"))
+        _, text = self.run_session(["please look at the work"])
+        self.assertIn("the acme work moved", text)
+        self.assertNotIn("the other work moved", text)
+
+    def test_a_message_naming_the_project_by_another_of_its_names_appears(self) -> None:
+        self.attach(str(self.place), "acme")
+        state = json.loads(self.state_file.read_text(encoding="utf-8"))
+        state["messages"] = [
+            {"project": {"id": "acme-1", "name": "acme"}, "text": "the acme work moved"}
+        ]
+        self.set_state(state)
+        _, text = self.run_session(["please look at the work"])
+        self.assertIn("the acme work moved", text)
+
+    def test_a_message_naming_no_project_is_shown_in_either_mode(self) -> None:
+        self.messages((None, "a message of no project"))
+        _, text = self.run_session(["please look at the work"])
+        self.assertIn("a message of no project", text)
+        self.attach(str(self.place), "acme")
+        self.clear_calls()
+        _, text = self.run_session(["please look at the work"])
+        self.assertIn("a message of no project", text)
+
+    def test_every_projects_messages_appear_with_no_project_active(self) -> None:
+        self.messages(
+            ("acme", "the acme work moved"), ("other", "the other work moved")
+        )
+        _, text = self.run_session(["please look at the work"])
+        self.assertIn("the acme work moved", text)
+        self.assertIn("the other work moved", text)
+        # Nothing the owner sends is attributed to a project the owner did not
+        # set, so the daemon keeps the messages unfiltered.
+        said = [call for call in self.calls() if call and call[0] == "say"]
+        self.assertTrue(said, self.calls())
+        self.assertNotIn("--project", said[0])
+
+    def test_clearing_the_project_shows_the_previously_hidden_messages(self) -> None:
+        self.attach(str(self.place), "acme")
+        self.messages(("acme", "the acme work moved"), ("other", "the other work moved"))
+        _, text = self.run_session(
+            ["please look at the work", "clear the project", "please look again"]
+        )
+        cleared = text.index("project: none (no project is set)")
+        self.assertIn("the acme work moved", text[:cleared])
+        self.assertNotIn("the other work moved", text[:cleared])
+        self.assertIn("the other work moved", text[cleared:])
+        later = [
+            call for call in self.calls() if call and call[0] == "say"
+        ][-1]
+        self.assertNotIn("--project", later)
+
+    def test_a_message_naming_another_project_never_changes_the_mode(self) -> None:
+        self.attach(str(self.place), "acme")
+        self.messages(("other", "the other work moved"))
+        _, text = self.run_session(["please look at the work", "status"])
+        self.assertIn("project: acme (from the startup folder)", text)
+        self.assertNotIn("project: other", text)
+        self.assertNotIn("the other work moved", text)
+        reads = [call for call in self.calls() if call and call[0] in ("tasks", "status")]
+        self.assertTrue(reads)
+        for call in reads:
+            self.assertEqual(call[call.index("--project") + 1], "acme", call)
+
 
 class EngineFailureTest(PlaceCase):
     """A source that fails is stated, never filled in with a guessed project."""
 
-    def test_an_engine_that_cannot_be_asked_leaves_no_project_active(self) -> None:
+    def test_an_engine_that_cannot_be_asked_leaves_the_project_undetermined(self) -> None:
         self.attach_engine("other")
-        os.environ["PLACE_STUB_FAIL"] = "active"
+        os.environ["PLACE_STUB_FAIL"] = "*"
         try:
             resolution = project.resolve(self.engine(), str(self.place))
         finally:
             os.environ.pop("PLACE_STUB_FAIL", None)
         self.assertIsNone(resolution.project)
-        self.assertIsNotNone(resolution.engine_failure)
+        self.assertEqual(resolution.origin, project.UNKNOWN)
+        self.assertIsNotNone(resolution.folder_failure)
 
     def test_the_resolution_reports_the_engine_error(self) -> None:
-        os.environ["PLACE_STUB_FAIL"] = "active"
+        os.environ["PLACE_STUB_FAIL"] = "project-for"
         try:
             with self.assertRaises(EngineError):
-                self.engine().run(["active"])
+                self.engine().run(["project-for", str(self.place)])
         finally:
             os.environ.pop("PLACE_STUB_FAIL", None)
 

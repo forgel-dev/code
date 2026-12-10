@@ -22,6 +22,7 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from .engine import Engine, EngineError, _structured_message, parse_json_object
+from .project import project_names
 from .render import render_human
 from .screen import ACTION_DONE, ACTION_FAILED, ACTION_STARTED
 
@@ -192,11 +193,16 @@ READ_SLICE = 0.2
 class Event:
     """One thing the engine reported while it worked."""
 
-    __slots__ = ("kind", "data")
+    __slots__ = ("kind", "data", "projects")
 
-    def __init__(self, kind: str, data: Dict[str, Any]) -> None:
+    def __init__(
+        self, kind: str, data: Dict[str, Any], projects: Sequence[str] = ()
+    ) -> None:
         self.kind = kind
         self.data = data
+        # The names the message gives the project it belongs to; empty when it
+        # names no project at all.
+        self.projects = tuple(projects)
 
     def __repr__(self) -> str:  # pragma: no cover - diagnostics
         return "Event(%r, %r)" % (self.kind, self.data)
@@ -464,6 +470,15 @@ def classify(payload: Dict[str, Any]) -> Optional[Event]:
     if "ok" in payload:
         # The engine's own envelope closes the request; it is not an event.
         return None
+    event = _event_of(payload)
+    if event is not None:
+        # The project the message belongs to travels with it, so the session
+        # shows the messages of the project it is on and no other project's.
+        event.projects = project_names(payload)
+    return event
+
+
+def _event_of(payload: Dict[str, Any]) -> Optional[Event]:
     kind = str(payload.get("kind") or payload.get("type") or "").lower()
     if kind in QUESTION_KINDS:
         return _question_event(payload)

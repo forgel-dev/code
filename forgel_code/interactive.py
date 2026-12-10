@@ -25,8 +25,8 @@ from .editor import Composer
 from .engine import Engine, EngineError
 from .keys import Key, KeyDecoder
 from .project import (
-    ENGINE,
     FOLDER,
+    NONE,
     SELECTION,
     UNKNOWN,
     resolve as resolve_project,
@@ -519,6 +519,25 @@ SWITCH_PREFIXES = tuple(
         key=len,
         reverse=True,
     )
+)
+
+# Whole sentences that clear the active project: the session then has no
+# project at all, exactly as if none had been set.
+CLEAR_PHRASES = frozenset(
+    [
+        "clear the project",
+        "clear project",
+        "unset the project",
+        "unset project",
+        "forget the project",
+        "forget project",
+        "no project",
+        "without a project",
+        "очисти проект",
+        "сбрось проект",
+        "забудь проект",
+        "без проекта",
+    ]
 )
 
 # Leading words that ask for a plan; the rest of the line is the goal.
@@ -1473,23 +1492,17 @@ MESSAGES = {
         "fr": "projet : %s (depuis le dossier de démarrage)",
         "es": "proyecto: %s (desde la carpeta de inicio)",
     },
-    "project_inherited": {
-        "en": "project: %s (inherited from the engine)",
-        "ru": "проект: %s (получен от движка)",
-        "fr": "projet : %s (hérité du moteur)",
-        "es": "proyecto: %s (heredado del motor)",
-    },
     "project_none": {
-        "en": "project: none (neither the startup folder nor the engine names a project)",
-        "ru": "проект: нет (ни папка запуска, ни движок не называют проект)",
-        "fr": "projet : aucun (ni le dossier de démarrage ni le moteur n'en nomme un)",
-        "es": "proyecto: ninguno (ni la carpeta de inicio ni el motor nombran un proyecto)",
+        "en": "project: none (no project is set)",
+        "ru": "проект: нет (проект не задан)",
+        "fr": "projet : aucun (aucun projet n'est défini)",
+        "es": "proyecto: ninguno (no hay ningún proyecto definido)",
     },
     "project_unknown": {
-        "en": "the active project could not be determined: %s",
-        "ru": "не удалось определить активный проект: %s",
-        "fr": "le projet actif n'a pas pu être déterminé : %s",
-        "es": "no se pudo determinar el proyecto activo: %s",
+        "en": "the active project could not be determined",
+        "ru": "не удалось определить активный проект",
+        "fr": "le projet actif n'a pas pu être déterminé",
+        "es": "no se pudo determinar el proyecto activo",
     },
     "project_folder_unreadable": {
         "en": "the startup folder could not be consulted: %s",
@@ -2877,7 +2890,7 @@ def _switch_key(stripped: str, prefix: str) -> str:
 def resolve(text: str) -> Dict[str, Any]:
     """Decide which single action one sentence asks for.
 
-    ``kind`` is one of ``leave``, ``switch``, ``plan``, ``clarify``,
+    ``kind`` is one of ``leave``, ``clear``, ``switch``, ``plan``, ``clarify``,
     ``action`` or ``say``.
     """
     stripped = text.strip()
@@ -2885,6 +2898,11 @@ def resolve(text: str) -> Dict[str, Any]:
 
     if lowered.strip(" !.?,:;") in LEAVE_WORDS:
         return {"kind": "leave"}
+
+    # Clearing is checked before a switch prefix, so ``use no project`` clears
+    # the project instead of naming ``no project`` as its key.
+    if lowered.strip(" !.?,:;") in CLEAR_PHRASES:
+        return {"kind": "clear"}
 
     # A switch prefix may end the sentence, so the line is compared with a
     # trailing space: ``switch to`` still asks for a project key.
@@ -3188,15 +3206,16 @@ class InteractiveSession:
         )
         self.stopped = False
         # The project of this session is decided when it opens, from the startup
-        # folder and then from the engine; a selection an earlier session left
-        # behind never decides it. Until then the session names no project.
+        # folder alone; the project the engine is working on and a selection an
+        # earlier session left behind never decide it. Until then the session
+        # names no project.
         self.project: Optional[str] = None
-        # How the project was determined: the startup folder, the engine, or the
-        # owner's own switch during this session. A session that could not
-        # determine it from any source states that plainly instead of guessing.
-        self.origin = UNKNOWN
+        # How the project was determined: the startup folder, the owner's own
+        # switch during this session, no project at all, or a project that could
+        # not be determined. The last one is stated plainly instead of being
+        # presented as no project being set.
+        self.origin = NONE
         self.folder_failure: Optional[str] = None
-        self.engine_failure: Optional[str] = None
         self.lang = "en"
         # The language of the last accepted message: a message without a
         # signal of its own keeps it even while an earlier answer still runs.
@@ -3466,27 +3485,28 @@ class InteractiveSession:
     def project_line(self) -> str:
         """The project the session is on, and how it was determined.
 
-        A project taken from the startup folder, one inherited from the engine
-        and one the owner switched to read differently, so the owner can tell
-        why this project is shown. A session with no project says so instead of
-        naming any project.
+        A project taken from the startup folder and one the owner switched to
+        read differently, so the owner can tell why this project is shown. A
+        session with no project says that plainly, and one whose folder could
+        not be consulted states that the project is undetermined instead of
+        presenting itself as having no project.
         """
         if self.project:
             if self.origin == FOLDER:
                 return _message("project_from_folder", self.lang) % self.project
-            if self.origin == ENGINE:
-                return _message("project_inherited", self.lang) % self.project
             if self.origin == SELECTION:
                 return _message("project_selected", self.lang) % self.project
             return _message("project", self.lang) % self.project
+        if self.origin == UNKNOWN:
+            return _message("project_unknown", self.lang)
         return _message("project_none", self.lang)
 
     def resolve_active_project(self) -> None:
         """Decide the session's project once, before the first screen appears.
 
         The project is resolved when the session opens and never again, so an
-        explicit switch the owner makes later is not overwritten by the folder
-        or by the engine. A source that could not be asked is kept and stated.
+        explicit switch the owner makes later is not overwritten by the folder.
+        A folder that could not be consulted is kept and stated.
         """
         if self.stopped or not self.engine_ready:
             return
@@ -3494,7 +3514,6 @@ class InteractiveSession:
         self.project = resolution.project
         self.origin = resolution.origin
         self.folder_failure = resolution.folder_failure
-        self.engine_failure = resolution.engine_failure
         # The state kept for the previous project belongs to that project, so
         # the section is drawn again for the project the session is now on.
         self.last_state = None
@@ -4171,13 +4190,16 @@ class InteractiveSession:
     def section_lines(self) -> List[str]:
         """The working-state section for the work the session last read.
 
-        A section with no project selected names no task of any project. The
-        work the session is running is named as in progress — with the stage the
-        release has reached beside it — and settles on the outcome it reached
-        once it ends, so the section says what the work is doing instead of
-        standing still on what it did.
+        A section with no project selected names no task of any project, and a
+        session whose project could not be determined states that instead of
+        presenting itself as having no project. The work the session is running
+        is named as in progress — with the stage the release has reached beside
+        it — and settles on the outcome it reached once it ends, so the section
+        says what the work is doing instead of standing still on what it did.
         """
         if not self.project:
+            if self.origin == UNKNOWN:
+                return [_message("project_unknown", self.lang)]
             return [_message("section_no_project", self.lang)]
         return work_section(
             self.work_entries,
@@ -4608,8 +4630,29 @@ class InteractiveSession:
         runner.join()
         return self.result
 
+    def message_shown(self, event: stream.Event) -> bool:
+        """Whether one daemon message belongs to the mode the session is in.
+
+        With a project active, a message that names another project never
+        appears, while a message that names the active project does. A message
+        that names no project is shown as the engine gave it, because it cannot
+        be placed; with no project active every message appears unfiltered. The
+        message never decides the project: it only decides whether it is shown.
+        """
+        if not self.project or not event.projects:
+            return True
+        active = self.project.strip().lower()
+        return any(name.strip().lower() == active for name in event.projects)
+
     def on_event(self, event: stream.Event) -> None:
-        """Show one thing the engine reported while it worked."""
+        """Show one thing the engine reported while it worked.
+
+        A message that names another project is not shown while this session is
+        on a project of its own, and a message that names no project is shown as
+        the engine gave it. With no project active nothing is filtered.
+        """
+        if not self.message_shown(event):
+            return
         if event.kind == stream.TEXT:
             self.composition.append_text(redact(str(event.data.get("text") or "")))
         elif event.kind == stream.ACTION:
@@ -4684,9 +4727,28 @@ class InteractiveSession:
         # it is never written to a place, so the folders of a later session are
         # decided by those folders and not by this switch.
         self.origin = SELECTION
+        self.folder_failure = None
         self.last_state = None
         self.state_journal = []
         self.section = []
+        self.sync_work()
+        self.notice(self.project_line())
+
+    def clear_project(self) -> None:
+        """Return the session to no project, exactly as if none had been set.
+
+        The session stops naming the project: every daemon message is shown
+        unfiltered from now on, and nothing the owner sends afterwards is
+        attributed to the project that was cleared.
+        """
+        self.project = None
+        self.origin = NONE
+        self.folder_failure = None
+        self.last_state = None
+        self.state_journal = []
+        self.section = []
+        self.work_entries = []
+        self.release_stage = None
         self.sync_work()
         self.notice(self.project_line())
 
@@ -4766,6 +4828,8 @@ class InteractiveSession:
                 )
             elif kind == "switch":
                 self.switch_project(str(intent.get("key") or ""))
+            elif kind == "clear":
+                self.clear_project()
             elif kind == "plan":
                 if not self.ask_plan(str(intent.get("goal") or "")):
                     state = FAILED
@@ -4824,16 +4888,10 @@ class InteractiveSession:
             self.notice(redact(self.startup_failure), state=FAILED)
             self.startup_failure = None
         if self.folder_failure:
-            # The project below is not folder-derived; saying that the folder
-            # could not be consulted keeps the two apart.
+            # The project is undetermined; the cause is stated so the owner can
+            # set a project instead of reading the state as no project being set.
             self.notice(
                 _message("project_folder_unreadable", self.lang) % self.folder_failure
-            )
-        if self.engine_failure:
-            # A project that could not be established is stated plainly instead
-            # of a project being guessed in its place.
-            self.notice(
-                _message("project_unknown", self.lang) % self.engine_failure
             )
         # The first screen carries the project the session is on, which was
         # decided above, so the input line is drawn in the place it belongs to.
