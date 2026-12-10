@@ -1,10 +1,20 @@
 """A pasted block fills the input window and goes out only when the owner sends it.
 
 Every test drives the session the way the terminal does: the characters of one
-read reach the client together, so a paste is either a block the terminal marked
-or a burst of keystrokes that carries the line breaks of a pasted block. What the
-engine received is read from the stand-in engine's own record, so a message the
-owner did not send is a failure and not an assumption about the client.
+read reach the client together. A terminal that marks a pasted block as a paste
+hands it over as a paste, and no line break of it — a trailing one included —
+is a send. A terminal that gives no separate signal for a paste hands the text
+over as keystrokes: a line break that further keys follow in what arrived
+together is content of the input window, and a line break that ends what arrived
+is the owner's own send, which is the limitation the client's description of
+pasting states. What the engine received is read from the stand-in engine's own
+record, so a message the owner did not send is a failure and not an assumption
+about the client.
+
+The client itself is driven as well: it is started on a pseudo-terminal exactly
+as the owner starts it, so its own keyboard handling and its own screen are what
+the observation reads. A paste that sends, a lost line of a pasted block and an
+Enter of the owner that stops sending fail those runs.
 """
 
 from __future__ import annotations
@@ -211,6 +221,31 @@ class PastedKeysTest(unittest.TestCase):
         self.assertFalse(is_pasted_block(decode(RETURN)))
         self.assertFalse(is_pasted_block(decode("hello" + RETURN)))
 
+    def test_only_the_breaks_inside_what_arrived_become_content(self) -> None:
+        # The first break is followed by the pasted text, the last one ends it:
+        # the text is content and that break is the owner's send.
+        self.assertEqual(
+            as_pasted(decode("one" + RETURN + "two" + RETURN)),
+            [
+                Key("char", "o"),
+                Key("char", "n"),
+                Key("char", "e"),
+                Key("paste", "\n"),
+                Key("char", "t"),
+                Key("char", "w"),
+                Key("char", "o"),
+                Key("enter"),
+            ],
+        )
+
+    def test_a_block_of_line_breaks_alone_keeps_its_breaks_and_sends_once(self) -> None:
+        # A pasted block that is nothing but line breaks: all but its last one
+        # are lines of the text, and the last one is the owner's send.
+        self.assertEqual(
+            as_pasted(decode(RETURN * 4)),
+            [Key("paste", "\n"), Key("paste", "\n"), Key("paste", "\n"), Key("enter")],
+        )
+
 
 class PasteFillsTheInputWindowTest(PasteCase):
     """A paste is content of the input window and nothing else."""
@@ -257,15 +292,9 @@ class PasteFillsTheInputWindowTest(PasteCase):
         self.assertEqual(len(session.composer.text()), len(block))
         self.assert_nothing_sent(session)
 
-    def test_breaks_that_arrive_as_ordinary_keystrokes_send_nothing(self) -> None:
-        session = self.session()
-        self.arrival(session, "first line" + RETURN + "second line" + RETURN)
-
-        self.assertEqual(session.composer.text(), "first line\nsecond line\n")
-        self.assert_nothing_sent(session)
-        self.assertIn(interactive.PROMPT + "first line", self.screen.text())
-
-    def test_a_two_line_paste_carrying_one_break_sends_nothing(self) -> None:
+    def test_breaks_inside_what_arrived_are_content_and_send_nothing(self) -> None:
+        # A terminal that gives no paste signal hands a two-line block over as
+        # keystrokes: the break inside it is a line of the text, not a send.
         session = self.session()
         self.arrival(session, "first line" + RETURN + "second line")
 
@@ -274,13 +303,29 @@ class PasteFillsTheInputWindowTest(PasteCase):
         self.assertIn(interactive.PROMPT + "first line", self.screen.text())
         self.assertIn("second line", self.screen.text())
 
+    def test_a_break_that_ends_the_pasted_text_is_the_owners_send(self) -> None:
+        # Where the terminal gives no separate signal for a paste, a paste
+        # cannot be told from typing, so the break that ends the pasted text is
+        # the owner's send — the limitation the client's description states.
+        session = self.session()
+        self.arrival(session, "first line" + RETURN + "second line" + RETURN)
+
+        self.assertTrue(session.wait_for_idle(30))
+        self.assertEqual(self.sent(), ["first line\nsecond line"])
+        self.assertEqual(session.composer.text(), "")
+
     def test_a_block_handed_over_in_pieces_arrives_whole_and_sends_nothing(self) -> None:
         session = self.session()
-        # A terminal hands a large paste over in whatever pieces it reads.
-        session.paste_burst = 5.0
         block = "\n".join("line %d " % index + "z" * 120 for index in range(60))
         data = block.replace("\n", RETURN)
-        pieces = [data[start:start + 700] for start in range(0, len(data), 700)]
+        # A terminal hands a large paste over in whatever pieces it reads; the
+        # pieces fall inside the text, never right after one of its breaks.
+        cuts = [0]
+        for position in range(700, len(data), 700):
+            if data[position - 1] != RETURN:
+                cuts.append(position)
+        cuts.append(len(data))
+        pieces = [data[start:stop] for start, stop in zip(cuts, cuts[1:])]
         self.assertGreater(len(pieces), 5)
         for piece in pieces:
             self.arrival(session, piece)
@@ -289,15 +334,16 @@ class PasteFillsTheInputWindowTest(PasteCase):
         self.assertEqual(len(session.composer.text()), len(block))
         self.assert_nothing_sent(session)
 
-    def test_the_rest_of_a_block_a_piece_ended_at_a_break_is_still_content(self) -> None:
+    def test_a_break_that_ends_a_piece_of_a_paste_is_the_owners_send(self) -> None:
         session = self.session()
-        session.paste_burst = 5.0
-        # The terminal cut the paste right after its second line break.
+        # The terminal cut the paste right after its second line break, so that
+        # break is the last thing that arrived and the owner's send.
         self.arrival(session, "first line" + RETURN + "second line" + RETURN)
-        self.arrival(session, RETURN)
+        self.arrival(session, "third line")
 
-        self.assertEqual(session.composer.text(), "first line\nsecond line\n\n")
-        self.assert_nothing_sent(session)
+        self.assertTrue(session.wait_for_idle(30))
+        self.assertEqual(self.sent(), ["first line\nsecond line"])
+        self.assertEqual(session.composer.text(), "third line")
 
 
 class SendByTheOwnerTest(PasteCase):
@@ -329,10 +375,8 @@ class SendByTheOwnerTest(PasteCase):
         self.assert_nothing_sent(session)
         self.assertEqual(session.composer.text(), "")
 
-    def test_the_send_after_the_paste_is_over_carries_the_block_once(self) -> None:
+    def test_the_send_after_the_paste_carries_the_block_once(self) -> None:
         session = self.session()
-        # The pause between the paste and the owner's own Enter has passed.
-        session.paste_burst = 0.0
         self.arrival(session, "first line" + RETURN + "second line")
         self.assert_nothing_sent(session)
 
@@ -389,6 +433,31 @@ class TypingStaysAsItWasTest(PasteCase):
         self.assertEqual(session.composer.text(), "onXe\ntwo")
         self.assertEqual(session.composer.caret(), 3)
         self.assert_nothing_sent(session)
+
+
+class PasteWhileAReplyArrivesTest(PasteCase):
+    """A paste made while the client waits for an answer waits for the next one."""
+
+    def test_a_paste_during_a_reply_is_not_sent_with_that_exchange(self) -> None:
+        # The engine answers slowly, so the paste lands while the reply runs.
+        self.script([{"sleep": 0.6}, {"text": "answered"}, {"final": {"ok": True}}])
+        session = self.session()
+        self.arrival(session, "hello")
+        self.arrival(session, RETURN)
+        self.assertTrue(session.active, "the request never started")
+
+        block = "first line\nsecond line"
+        self.arrival(session, pasted(block))
+        self.assertEqual(session.composer.text(), block)
+        self.assertTrue(session.wait_for_idle(30))
+        self.assertEqual(self.sent(), ["hello"])
+        self.assertEqual(session.composer.text(), block)
+
+        self.arrival(session, RETURN)
+        self.assertTrue(session.wait_for_idle(30))
+        self.assertEqual(len(self.sent()), 2)
+        self.assertTrue(self.sent()[1].startswith(block))
+        self.assertEqual(session.composer.text(), "")
 
 
 class Client:
@@ -454,15 +523,32 @@ class Client:
 
 
 class RealTerminalPasteTest(PasteCase):
-    """The client itself, on an ordinary terminal, as the owner starts it."""
+    """The client itself, on an ordinary terminal, as the owner starts it.
 
-    def test_a_pasted_block_fills_the_window_and_waits_for_the_owner(self) -> None:
+    The real client is started on a pseudo-terminal: it reads single keys in its
+    own raw mode and draws its own screen, so the observation is the client's own
+    terminal handling and its own input window. A paste that sends, a line of a
+    pasted block that is lost and an Enter of the owner that stops sending are
+    seen here and fail the run.
+    """
+
+    def start(self) -> "Client":
+        """Start the real client and wait for its input line."""
         client = Client()
         self.addCleanup(client.close)
         client.read_until(
             lambda shown: interactive.PROMPT in shown,
             "the session never showed its input line",
         )
+        return client
+
+    def assert_waits_for_nothing(self, client: "Client") -> None:
+        """The paste alone asked the engine for nothing and produced no answer."""
+        self.assertEqual(self.sent(), [], "the paste sent a message")
+        self.assertNotIn("answered", client.buffer, "the paste produced an answer")
+
+    def test_a_pasted_block_fills_the_window_and_waits_for_the_owner(self) -> None:
+        client = self.start()
         self.assertIn(PASTE_ON, client.buffer, "the terminal was not asked to mark a paste")
 
         block = "first line\nsecond line\nthird line"
@@ -471,8 +557,7 @@ class RealTerminalPasteTest(PasteCase):
             lambda shown: all(line in shown for line in block.split("\n")),
             "the pasted lines never arrived in the input window",
         )
-        # The paste alone sent nothing: the owner decides when the block goes out.
-        self.assertEqual(self.sent(), [])
+        self.assert_waits_for_nothing(client)
 
         client.send(RETURN)
         client.read_until(
@@ -481,54 +566,98 @@ class RealTerminalPasteTest(PasteCase):
         )
         self.assertEqual(self.sent(), [block])
 
-    def test_breaks_that_arrive_as_ordinary_keystrokes_do_not_send_either(self) -> None:
-        client = Client()
-        self.addCleanup(client.close)
+    def test_a_block_that_ends_with_a_break_waits_for_the_owner(self) -> None:
+        client = self.start()
+        block = "a paragraph pasted whole\n"
+        client.send(pasted(block))
         client.read_until(
-            lambda shown: interactive.PROMPT in shown,
-            "the session never showed its input line",
+            lambda shown: "a paragraph pasted whole" in shown,
+            "the pasted line never arrived in the input window",
         )
+        self.assert_waits_for_nothing(client)
+
+        client.send(RETURN)
+        client.read_until(
+            lambda _shown: self.sent() == [block],
+            "the block that ends with a break never reached the engine",
+        )
+        self.assertEqual(self.sent(), [block])
+
+    def test_a_pasted_line_is_edited_before_it_is_sent(self) -> None:
+        client = self.start()
+        client.send(pasted("one\ntwo\nthree"))
+        client.read_until(
+            lambda shown: "three" in shown,
+            "the pasted lines never arrived in the input window",
+        )
+        # The caret walks back into an earlier pasted line and the owner types.
+        client.send(UP)
+        client.send("!")
+        client.read_until(
+            lambda shown: "two!" in shown,
+            "the typed character never appeared inside the pasted line",
+        )
+        self.assert_waits_for_nothing(client)
+
+        client.send(RETURN)
+        client.read_until(
+            lambda _shown: self.sent() == ["one\ntwo!\nthree"],
+            "the edited block never reached the engine",
+        )
+        self.assertEqual(self.sent(), ["one\ntwo!\nthree"])
+
+    def test_a_large_block_of_long_lines_arrives_complete(self) -> None:
+        client = self.start()
+        block = "\n".join("line %d " % index + "z" * 300 for index in range(40))
+        client.send(pasted(block))
+        client.read_until(
+            lambda shown: "line 39 " in shown,
+            "the pasted lines never arrived in the input window",
+        )
+        self.assert_waits_for_nothing(client)
+
+        client.send(RETURN)
+        client.read_until(
+            lambda _shown: self.sent() == [block],
+            "the large block did not reach the engine whole",
+        )
+        self.assertEqual(self.sent(), [block])
+
+    def test_nothing_pasted_still_moves_and_sends_as_before(self) -> None:
+        client = self.start()
+        for character in "hello":
+            client.send(character)
+        client.read_until(lambda shown: "hello" in shown, "the typed text never appeared")
+        client.send(LEFT)
+        client.send("X")
+        client.read_until(lambda shown: "hellXo" in shown, "the arrow never moved the caret")
+        self.assertEqual(self.sent(), [])
+
+        client.send(RETURN)
+        client.read_until(
+            lambda _shown: self.sent() == ["hellXo"],
+            "the owner's Enter never carried the typed text out",
+        )
+        self.assertEqual(self.sent(), ["hellXo"])
+
+    def test_without_a_paste_signal_the_lines_fill_the_window(self) -> None:
+        client = self.start()
         lines = ["first line", "second line", "third line"]
-        client.send(RETURN.join(lines) + RETURN)
+        client.send(RETURN.join(lines))
         client.read_until(
             lambda shown: all(line in shown for line in lines),
             "the pasted lines never arrived in the input window",
         )
-        self.assertEqual(self.sent(), [])
+        self.assert_waits_for_nothing(client)
 
-        # The pause before the owner's own send has passed.
-        time.sleep(0.2)
-        client.send(RETURN)
-        message = "".join(line + "\n" for line in lines)
-        client.read_until(
-            lambda _shown: self.sent() == [message],
-            "the pasted block never reached the engine as one message",
-        )
-        self.assertEqual(self.sent(), [message])
-
-    def test_a_two_line_paste_carrying_one_break_waits_for_the_owner(self) -> None:
-        client = Client()
-        self.addCleanup(client.close)
-        client.read_until(
-            lambda shown: interactive.PROMPT in shown,
-            "the session never showed its input line",
-        )
-        block = "first line\nsecond line"
-        client.send("first line" + RETURN + "second line")
-        client.read_until(
-            lambda shown: all(line in shown for line in block.split("\n")),
-            "the pasted lines never arrived in the input window",
-        )
-        self.assertEqual(self.sent(), [])
-
-        # The pause before the owner's own send has passed.
-        time.sleep(0.2)
+        # This terminal gives no signal that tells a paste from typing, so the
+        # break the owner presses after the text is the send.
         client.send(RETURN)
         client.read_until(
-            lambda _shown: self.sent() == [block],
-            "the pasted block never reached the engine as one message",
+            lambda _shown: self.sent() == ["\n".join(lines)],
+            "the pasted text never reached the engine",
         )
-        self.assertEqual(self.sent(), [block])
+        self.assertEqual(self.sent(), ["\n".join(lines)])
 
 
 class TerminalPasteModeTest(unittest.TestCase):

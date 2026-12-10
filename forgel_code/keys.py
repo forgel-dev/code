@@ -3,11 +3,12 @@
 The decoder is fed whatever a read returned and answers the keys it can name,
 in order. A sequence that is not complete yet stays pending until the rest of
 it arrives, so a terminal that hands over an escape sequence in two pieces is
-still read correctly. A pasted block arrives as one ``paste`` key carrying the
-text exactly as it was pasted, line breaks included. A terminal that gives no
-separate signal for a paste hands its text over as ordinary keystrokes; the
-line breaks of such a block are recognised as content as well, so a paste never
-sends what the owner did not send.
+still read correctly. A terminal that marks a pasted block as a paste hands it
+over as one ``paste`` key carrying the text exactly as it was pasted, line
+breaks included, and nothing of it is a send. A terminal that gives no separate
+signal for a paste hands the text over as ordinary keystrokes: a line break that
+further keys follow in what arrived together is content of the input window, and
+a line break that is the last thing that arrived is the owner's own send.
 """
 
 from __future__ import annotations
@@ -214,24 +215,31 @@ def pasted_text(text: str) -> str:
 
 
 def is_pasted_block(keys: List[Key]) -> bool:
-    """Whether the keys one read carried are a pasted block rather than typing.
+    """Whether the keys one read carried hold a line break of pasted text.
 
     A terminal that gives no separate signal for a paste hands the text over as
     ordinary keystrokes, so a line break of a pasted block arrives looking like
-    the owner's own Enter. The owner's Enter ends what was typed: nothing is
-    handed over after it, so a line break that other keys follow in the same
-    read, and one of two line breaks in one read, can only come from a pasted
-    block. A line break that is the last key of what arrived is the send.
+    the owner's own Enter. The owner's Enter ends what was typed: nothing of the
+    message is handed over after it, so a line break that other keys follow in
+    the same read came from a pasted block. A line break that is the last key of
+    what arrived is the owner's send.
     """
     breaks = [index for index, key in enumerate(keys) if key.name in LINE_BREAKS]
-    if not breaks:
-        return False
-    return len(breaks) > 1 or breaks[0] < len(keys) - 1
+    return bool(breaks) and breaks[0] < len(keys) - 1
 
 
 def as_pasted(keys: List[Key]) -> List[Key]:
-    """The keys of a pasted block, whose line breaks are content, never a send."""
-    return [Key("paste", "\n") if key.name in LINE_BREAKS else key for key in keys]
+    """The keys of what arrived together, the line breaks inside it as content.
+
+    A line break that further keys follow in the same read is a line of the
+    pasted text; one that is the last key of the read is the owner's own send
+    and stays one, exactly as it behaves when nothing is pasted.
+    """
+    last = len(keys) - 1
+    return [
+        Key("paste", "\n") if key.name in LINE_BREAKS and index < last else key
+        for index, key in enumerate(keys)
+    ]
 
 
 def decode(data: str) -> List[Key]:

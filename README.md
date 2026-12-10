@@ -230,8 +230,19 @@ writing is never taken away from you by anything the session shows. The arrow
 keys move the caret, over the rows a long line is drawn in as well as between
 lines, and recall earlier messages while what you are writing fits on one row.
 Editing works anywhere in the line or word, a message may span several lines,
-and a pasted block keeps its
-text without a practical length limit. The answer appears in the scrollback
+and a pasted block keeps its text without a practical length limit. A paste goes
+through your terminal's own paste: the block is inserted at the caret as
+ordinary editable text, every line of it in the order you pasted it, and the
+paste sends nothing, so you read it, correct it and add to it before you send
+it. In a terminal that marks a pasted block as a paste, no line break of the
+block sends the message, a line break the block ends with included. A terminal
+that gives no separate signal for a paste cannot be told apart from typing:
+there, a line break that ends the pasted text is taken as your own send, so a
+block pasted without a line break at its end waits in the input window and one
+that ends with a line break goes out as if you had pressed Enter. A paste made
+while an answer is arriving waits in the input window for your next message.
+
+The answer appears in the scrollback
 area while it is being written, so the prompt stays live: you can keep reading,
 scroll, type the next message or interrupt the run from the keyboard. A message
 submitted while an answer runs is shown as pending and delivered in order once
