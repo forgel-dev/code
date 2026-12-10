@@ -396,6 +396,24 @@ engine reports as answered or withdrawn leaves it as well. A request that asks
 nothing shows no question at all, and the arrows and Enter keep working exactly
 as before.
 
+A slash that opens a message offers the engine's commands instead of leaving
+you to remember their names. Typing `/` shows the commands the session can
+forward, every further character narrows the list to the names that begin with
+what you typed, and the first entry is highlighted. Up and Down walk the list
+while it is open — they never move the caret, recall an earlier message or wrap
+from the last entry to the first — and Enter runs the entry the highlight stands
+on. The command reaches the engine exactly as the engine's own command, so its
+answer is shown as the answer to any other request and picking it out of the
+list gives the same engine result as typing the whole name yourself. The
+free-text entry point is not offered, because a message is free text already,
+and neither is any command the session cannot forward. What you typed after the
+command name stays in the input window rather than travelling with the command.
+Escape closes the list without sending anything and keeps the text in the input
+as ordinary text, and the list comes back only when a new slash opens a message.
+A text after the slash that names no command shows a list with no entry that
+says so, and Enter then sends nothing and leaves the text for you to correct.
+Wherever no list is open, the arrows and Enter keep exactly the meaning they had.
+
 Some sentences ask the session for one specific action:
 
 | You write | What the session asks the engine for |

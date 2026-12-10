@@ -20,7 +20,7 @@ import threading
 import time
 from typing import Any, Dict, List, Optional, Sequence, TextIO, Tuple
 
-from . import __version__, commands, compat, markup, stream
+from . import __version__, commands, compat, markup, slash, stream
 from .editor import Composer
 from .engine import Engine, EngineError
 from .keys import Key, KeyDecoder
@@ -2167,6 +2167,12 @@ MESSAGES = {
             "esc dejar sin respuesta"
         ),
     },
+    "suggest_none": {
+        "en": "no command begins with this text",
+        "ru": "ни одна команда не начинается с этого текста",
+        "fr": "aucune commande ne commence par ce texte",
+        "es": "ningún comando empieza por este texto",
+    },
     "question_taken": {
         "en": "answer taken: %s — %s",
         "ru": "ответ принят: %s — %s",
@@ -2822,6 +2828,7 @@ SCREEN_WORDS = (
     "question_required",
     "question_hint",
     "question_hint_multiple",
+    "suggest_none",
 )
 
 
@@ -3240,6 +3247,8 @@ class InteractiveSession:
         # The four regions and the composed input.
         self.composition = Composition(_screen_labels(self.lang), self.reply_style())
         self.composer = Composer()
+        # The engine's commands offered after a slash, and where the list stands.
+        self.suggest = slash.Suggestions()
         # The working place the session is held in — the directory the client
         # was started in unless the caller says otherwise. The conversation
         # belongs to it and is opened for it here, never for an unnamed place.
@@ -4037,6 +4046,7 @@ class InteractiveSession:
         """
         with self.paint_lock:
             self.show_question()
+            self.sync_suggestions()
             if self.terminal.is_tty():
                 width, height = self.terminal.size()
                 painter = self.screen_painter
@@ -4378,6 +4388,16 @@ class InteractiveSession:
 
     # -- input ----------------------------------------------------------
 
+    def sync_suggestions(self) -> None:
+        """Let the list of the engine's commands follow the message as it stands.
+
+        A slash that opens the message opens the list, every further character
+        narrows it, and a message that no longer opens with a slash closes it,
+        so the list and the text the owner reads never disagree.
+        """
+        self.suggest.follow(self.composer.text())
+        self.composition.set_suggestions(self.suggest.surface())
+
     def read_keys(self, timeout: float = READ_TIMEOUT) -> List[Key]:
         """The keys that arrived, or none when the owner has not typed."""
         data = self.terminal.read(timeout)
@@ -4386,7 +4406,7 @@ class InteractiveSession:
         return self.decoder.feed(data)
 
     def dispatch(self, key: Key) -> None:
-        """Act on one key: decide a proposal, ask for details, edit or submit."""
+        """Act on one key: decide a proposal, answer, walk a list, edit or submit."""
         name = key.name
         if name == "newline" and not self.terminal.is_tty():
             # A stream that is not a terminal supplies lines, not keystrokes:
@@ -4399,6 +4419,26 @@ class InteractiveSession:
         if name == "interrupt":
             self.interrupt()
             return
+        # The commands offered after a slash act on the keys that would
+        # otherwise move the caret, recall a message or send the text: while
+        # the list is open they walk it and accept an entry instead.
+        self.sync_suggestions()
+        if self.suggest.opened():
+            if name == "escape":
+                # Dismissing keeps everything typed and sends nothing; the list
+                # comes back only when a new slash opens a message.
+                self.suggest.dismiss()
+                self.sync_suggestions()
+                self.paint()
+                return
+            if name in ("up", "down"):
+                self.suggest.move(-1 if name == "up" else 1)
+                self.sync_suggestions()
+                self.paint()
+                return
+            if name == "enter":
+                self.choose_suggestion()
+                return
         if name == "escape":
             if self.worker is not None and self.worker.running():
                 self.interrupt()
@@ -4426,6 +4466,28 @@ class InteractiveSession:
         if self.composer.handle(key) == "leave":
             self.leave_requested = True
         self.paint()
+
+    def choose_suggestion(self) -> None:
+        """Accept the highlighted entry: the engine runs it, the rest stays typed.
+
+        What the owner typed after the command name stays in the input window
+        instead of travelling with the command, because completing a command's
+        arguments is not this surface's work. A list whose query matches no
+        command accepts nothing: the text stays for the owner to correct and
+        nothing is sent.
+        """
+        message = self.composer.text()
+        name = self.suggest.highlighted()
+        if name is None:
+            return
+        keep = slash.remainder(message, name)
+        if keep:
+            self.composer.replace(keep)
+        else:
+            self.composer.clear()
+        self.sync_suggestions()
+        self.paint()
+        self.accept(slash.SLASH + name, name=name)
 
     def fit_composer(self) -> None:
         """Let the caret move over the rows the input window draws.
@@ -4470,13 +4532,15 @@ class InteractiveSession:
         self.accept(text)
         self.paint()
 
-    def accept(self, text: str) -> str:
+    def accept(self, text: str, name: Optional[str] = None) -> str:
         """Record one message and queue the request it asks for.
 
         A message is accepted whether or not an answer is arriving: what the
         owner sends is shown at once and runs as soon as the engine is free. A
         proposal waiting for its decision, or a question waiting for its
-        answer, holds the next request back.
+        answer, holds the next request back. ``name`` is an engine command the
+        owner picked out of the list: the request forwards that command exactly
+        as the engine names it and reads no sentence out of the message.
         """
         if self.pending_proposal() is not None or self.pending_questions():
             return "continue"
@@ -4491,7 +4555,7 @@ class InteractiveSession:
             and (self.worker_thread is None or not self.worker_thread.is_alive())
         )
         self.composer.remember(text)
-        intent = resolve(text)
+        intent = {"kind": "command", "name": name} if name else resolve(text)
         kind = intent["kind"]
 
         if kind == "leave":
@@ -4763,6 +4827,22 @@ class InteractiveSession:
         if text:
             self.write(text)
 
+    def forward_command(self, name: str) -> bool:
+        """Forward one of the engine's own commands and show its own answer.
+
+        The command travels to the engine exactly as the engine names it, and
+        what the engine answers is shown as the answer to any other request of
+        this session. The client carries out nothing of the command itself, so
+        accepting it and typing it by hand reach the engine alike.
+        """
+        payload = self.call(commands.forward(name, self.project))
+        if payload is None:
+            return False
+        text = reply_text(payload)
+        if text:
+            self.composition.append_text(redact(text))
+        return True
+
     # -- requests -------------------------------------------------------
 
     def start_worker(self) -> None:
@@ -4839,6 +4919,9 @@ class InteractiveSession:
                     intent.get("task"),
                     str(intent.get("remarks") or ""),
                 )
+            elif kind == "command":
+                if not self.forward_command(str(intent.get("name") or "")):
+                    state = FAILED
         except EngineError as exc:
             # The intent itself was refused; the session stays usable.
             self.show_failure(exc)

@@ -104,6 +104,15 @@ QUESTION_HINT = "  "
 # What separates an option's label from its short description.
 QUESTION_DETAIL = " — "
 
+# The list of the engine's commands offered after a slash is drawn beside the
+# input window: the entry the owner would run is marked, the others wait. The
+# marks carry the difference in a surface that shows no colour as well.
+SUGGEST_PICK = "❯ "
+SUGGEST_WAIT = "  "
+# How many entries of the list are drawn at once, so it never grows past the
+# room the input area gives it.
+MAX_SUGGESTION_ROWS = 8
+
 
 def cell_width(text: str) -> int:
     """The width ``text`` takes on the terminal, in character cells.
@@ -605,6 +614,10 @@ class Composition:
         # place as well, because the highlight and the checkboxes change with
         # every keystroke.
         self.question: Optional[Dict[str, Any]] = None
+        # The engine's commands offered after a slash: the entries the list
+        # shows and the one the owner would run. It is drawn in place beside the
+        # input window, because it changes with every keystroke.
+        self.suggestions: Optional[Dict[str, Any]] = None
         # The turn whose shortened content was already shown whole, so the
         # owner asking for it again does not show it twice.
         self.detailed: Optional[Tuple[int, int]] = None
@@ -729,6 +742,18 @@ class Composition:
         if surface == self.question:
             return False
         self.question = surface
+        self.touch()
+        return True
+
+    def set_suggestions(self, surface: Optional[Dict[str, Any]]) -> bool:
+        """Show ``surface`` as the commands offered after a slash; ``False`` unchanged.
+
+        ``None`` states that no list is open, so the surface stops being drawn:
+        the rows it took leave the screen with nothing left behind.
+        """
+        if surface == self.suggestions:
+            return False
+        self.suggestions = surface
         self.touch()
         return True
 
@@ -1138,6 +1163,30 @@ class Composition:
             lines.extend(plain_lines(QUESTION_WAIT + text, width))
         return self.region_lines(WORK_REGION, lines)
 
+    def suggestion_lines(self, width: int) -> List[str]:
+        """The engine's commands offered after a slash, as the screen draws them.
+
+        One row per entry, the one the owner would run marked, so the list
+        stands beside the input window and takes no more rows than it has
+        entries. A list whose query matches nothing says that instead of
+        standing empty, so the owner knows Enter would run nothing.
+        """
+        surface = self.suggestions
+        if not surface:
+            return []
+        entries = [str(name) for name in (surface.get("entries") or [])]
+        chosen = int(surface.get("index") or 0)
+        lines: List[str] = []
+        if not entries:
+            lines.extend(plain_lines(SUGGEST_WAIT + self.labels["suggest_none"], width))
+        # The rows are the entries nearest the one the owner would run, so the
+        # highlight is never one of the entries the list cannot draw.
+        start = max(0, min(chosen, len(entries)) - MAX_SUGGESTION_ROWS + 1)
+        for position, name in enumerate(entries[start:start + MAX_SUGGESTION_ROWS]):
+            mark = SUGGEST_PICK if start + position == chosen else SUGGEST_WAIT
+            lines.extend(plain_lines(mark + name, width))
+        return self.region_lines(INPUT_REGION, lines)
+
     def input_lines(
         self,
         width: int,
@@ -1229,6 +1278,7 @@ class Composition:
         head.extend(state)
         head.extend(self.section_lines(width))
         head.extend(self.question_lines(width))
+        head.extend(self.suggestion_lines(width))
         rows = MAX_INPUT_ROWS + 2
         if height is not None:
             rows = max(INPUT_MIN_ROWS, min(rows, max(0, height - 1)))
@@ -1643,23 +1693,34 @@ class ScreenPainter:
             self.pending = "\n".join(self.identity) + "\n" + self.pending
         section = composition.section_lines(width)
         question = composition.question_lines(width)
-        # The input window is drawn whole; the question and the section keep the
-        # rows the display has left above it, so the frame around the text is
-        # never cut. The question comes before the section: it is what the
-        # keyboard is acting on.
+        suggestions = composition.suggestion_lines(width)
+        # The input window is drawn whole; the question, the section and the
+        # commands offered after a slash keep the rows the display has left
+        # above it, so the frame around the text is never cut. The question
+        # comes before the section: it is what the keyboard is acting on, and
+        # the commands offered stand nearest the input window they belong to.
         limit = max(0, height - 1)
         room = max(0, limit - INPUT_MIN_ROWS)
         if len(question) > room:
             question = question[:room]
         if len(section) > max(0, room - len(question)):
             section = section[:max(0, room - len(question))]
+        rest = max(0, room - len(question) - len(section))
+        if len(suggestions) > rest:
+            suggestions = suggestions[:rest]
         rows = max(
             INPUT_MIN_ROWS,
-            min(MAX_INPUT_ROWS + 2, limit - len(section) - len(question)),
+            min(
+                MAX_INPUT_ROWS + 2,
+                limit - len(section) - len(question) - len(suggestions),
+            ),
         )
         region, place = composition.input_lines(width, text, prompt, caret, rows)
-        region = section + question + region
-        place = (len(section) + len(question) + place[0], place[1])
+        region = section + question + suggestions + region
+        place = (
+            len(section) + len(question) + len(suggestions) + place[0],
+            place[1],
+        )
         if not self.pending and region == self.region and place == self.caret:
             # Nothing arrived and the live part holds what it held: the screen
             # stays as it is, with a selection on it untouched.

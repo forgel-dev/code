@@ -29,6 +29,14 @@ PROJECT_SCOPED = frozenset(
 # The action positional the engine's ``task`` command takes for a client action.
 TASK_ACTIONS = {"accept": "accept", "rework": "reject", "retry": "retry"}
 
+# The engine's own commands the client forwards exactly as the engine names
+# them, in alphabetical order so the order is stable between keystrokes. Each
+# one is sent as ``forgel <command>`` with the project key only for the
+# commands that declare it, so a command picked out of a list and the same
+# command typed by hand reach the engine alike. The free-text entry point is
+# not here: a message is free text already.
+FORWARDED = ("pause", "plan", "resume", "status", "task", "tasks", "use")
+
 
 def _scoped(command: str, argv: List[str], project: Optional[str]) -> List[str]:
     if command in PROJECT_SCOPED and project:
@@ -85,6 +93,17 @@ def build(
     if command == "use":
         return ["use", str(key)]
     return _scoped(command, [command], project)
+
+
+def forward(name: str, project: Optional[str] = None) -> List[str]:
+    """The engine argv for one of its own commands, forwarded as it is named.
+
+    Only the commands of :data:`FORWARDED` are forwarded this way, so no
+    command the client does not carry out for the owner is ever invented.
+    """
+    if name not in FORWARDED:
+        raise ValueError("the client does not forward %s" % name)
+    return _scoped(name, [name], project)
 
 
 def listing_entries(payload: Any) -> List[Any]:
