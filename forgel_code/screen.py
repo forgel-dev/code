@@ -163,10 +163,47 @@ def plain_lines(text: str, width: int) -> List[str]:
     return out
 
 
+def _input_head(width: int, prompt: str) -> int:
+    """The cells the prompt heads the first row of the input window with, or none.
+
+    A window too narrow for the prompt and at least one cell of the message
+    gives the whole of its inside to the message, so the frame and the text
+    stay inside the screen instead of running past its edge.
+    """
+    inner = max(0, width - INPUT_MARGIN)
+    return cell_width(prompt) if inner - cell_width(prompt) >= 1 else 0
+
+
 def input_room(width: int, prompt: str) -> int:
-    """The cells one drawn row of the input window gives the message it shows."""
-    inner = max(1, width - INPUT_MARGIN)
-    return max(1, inner - cell_width(prompt))
+    """The cells one drawn row of the input window gives the message it shows.
+
+    A window too narrow for the prompt and a cell of the message gives the
+    whole of its inside to the message.
+    """
+    inner = max(0, width - INPUT_MARGIN)
+    return max(0, inner - _input_head(width, prompt))
+
+
+def input_border(left: str, right: str, width: int) -> str:
+    """A border of the input window that is exactly ``width`` cells wide."""
+    if width <= 0:
+        return ""
+    if width == 1:
+        return left
+    return left + INPUT_RULE * (width - 2) + right
+
+
+def input_row(filled: str, width: int) -> str:
+    """A row of the input window that is exactly ``width`` cells wide."""
+    if width <= 0:
+        return ""
+    if width == 1:
+        return INPUT_SIDE
+    inner = width - INPUT_MARGIN
+    if inner < 1:
+        return INPUT_SIDE + " " * (width - 2) + INPUT_SIDE
+    padding = " " * max(0, inner - cell_width(filled))
+    return INPUT_SIDE + " " + filled + padding + " " + INPUT_SIDE
 
 
 def shorten(text: str, room: int) -> str:
@@ -1201,11 +1238,12 @@ class Composition:
         rows of the message and a border below. It spends ``rows`` rows at most,
         the border included, and shows the rows nearest the caret when the
         message is taller, so the frame always surrounds the text being edited.
+        A window too narrow for the prompt gives the prompt way to the message,
+        and one too short for the frame keeps as much of the frame as fits.
         ``caret`` is the caret position in the composed text.
         """
         coloured = self.coloured()
-        prompt_width = cell_width(prompt)
-        inner = max(1, width - INPUT_MARGIN)
+        head_width = _input_head(width, prompt)
         room = input_room(width, prompt)
         rows_of_text: List[str] = []
         caret_row = 0
@@ -1213,8 +1251,8 @@ class Composition:
         offset = 0
         row_count = 0
         for line in text.split("\n"):
-            pieces = cell_rows(line, room)
-            if 0 <= caret - offset <= len(line):
+            pieces = cell_rows(line, room) if room else [(0, "")]
+            if room and 0 <= caret - offset <= len(line):
                 for index, (start, piece) in enumerate(pieces):
                     if caret < offset + start + len(piece):
                         caret_row = row_count + index
@@ -1231,23 +1269,23 @@ class Composition:
             offset += len(line) + 1  # the line break the text carries
         if not rows_of_text:
             rows_of_text = [""]
-        visible = max(1, rows - 2)
+        budget = max(0, rows)
+        visible = max(0, budget - 2)
         window_start = max(0, caret_row - visible + 1)
         window = rows_of_text[window_start:window_start + visible]
-        framed: List[str] = [
-            INPUT_TOP_LEFT + INPUT_RULE * max(0, inner + 2) + INPUT_TOP_RIGHT
-        ]
+        framed: List[str] = []
+        if budget:
+            framed.append(input_border(INPUT_TOP_LEFT, INPUT_TOP_RIGHT, width))
         for index, row in enumerate(window):
-            head = prompt if index == 0 else " " * prompt_width
-            filled = head + row
-            padding = " " * max(0, inner - cell_width(filled))
-            framed.append(INPUT_SIDE + " " + filled + padding + " " + INPUT_SIDE)
-        framed.append(
-            INPUT_BOTTOM_LEFT + INPUT_RULE * max(0, inner + 2) + INPUT_BOTTOM_RIGHT
-        )
+            head = ""
+            if head_width:
+                head = prompt if index == 0 else " " * head_width
+            framed.append(input_row(head + row, width))
+        if budget >= 2:
+            framed.append(input_border(INPUT_BOTTOM_LEFT, INPUT_BOTTOM_RIGHT, width))
         cursor = (
             1 + caret_row - window_start,
-            2 + prompt_width + caret_column,
+            min(2 + head_width + caret_column, max(0, width - 1)),
         )
         return [region_styled(row, INPUT_REGION, coloured) for row in framed], cursor
 
@@ -1281,7 +1319,10 @@ class Composition:
         head.extend(self.suggestion_lines(width))
         rows = MAX_INPUT_ROWS + 2
         if height is not None:
-            rows = max(INPUT_MIN_ROWS, min(rows, max(0, height - 1)))
+            # The live part never stands outside the display: the input window
+            # gives way to its frame first and the state above it keeps what
+            # room the rest leaves.
+            rows = min(rows, max(0, height - 1))
             keep = max(0, height - 1 - rows)
             head = head[max(0, len(head) - keep):] if keep else []
         input_region, cursor = self.input_lines(width, text, prompt, caret, rows)
@@ -1786,7 +1827,7 @@ class ScreenPainter:
         if len(suggestions) > rest:
             suggestions = suggestions[:rest]
         rows = max(
-            INPUT_MIN_ROWS,
+            0,
             min(
                 MAX_INPUT_ROWS + 2,
                 limit - len(section) - len(question) - len(suggestions),

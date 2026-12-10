@@ -460,6 +460,37 @@ class PresentationTest(Painted):
         section = [row for row in rows if "in progress" in row or "queued 1," in row]
         self.assertEqual(len(section), 2, "the section took more than two rows")
 
+    def test_a_screen_with_no_project_still_says_so_after_a_resize(self) -> None:
+        comp = screen.Composition(labels())
+        comp.set_section(["no project selected"])
+        display, painter = painted(comp, 60, 18, "", 0)
+        resized(display, painter, comp, 32, 18, "", 0)
+
+        rows, _top, _bottom = self.no_residue(display)
+        self.assertIn("no project selected", "\n".join(rows))
+
+    def test_the_completed_and_queued_counts_survive_a_resize(self) -> None:
+        comp = screen.Composition(labels())
+        comp.set_section(
+            [
+                "in progress: t-2 the resize",
+                "completed 3, last: t-1 done; queued 2, next: t-3 more",
+            ]
+        )
+        display, painter = painted(comp, 68, 22, "", 0)
+        resized(display, painter, comp, 68, 14, "", 0)
+
+        rows, _top, _bottom = self.no_residue(display)
+        text = "\n".join(rows)
+        for fragment in (
+            "in progress: t-2",
+            "completed 3",
+            "t-1 done",
+            "queued 2",
+            "t-3 more",
+        ):
+            self.assertEqual(text.count(fragment), 1, (fragment, text))
+
     def test_the_startup_identity_is_shown_once_and_intact(self) -> None:
         comp = composition()
         display, painter = painted(comp, 60, 20, "", 0, identity=IDENTITY)
@@ -601,16 +632,114 @@ class InteractionTest(Painted):
         self.assertEqual(display.column, 2 + screen.cell_width(PROMPT) + 1)
 
 
+class TightWindowTest(Painted):
+    """The live part stays inside a narrow or short screen."""
+
+    def test_a_narrow_window_keeps_the_window_inside_the_screen(self) -> None:
+        comp = composition()
+        text = "the words already typed"
+        for columns, height in ((18, 16), (14, 14), (12, 12), (10, 12), (8, 10), (6, 10)):
+            display, painter = painted(comp, 56, 18, text, len(text))
+            resized(display, painter, comp, columns, height, text, len(text))
+
+            rows, top, bottom = self.no_residue(display)
+            self.assertLess(bottom, height, "the window is drawn past the screen")
+            # The frame stands whole and the text nearest the caret is inside it.
+            body = "".join(
+                "".join(plain(row)[1:-1].split()) for row in rows[top + 1:bottom]
+            )
+            self.assertTrue(body.endswith("typed"), body)
+            self.assertGreater(display.row, top)
+            self.assertLess(display.row, bottom)
+
+    def test_a_window_too_narrow_for_the_prompt_keeps_its_border_and_text(self) -> None:
+        comp = composition()
+        text = "half a sentence"
+        display, painter = painted(comp, 56, 18, text, len(text))
+        resized(display, painter, comp, 12, 12, text, len(text))
+
+        rows, top, bottom = self.no_residue(display)
+        # The prompt gives way to the message, which keeps the border around it.
+        self.assertNotIn(PROMPT, "\n".join(rows[top:bottom + 1]))
+        body = "".join(
+            "".join(plain(row)[1:-1].split()) for row in rows[top + 1:bottom]
+        )
+        self.assertTrue(body.endswith("sentence"), body)
+        self.assertGreater(display.row, top)
+        self.assertLess(display.row, bottom)
+
+    def test_a_short_window_keeps_the_live_part_inside_the_screen(self) -> None:
+        comp = composition()
+        for columns, height in ((40, 10), (40, 8), (40, 6), (40, 5), (40, 4)):
+            display, painter = painted(comp, 56, 18, "typed", 5)
+            resized(display, painter, comp, columns, height, "typed", 5)
+
+            self.no_residue(display)
+            rows = rows_of(display)
+            self.assertEqual(len(rows), height)
+            for row in rows:
+                self.assertLessEqual(screen.visible_width(row), columns, row)
+
+    def test_a_screen_too_short_for_the_frame_keeps_the_live_part_inside(self) -> None:
+        comp = composition()
+        for height in (3, 2):
+            display, painter = painted(comp, 40, 18, "typed", 5)
+            resized(display, painter, comp, 40, height, "typed", 5)
+
+            rows = rows_of(display)
+            self.assertEqual(len(rows), height)
+            for row in rows:
+                self.assertLessEqual(screen.visible_width(row), 40, row)
+            self.assertEqual(len(marks(rows, screen.INPUT_TOP_LEFT)), 1,
+                             "\n".join(rows))
+            # Nothing is drawn on the last row of the screen and no row of a
+            # previous layout is left anywhere on it.
+            self.assertEqual(rows[-1].strip(), "", "\n".join(rows))
+            self.assertEqual(
+                [row for row in rows if screen.INPUT_SIDE in plain(row)], []
+            )
+
+    def test_the_shortest_screen_that_holds_the_frame_keeps_it(self) -> None:
+        comp = composition()
+        display, painter = painted(comp, 40, 18, "typed", 5)
+        resized(display, painter, comp, 24, 3, "typed", 5)
+
+        rows = rows_of(display)
+        tops = marks(rows, screen.INPUT_TOP_LEFT)
+        bottoms = marks(rows, screen.INPUT_BOTTOM_LEFT)
+        self.assertEqual(len(tops), 1, "\n".join(rows))
+        self.assertEqual(len(bottoms), 1, "\n".join(rows))
+        self.assertLess(tops[0], bottoms[0])
+        for row in rows:
+            self.assertLessEqual(screen.visible_width(row), 24, row)
+        # No row of the previous layout is left above or below the frame.
+        self.assertEqual(
+            [row for row in rows if screen.INPUT_SIDE in plain(row)], []
+        )
+        self.assertEqual([row for row in rows[bottoms[0] + 1:] if row.strip()], [])
+
+    def test_resizing_between_narrow_and_wide_sizes_settles_cleanly(self) -> None:
+        comp = composition()
+        display, painter = painted(comp, 56, 18, "typed words", 5)
+        for columns, height in ((10, 8), (60, 20), (12, 6), (40, 10), (8, 12), (30, 16)):
+            resized(display, painter, comp, columns, height, "typed words", 5)
+
+        self.no_residue(display)
+        self.assertEqual(self.composed(display), "typedwords")
+
+
 class _Screen:
     """Output that is a terminal: what is written is drawn on its window."""
 
     def __init__(self, display: Window) -> None:
         self.display = display
+        self.written: list = []
 
     def isatty(self) -> bool:
         return True
 
     def write(self, text: str) -> int:
+        self.written.append(text)
         self.display.write(text)
         return len(text)
 
@@ -703,6 +832,84 @@ class SessionResizeTest(unittest.TestCase):
         self.session.dispatch(Key("down"))
         self.assertEqual(self.window.row, before)
         self.assertLess(self.window.row, bottom)
+
+    def test_enter_after_a_resize_sends_the_typed_text(self) -> None:
+        self.resize(30, 16)
+        for key in "send this":
+            self.session.dispatch(Key("char", key))
+
+        # The request the resize left untouched runs as soon as the session
+        # takes it; the test only watches what the session accepted.
+        started: list = []
+        self.session.start_worker = lambda: started.append(True)
+        self.session.dispatch(Key("enter"))
+
+        with self.session.queue_lock:
+            queued = list(self.session.queued)
+        self.assertEqual([intent.get("owner") for intent in queued], ["send this"])
+        self.assertEqual(started, [True])
+        self.assertEqual(self.session.composer.text(), "")
+        self.assertEqual(self.window_message(), "")
+
+    def test_scrolling_and_redrawing_after_a_resize_write_nothing(self) -> None:
+        self.resize(30, 16)
+        before = self.window.text()
+        self.out.written.clear()
+
+        for name in ("page-up", "page-down", "dialog-top", "dialog-bottom", "redraw"):
+            self.session.dispatch(Key(name))
+
+        # The terminal keeps its scrollback and its selection: the client
+        # writes nothing for an action that is the terminal's own.
+        self.assertEqual(self.out.written, [])
+        self.assertEqual(self.window.text(), before)
+
+    def test_a_resize_writes_no_finished_row_of_the_dialogue(self) -> None:
+        self.out.written.clear()
+        self.resize(30, 16)
+
+        paint = "".join(self.out.written)
+        self.assertNotIn("ask", screen.STYLE.sub("", paint))
+        self.assertNotIn("an answer", paint)
+        rows = "\n".join(self.window_rows())
+        self.assertEqual(rows.count("ask"), 1, rows)
+        self.assertEqual(rows.count("an answer that was already"), 1, rows)
+
+    def test_an_answer_that_arrives_across_a_resize_continues_in_the_journal(self) -> None:
+        self.resize(30, 16)
+        self.session.composition.append_text(" and then it goes on")
+        self.session.paint()
+
+        rows = self.window_rows()
+        top = marks(rows, screen.INPUT_TOP_LEFT)[0]
+        earlier = [row for row in rows if "already" in row]
+        later = [row for row in rows if "goes on" in row]
+        self.assertEqual(len(earlier), 1, "\n".join(rows))
+        self.assertEqual(len(later), 1, "\n".join(rows))
+        # The answer continues above the live part, at the width it now has,
+        # once, in order and without the earlier part being written again.
+        self.assertLess(rows.index(earlier[0]), rows.index(later[0]))
+        self.assertLess(rows.index(later[0]), top)
+        self.assertLessEqual(screen.visible_width(later[0]), 30)
+
+    def test_a_narrow_window_keeps_the_input_usable(self) -> None:
+        for key in "the words already typed":
+            self.session.dispatch(Key("char", key))
+        self.resize(12, 12)
+
+        rows = self.window_rows()
+        top = marks(rows, screen.INPUT_TOP_LEFT)[0]
+        bottom = marks(rows, screen.INPUT_BOTTOM_LEFT)[0]
+        self.assertLess(bottom, 12)
+        self.assertGreater(self.window.row, top)
+        self.assertLess(self.window.row, bottom)
+        self.assertTrue(self.window_message().endswith("typed"),
+                        "\n".join(rows))
+
+        self.session.dispatch(Key("char", "!"))
+        self.assertEqual(self.session.composer.text(), "the words already typed!")
+        self.assertTrue(self.window_message().endswith("typed!"),
+                        "\n".join(self.window_rows()))
 
 
 if __name__ == "__main__":
