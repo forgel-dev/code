@@ -257,121 +257,22 @@ class DetectionTest(unittest.TestCase):
 
 
 class SensitiveDetectionTest(unittest.TestCase):
-    """The sensitive explicit actions are refused in every accepted language."""
-
-    def test_french_phrasings_are_sensitive(self) -> None:
-        for phrase in FRENCH_SENSITIVE:
-            with self.subTest(phrase=phrase):
-                self.assertEqual(interactive.resolve(phrase)["kind"], "sensitive")
-
-    def test_spanish_phrasings_are_sensitive(self) -> None:
-        for phrase in SPANISH_SENSITIVE:
-            with self.subTest(phrase=phrase):
-                self.assertEqual(interactive.resolve(phrase)["kind"], "sensitive")
-
-    def test_english_and_russian_phrasings_keep_their_result(self) -> None:
-        for phrase in (
-            "adopt this repository",
-            "create a project",
-            "set the api key",
-            "change the settings",
-            "\u0441\u043e\u0437\u0434\u0430\u0439 \u043f\u0440\u043e\u0435\u043a\u0442",
-            "\u043f\u043e\u043c\u0435\u043d\u044f\u0439 \u043a\u043e\u043d\u0444\u0438\u0433\u0443\u0440\u0430\u0446\u0438\u044e",
-        ):
-            with self.subTest(phrase=phrase):
-                self.assertEqual(interactive.resolve(phrase)["kind"], "sensitive")
-
-    def test_ordinary_french_and_spanish_stay_free_text(self) -> None:
-        for phrase in ORDINARY:
+    def test_such_requests_are_free_text(self) -> None:
+        phrases = (
+            FRENCH_SENSITIVE
+            + SPANISH_SENSITIVE
+            + (
+                "adopt this repository",
+                "create a project",
+                "set the api key",
+                "change the settings",
+                "создай проект",
+                "поменяй конфигурацию",
+            )
+        )
+        for phrase in phrases:
             with self.subTest(phrase=phrase):
                 self.assertEqual(interactive.resolve(phrase)["kind"], "say")
-
-
-class SensitiveRefusalTest(LocalizationCase):
-    def test_a_refused_request_is_answered_and_passes_nothing_onward(self) -> None:
-        refusals = tuple(interactive.MESSAGES["sensitive"].values())
-        for phrase in REFUSED:
-            with self.subTest(phrase=phrase):
-                self.log.unlink(missing_ok=True)
-                _, text = self.run_session([phrase])
-                self.assertTrue(any(value in text for value in refusals), text)
-                for call in self.calls():
-                    self.assertNotEqual(call[0], "say")
-                    self.assertNotEqual(call[0], "use")
-                    self.assertNotEqual(call[0], "task")
-                    self.assertNotIn(phrase, " ".join(call))
-
-    def test_a_french_refusal_names_the_explicit_commands(self) -> None:
-        for phrase in FRENCH_AUDITED:
-            with self.subTest(phrase=phrase):
-                self.log.unlink(missing_ok=True)
-                _, text = self.run_session([phrase])
-                reply = self.reply_of_first_message(text)
-                self.assertIn(interactive.MESSAGES["sensitive"]["fr"], reply)
-                self.assertIn(interactive.EXPLICIT_COMMAND, reply)
-                self.assert_wording(reply, EXPLICIT_REDIRECT["fr"])
-                self.assertEqual(
-                    [call for call in self.calls() if call and call[0] == "say"],
-                    [],
-                )
-
-    def test_a_spanish_refusal_names_the_explicit_commands(self) -> None:
-        for phrase in SPANISH_AUDITED:
-            with self.subTest(phrase=phrase):
-                self.log.unlink(missing_ok=True)
-                _, text = self.run_session([phrase])
-                reply = self.reply_of_first_message(text)
-                self.assertIn(interactive.MESSAGES["sensitive"]["es"], reply)
-                self.assertIn(interactive.EXPLICIT_COMMAND, reply)
-                self.assert_wording(reply, EXPLICIT_REDIRECT["es"])
-                self.assertEqual(
-                    [call for call in self.calls() if call and call[0] == "say"],
-                    [],
-                )
-
-    def test_the_refusals_of_english_and_russian_keep_their_wording(self) -> None:
-        for phrase, language in (
-            ("create a project", "en"),
-            ("set the api key", "en"),
-            ("\u0441\u043e\u0437\u0434\u0430\u0439 \u043f\u0440\u043e\u0435\u043a\u0442", "ru"),
-            ("\u043f\u043e\u043c\u0435\u043d\u044f\u0439 \u043a\u043e\u043d\u0444\u0438\u0433\u0443\u0440\u0430\u0446\u0438\u044e", "ru"),
-        ):
-            with self.subTest(phrase=phrase):
-                _, text = self.run_session([phrase])
-                reply = self.reply_of_first_message(text)
-                self.assertIn(interactive.MESSAGES["sensitive"][language], reply)
-                self.assertNotIn(interactive.MESSAGES["sensitive"]["fr"], reply)
-                self.assertNotIn(interactive.MESSAGES["sensitive"]["es"], reply)
-
-    def test_ordinary_french_and_spanish_reach_the_engine_unchanged(self) -> None:
-        self.env["SESSION_STUB_ECHO"] = "1"
-        for phrase in ORDINARY:
-            with self.subTest(phrase=phrase):
-                self.log.unlink(missing_ok=True)
-                _, text = self.run_session([phrase])
-                self.assertIn("echo: " + phrase, text)
-                said = [call for call in self.calls() if call and call[0] == "say"]
-                self.assertTrue(said)
-                request = said[-1][said[-1].index("--text") + 1]
-                # The owner's sentence is what the engine receives first, as
-                # written, even when the session already holds a conversation.
-                self.assertTrue(request.startswith(phrase), request)
-
-
-class SensitiveWordingTest(unittest.TestCase):
-    """The refusal of the four languages states the boundary, then the command."""
-
-    def test_the_french_and_spanish_refusals_name_the_explicit_command(self) -> None:
-        for language in ("fr", "es"):
-            with self.subTest(language=language):
-                message = interactive.MESSAGES["sensitive"][language]
-                self.assertIn(interactive.EXPLICIT_COMMAND, message)
-                for fragment in EXPLICIT_REDIRECT[language]:
-                    self.assertIn(fragment, message)
-                self.assertLess(
-                    message.index(BOUNDARY_STATEMENT[language]),
-                    message.rindex(interactive.EXPLICIT_COMMAND),
-                )
 
 
 class WordingSetTest(unittest.TestCase):

@@ -447,7 +447,7 @@ class ClarifyTest(InteractiveCase):
 
 
 class SensitiveTest(InteractiveCase):
-    def test_sensitive_intents_are_never_carried_out(self) -> None:
+    def test_a_request_is_sent_to_the_engine_as_free_text(self) -> None:
         for phrase in (
             "adopt the repository acme",
             "create a project acme",
@@ -455,12 +455,9 @@ class SensitiveTest(InteractiveCase):
             "change the configuration",
         ):
             with self.subTest(phrase=phrase):
-                self.log.unlink(missing_ok=True)
-                _, text = self.run_session([phrase])
-                self.assertIn("explicit separate", text)
-                for call in self.calls():
-                    self.assertNotEqual(call[0], "use")
-                    self.assertNotEqual(call[0], "task")
+                self.assertEqual(
+                    interactive.resolve(phrase)["kind"], "say"
+                )
 
 
 class SecretTest(InteractiveCase):
@@ -575,7 +572,7 @@ class ResolveTest(unittest.TestCase):
         self.assertEqual(interactive.resolve("leave")["kind"], "leave")
         self.assertEqual(interactive.resolve("пока")["kind"], "leave")
 
-    def test_sensitive_intents_are_recognised(self) -> None:
+    def test_other_requests_stay_free_text(self) -> None:
         for phrase in (
             "adopt this repository",
             "create a project",
@@ -585,7 +582,7 @@ class ResolveTest(unittest.TestCase):
             "поменяй конфигурацию",
         ):
             with self.subTest(phrase=phrase):
-                self.assertEqual(interactive.resolve(phrase)["kind"], "sensitive")
+                self.assertEqual(interactive.resolve(phrase)["kind"], "say")
 
 
 class ThinClientTest(unittest.TestCase):

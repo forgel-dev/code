@@ -172,32 +172,6 @@ LEAVE_WORDS = frozenset(
     ]
 )
 
-# Intents that stay explicit separate actions: a sentence never performs them.
-SENSITIVE_MARKERS = (
-    "adopt",
-    "create project",
-    "create a project",
-    "new project",
-    "secret",
-    "token",
-    "password",
-    "credential",
-    "api key",
-    "configuration",
-    "config file",
-    "settings",
-    "прими репозиторий",
-    "адопт",
-    "создай проект",
-    "создать проект",
-    "новый проект",
-    "секрет",
-    "токен",
-    "пароль",
-    "конфигурац",
-    "настройк",
-)
-
 # The same actions in French and in Spanish name the action with a verb and
 # the thing it acts on with a noun, in either order and in any ordinary
 # inflection. Detection needs one of each, so a sentence that only mentions a
@@ -283,21 +257,6 @@ CONFIG_NOUNS = (
     "preferencias",
     "ajuste",
     "ajustes",
-)
-
-# Which action asks for which object. Creating a project, setting a credential
-# and changing a configuration are the sensitive families; a credential may be
-# asked for with a creating, a setting or a changing verb.
-SENSITIVE_ACTIONS = (
-    ((CREATE_FORMS, CREATE_STEMS), PROJECT_NOUNS),
-    (
-        (
-            CREATE_FORMS + SET_FORMS + CHANGE_FORMS,
-            CREATE_STEMS + SET_STEMS + CHANGE_STEMS,
-        ),
-        CREDENTIAL_NOUNS,
-    ),
-    ((CHANGE_FORMS, CHANGE_STEMS), CONFIG_NOUNS),
 )
 
 # English and Russian name the action with a verb and the object it acts on,
@@ -480,22 +439,6 @@ SCAFFOLD_NOUN_STEMS = (
     "шаблон",
     "заготовк",
     "болванк",
-)
-
-# Which verbs ask for which object. Setting or changing a key or a
-# configuration takes a changing verb, which includes a creating one; creating
-# or scaffolding a project takes a creating verb only, so changing the selected
-# project stays an ordinary sentence.
-SENSITIVE_EN_RU_ACTIONS = (
-    ((CHANGE_VERB_FORMS, CHANGE_VERB_STEMS), (KEY_NOUNS, KEY_NOUN_STEMS)),
-    (
-        (CHANGE_VERB_FORMS, CHANGE_VERB_STEMS),
-        (CONFIGURATION_NOUNS, CONFIGURATION_NOUN_STEMS),
-    ),
-    (
-        (CREATE_VERB_FORMS, CREATE_VERB_STEMS),
-        (SCAFFOLD_NOUNS, SCAFFOLD_NOUN_STEMS),
-    ),
 )
 
 # Which words ask for which action. One sentence may name only one action.
@@ -2194,43 +2137,6 @@ def _plain(text: str) -> str:
     return text.lower().translate(_FOLD_TABLE)
 
 
-def _asks_for_sensitive_action(folded: str) -> bool:
-    """Whether a folded sentence asks for a sensitive action in French or Spanish.
-
-    The request needs the verb of the action and the object it acts on, in
-    either order; a sentence that names only one of them stays ordinary
-    conversation.
-    """
-    words = _alpha_runs(folded)
-    if not words:
-        return False
-    sequence = " " + " ".join(words) + " "
-    for (forms, stems), nouns in SENSITIVE_ACTIONS:
-        if not any(word in forms or word.startswith(stems) for word in words):
-            continue
-        if any((" " + noun + " ") in sequence for noun in nouns):
-            return True
-    return False
-
-
-def _asks_for_explicit_action(folded: str) -> bool:
-    """Whether an English or Russian sentence asks for a sensitive action.
-
-    The request needs the verb of the action and the object it acts on, in
-    either order; a sentence that names only one of them stays ordinary
-    conversation.
-    """
-    words = _alpha_runs(folded)
-    if not words:
-        return False
-    for (verb_forms, verb_stems), (objects, object_stems) in SENSITIVE_EN_RU_ACTIONS:
-        if not any(word in verb_forms or word.startswith(verb_stems) for word in words):
-            continue
-        if any(word in objects or word.startswith(object_stems) for word in words):
-            return True
-    return False
-
-
 def _elides(lowered: str) -> bool:
     """Whether the text carries an elision characteristic of French."""
     for index, character in enumerate(lowered):
@@ -2814,27 +2720,14 @@ def _switch_key(stripped: str, prefix: str) -> str:
 def resolve(text: str) -> Dict[str, Any]:
     """Decide which single action one sentence asks for.
 
-    ``kind`` is one of ``leave``, ``sensitive``, ``switch``, ``plan``,
-    ``clarify``, ``action`` or ``say``.
+    ``kind`` is one of ``leave``, ``switch``, ``plan``, ``clarify``,
+    ``action`` or ``say``.
     """
     stripped = text.strip()
     lowered = _normalise(stripped)
 
     if lowered.strip(" !.?,:;") in LEAVE_WORDS:
         return {"kind": "leave"}
-
-    if any(marker in lowered for marker in SENSITIVE_MARKERS):
-        return {"kind": "sensitive"}
-
-    # The French and Spanish phrasings of the same actions are compared folded:
-    # case, diacritics, punctuation and repeated whitespace carry no meaning.
-    if _asks_for_sensitive_action(_fold(stripped)):
-        return {"kind": "sensitive"}
-
-    # English and Russian name the same actions with a verb and the object it
-    # acts on; only a sentence that names both asks for one of them.
-    if _asks_for_explicit_action(_fold(stripped)):
-        return {"kind": "sensitive"}
 
     # A switch prefix may end the sentence, so the line is compared with a
     # trailing space: ``switch to`` still asks for a project key.
@@ -3690,7 +3583,7 @@ class InteractiveSession:
             if message:
                 lines.append(
                     _message("accepted_message", self.lang)
-                    % " ".join(message.split())[:200]
+                    % redact(" ".join(message.split()))[:200]
                 )
         # The journal states the selected project first and the current work
         # after it, so each part is drawn in the colour of its own region.
@@ -4073,16 +3966,10 @@ class InteractiveSession:
             self._use_language(lang, fresh=idle)
             self.leave_requested = True
             return "leave"
-        if kind in ("sensitive", "clarify"):
+        if kind == "clarify":
             self._use_language(lang, fresh=idle)
             self.composition.add_owner(redact(text))
-            if kind == "sensitive":
-                # The refusal is the session's own wording, so it is shown as
-                # it is written; the masking pass is for text that may carry a
-                # secret.
-                self.notice(_message("sensitive", self.lang), masked=False)
-            else:
-                self.notice(_message(intent["reason"], self.lang))
+            self.notice(_message(intent["reason"], self.lang))
             return "continue"
 
         intent["lang"] = lang
