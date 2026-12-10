@@ -149,6 +149,12 @@ SECTION_SEPARATOR = " · "
 # working-state section follows the work as it moves.
 LIVE_STATE_INTERVAL = 0.4
 
+# How long after a pasted block that a terminal hands over in pieces the rest of
+# it may still arrive. A person cannot press a key that soon after the text that
+# came before it, so every key that arrives inside the pause belongs to the
+# paste and none of its line breaks is the owner's send.
+PASTE_BURST = 0.05
+
 ID_ALPHABET = frozenset(
     "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ._-#"
 )
@@ -3265,6 +3271,10 @@ class InteractiveSession:
         # made when the session first draws on one.
         self.screen_painter: Optional[ScreenPainter] = None
         self.decoder = KeyDecoder()
+        # The pause that ends a pasted block arriving in pieces, and the moment
+        # the block being read stops being one.
+        self.paste_burst = PASTE_BURST
+        self.paste_burst_until = 0.0
         self.paint_lock = threading.RLock()
         # A read of the state and a request that changes what it reports never
         # overlap, so the state shown is never one the session already left.
@@ -4403,15 +4413,21 @@ class InteractiveSession:
 
         A terminal that marks a paste names it as one; one that hands a pasted
         block over as ordinary keystrokes is read from what arrived together, so
-        the block fills the input window and sends nothing either way.
+        the block fills the input window and sends nothing either way. A block
+        such a terminal hands over in pieces keeps arriving inside the burst its
+        first read opened, so the rest of it is content as well.
         """
         data = self.terminal.read(timeout)
         if not data:
             return []
         keys = self.decoder.feed(data)
-        if self.terminal.is_tty() and is_pasted_block(keys):
-            return as_pasted(keys)
-        return keys
+        if not keys or not self.terminal.is_tty():
+            return keys
+        now = time.monotonic()
+        if not is_pasted_block(keys) and self.paste_burst_until <= now:
+            return keys
+        self.paste_burst_until = now + self.paste_burst
+        return as_pasted(keys)
 
     def dispatch(self, key: Key) -> None:
         """Act on one key: decide a proposal, answer, walk a list, edit or submit."""

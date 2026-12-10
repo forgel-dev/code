@@ -218,11 +218,15 @@ def is_pasted_block(keys: List[Key]) -> bool:
 
     A terminal that gives no separate signal for a paste hands the text over as
     ordinary keystrokes, so a line break of a pasted block arrives looking like
-    the owner's own Enter. A person cannot press two of them between two reads,
-    so two line breaks in one read can only come from a pasted block; a line
-    break that arrives on its own stays the owner's send.
+    the owner's own Enter. The owner's Enter ends what was typed: nothing is
+    handed over after it, so a line break that other keys follow in the same
+    read, and one of two line breaks in one read, can only come from a pasted
+    block. A line break that is the last key of what arrived is the send.
     """
-    return sum(1 for key in keys if key.name in LINE_BREAKS) > 1
+    breaks = [index for index, key in enumerate(keys) if key.name in LINE_BREAKS]
+    if not breaks:
+        return False
+    return len(breaks) > 1 or breaks[0] < len(keys) - 1
 
 
 def as_pasted(keys: List[Key]) -> List[Key]:
