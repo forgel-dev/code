@@ -308,6 +308,17 @@ of the colouring itself appears as characters on the screen. Typing, scrolling,
 selecting, copying and the appearance of answers, diffs and marked-up text are
 the same as before.
 
+The screen follows the window when it is resized. Making the terminal wider,
+narrower, taller or shorter draws the working-state section, the question
+waiting for an answer, the commands offered after a slash and the framed input
+window again for the size the window now has, so no border character or row of
+the previous layout is left on the screen and the bottom of the screen holds the
+window's closing border or nothing. Text you have typed but not sent stays in
+the window with its caret and is not sent by the resize, an answer that is still
+arriving goes on at the new width, and the earlier dialogue stays in the
+terminal's scrollback and stays selectable, because a resize never writes a row
+the session has already written.
+
 An answer is read as the plain-text markup it is written in. Headings,
 unordered and ordered lists including nested ones, bold and italic emphasis,
 inline code, block quotes, horizontal rules, links and tables appear as

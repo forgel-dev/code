@@ -1318,6 +1318,27 @@ def _title(text: str, width: int) -> str:
     return "── " + text + " " + "─" * room
 
 
+def _matched_prefix(row: str, shown: str, at: int = 0) -> Tuple[int, int]:
+    """How much of ``row`` the text from ``shown[at]`` already writes, and where it read to.
+
+    A space a wrap drops stands on neither side of the comparison, so the rows
+    of the same text laid out at two widths are matched without a character
+    counted as written when it is not, and without one being lost.
+    """
+    index = 0
+    while index < len(row) and at < len(shown):
+        if row[index] == shown[at]:
+            index += 1
+            at += 1
+        elif row[index] == " ":
+            index += 1
+        elif shown[at] == " ":
+            at += 1
+        else:
+            break
+    return index, at
+
+
 class LogPainter:
     """The composition written as text, once and in order.
 
@@ -1365,6 +1386,12 @@ class LogPainter:
         # The actions whose outcome was not known when their turn came, kept
         # in the order they happened and written once their outcome is known.
         self.pending: list = []
+        # The text of the turn still being written, the rows the window gives
+        # it and the styling it is drawn with, so a window that changed size
+        # lays out what is not written yet without writing a row twice.
+        self.text = ""
+        self.style = markup.RAW
+        self.rendered: List[str] = []
 
     def paint(self, composition: "Composition") -> None:
         while self.block < len(composition.blocks):
@@ -1442,6 +1469,45 @@ class LogPainter:
     def close_row(self) -> None:
         """End the row the session is still writing, where it has reached."""
         self._end_row()
+
+    def resize(self, width: int) -> None:
+        """Lay the surface out for a window that is ``width`` cells wide.
+
+        The rows already written belong to the terminal, which lays what it
+        holds out again for the width it now has; none of them is written a
+        second time. The row still growing ends where it reached, and the text
+        that is not written yet continues on the rows the new width gives it,
+        so a resize neither takes away text nor shows a part of it twice.
+        """
+        if width == self.width:
+            return
+        growing = bool(self.row_text)
+        shown = self._shown()
+        self.close_row()
+        self.width = width
+        if not self.rendered:
+            return
+        rows = reply_lines(self.text, width, self.style)
+        kept, at, partial = 0, 0, ""
+        for index, row in enumerate(rows):
+            shared, at = _matched_prefix(row, shown, at)
+            if shared < len(row) or (growing and index == len(rows) - 1):
+                # The row the turn is still growing keeps what it already
+                # shows; what comes next continues after it.
+                partial = row[:shared]
+                break
+            kept += 1
+        self.rendered = rows
+        self.lines = kept
+        self.partial = partial
+
+    def _shown(self) -> str:
+        """The text of the turn already written on the surface."""
+        if not self.lines and not self.row_text:
+            return ""
+        return "".join(self.rendered[: self.lines]) + (
+            self.partial if self.row_text else ""
+        )
 
     def _flush_open(self) -> None:
         """End the line held out or still growing, so what comes next is below it.
@@ -1566,6 +1632,9 @@ class LogPainter:
         turn out to be part of a construct that is drawn as a whole.
         """
         rendered = reply_lines(text, self.width, style)
+        self.text = text
+        self.style = style
+        self.rendered = rendered
         finished = rendered[:-1] if live else rendered
         while self.lines < len(finished):
             self._finish_row(finished[self.lines])
@@ -1642,7 +1711,10 @@ class ScreenPainter:
     again in place are the question waiting for the owner, the working-state
     section and the framed input window under them, and they are drawn again
     only when what they hold changed: an idle session, a scrolled or selected
-    screen and a window that kept its size write nothing at all.
+    screen and a window that kept its size write nothing at all. A window that
+    changed size lays the whole of them out again for the size it now has, from
+    their first row down to the bottom of the screen, so no row of the previous
+    layout stays on the screen.
     """
 
     def __init__(
@@ -1662,6 +1734,9 @@ class ScreenPainter:
         # caret inside them.
         self.region: List[str] = []
         self.caret = (0, 0)
+        # The size the live part was laid out for, so a window that changed
+        # size is laid out again instead of being left as it was.
+        self.size: Optional[Tuple[int, int]] = None
 
     def _collect(self, text: str) -> None:
         self.pending += text
@@ -1675,14 +1750,16 @@ class ScreenPainter:
         prompt: str,
         caret: int,
     ) -> None:
-        """Write what is new, then draw the section and the input window if changed."""
+        """Write what is new, then draw the live part if it changed or the window did."""
         width = max(1, width)
         self.pending = ""
+        resized = self.size != (width, height)
+        self.size = (width, height)
         if width != self.journal.width:
-            # The rows were written at another width: the row still growing
-            # ends where it stopped instead of being continued at a new place.
-            self.journal.close_row()
-        self.journal.width = width
+            # The rows were written at another width: what is not written yet
+            # continues at the new width instead of being written twice, and the
+            # row still growing ends where it stopped.
+            self.journal.resize(width)
         open_row = self.journal.open_row()
         self.journal.paint(composition)
         if self.identity and not self.identity_written:
@@ -1721,14 +1798,24 @@ class ScreenPainter:
             len(section) + len(question) + len(suggestions) + place[0],
             place[1],
         )
-        if not self.pending and region == self.region and place == self.caret:
-            # Nothing arrived and the live part holds what it held: the screen
-            # stays as it is, with a selection on it untouched.
+        if (
+            not self.pending
+            and not resized
+            and region == self.region
+            and place == self.caret
+        ):
+            # Nothing arrived, the window kept its size and the live part holds
+            # what it held: the screen stays as it is, with a selection on it
+            # untouched.
             return
-        self.draw(open_row, region, place)
+        self.draw(open_row, region, place, resized)
 
     def draw(
-        self, open_row: str, region: List[str], caret: Tuple[int, int]
+        self,
+        open_row: str,
+        region: List[str],
+        caret: Tuple[int, int],
+        resized: bool = False,
     ) -> None:
         """Write what is new above, then draw the live part under it.
 
@@ -1737,7 +1824,10 @@ class ScreenPainter:
         again, from the row the first of them starts on. Every row the session
         has finished keeps its content, so a selection made over it stays while
         the pointer moves and after it is released, and the terminal's own copy
-        of the text is never destroyed.
+        of the text is never destroyed. A window that changed size is laid out
+        again in full: the whole live part is drawn from its own first row and
+        everything below it is cleared, so no row of the previous layout stays
+        on the screen.
         """
         out: List[str] = []
         if self.pending:
@@ -1783,7 +1873,13 @@ class ScreenPainter:
         else:
             # Only the input line changed: keep the rows of it that did not.
             start = 0
-            if self.region:
+            if self.region and resized:
+                # The window changed size: every row of the live part is drawn
+                # again from its own first row, so a row laid out for the old
+                # size is not kept beside the rows of the new one.
+                if self.caret[0]:
+                    out.append(UP_ROW % self.caret[0])
+            elif self.region:
                 while (
                     start < len(self.region)
                     and start < len(region)
