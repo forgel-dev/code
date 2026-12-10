@@ -7,7 +7,9 @@ with one JSON object, answers ``say`` while it works — printing one JSON objec
 per line for the text, the actions and the file changes the agent produces —
 and closes the request with the envelope. A proposal keeps the request open and
 is answered on the request's own input as one JSON object on one line; only an
-accepted proposal is applied, a rejected one changes nothing.
+accepted proposal is applied, a rejected one changes nothing. A question keeps
+the request open in the same way, is answered on the request's own input as one
+JSON object on one line, and the agent continues with what the owner decided.
 
 The project a request acts on is named with ``--project <key>``, which the
 engine declares only for the commands that act on a project; ``use`` selects
@@ -26,9 +28,11 @@ Scenario state, so the proof can see what happened:
 * ``DELIVERY_ENGINE_VERSION`` — the version the report states;
 * ``DELIVERY_SAY_LOG`` — one JSON record per request when it starts and ends,
   carrying the request text the client sent;
-* ``DELIVERY_ANSWER_LOG`` — every proposal answer exactly as it arrived;
+* ``DELIVERY_ANSWER_LOG`` — every proposal and question answer exactly as it
+  arrived;
 * ``DELIVERY_OPEN_MARKER`` — present while a request is still being answered;
 * ``DELIVERY_APPLY_ROOT`` — the working place an accepted proposal is applied to;
+* ``DELIVERY_FOLDER_PROJECT`` — the project the startup folder belongs to;
 * ``DELIVERY_REFUSE_RESUME`` — present when a resume is refused;
 * ``DELIVERY_LIVE_STATE`` — the work a running request reports while it works:
   the project's tasks and the stage its release reached, so a read made
@@ -53,6 +57,10 @@ STAGE = 1.5
 # The work of the project the proof selects through the session's own
 # interface, told apart from the work of no project.
 SELECTED = "acme"
+
+# The project the engine holds as its current work. Reading it selects nothing,
+# so it never becomes the session's project.
+ENGINE_PROJECT = "engine-work"
 
 SELECTED_TASKS = [
     {"id": "a-1", "state": "running", "title": "acme entry point"},
@@ -209,6 +217,26 @@ def decide():
     return False
 
 
+def hear():
+    """Wait for the owner's answer to one question, exactly as the contract says."""
+    line = sys.stdin.readline() if sys.stdin is not None else ""
+    try:
+        answer = json.loads(line)
+    except ValueError:
+        answer = {"text": line.rstrip("\n")}
+    record("DELIVERY_ANSWER_LOG", answer)
+    return answer if isinstance(answer, dict) else {}
+
+
+def described(answer):
+    """What the owner decided, as the agent repeats it back to continue."""
+    parts = [str(item) for item in answer.get("selected") or []]
+    text = str(answer.get("text") or "")
+    if text:
+        parts.append(text)
+    return ", ".join(parts) or "nothing"
+
+
 def inspect():
     """Actions in order, each settling into its outcome, and an answer arriving."""
     emit({"kind": "action", "tool": "read_file", "target": "src/entry.py",
@@ -248,6 +276,95 @@ def change_the_notes():
     if decide():
         apply(ONE_FILE, {"notes.md": "a note\n"})
         emit({"kind": "text", "text": "\nThe note is written."})
+
+
+def ask_for_the_database():
+    """One question with ready-made answers and their explanations."""
+    emit(
+        {
+            "kind": "question",
+            "id": "q-database",
+            "question": "which database should the service use?",
+            "options": [
+                {
+                    "id": "postgres",
+                    "label": "Postgres",
+                    "description": "the managed instance",
+                },
+                {
+                    "id": "sqlite",
+                    "label": "SQLite",
+                    "description": "one file beside the code",
+                },
+            ],
+        }
+    )
+    decision = hear()
+    emit({"kind": "text", "text": "The database decision is %s." % described(decision)})
+
+
+def ask_about_the_port_twice():
+    """Two questions waiting at the same time, each answered in turn."""
+    emit(
+        {
+            "kind": "question",
+            "id": "q-port",
+            "question": "which port should it listen on?",
+            "options": [
+                {"id": "8080", "label": "8080", "description": "the default port"},
+                {"id": "9090", "label": "9090", "description": "a second service"},
+            ],
+        }
+    )
+    emit(
+        {
+            "kind": "question",
+            "id": "q-host",
+            "question": "which host should it bind to?",
+            "options": [
+                {
+                    "id": "localhost",
+                    "label": "localhost",
+                    "description": "this machine only",
+                },
+                {
+                    "id": "any",
+                    "label": "0.0.0.0",
+                    "description": "every interface",
+                },
+            ],
+        }
+    )
+    first = hear()
+    emit({"kind": "text", "text": "The port decision is %s." % described(first)})
+    second = hear()
+    emit({"kind": "text", "text": "The host decision is %s." % described(second)})
+
+
+def ask_which_checks():
+    """One question that accepts several answers at once."""
+    emit(
+        {
+            "kind": "question",
+            "id": "q-checks",
+            "question": "which checks should run?",
+            "multiple": True,
+            "options": [
+                {"id": "lint", "label": "Lint"},
+                {"id": "unit", "label": "Unit tests"},
+                {"id": "e2e", "label": "End-to-end tests"},
+            ],
+        }
+    )
+    decision = hear()
+    emit({"kind": "text", "text": "The checks are %s." % described(decision)})
+
+
+def report_the_news():
+    """The daemon's messages, each naming the project it belongs to."""
+    emit({"kind": "text", "project": "acme", "text": "the acme work moved"})
+    emit({"kind": "text", "project": "other", "text": "the other work moved"})
+    emit({"kind": "text", "text": "a message of no project"})
 
 
 def run_the_release():
@@ -329,6 +446,14 @@ def answer(argv):
         write_it_down()
     elif "change the notes" in message:
         change_the_notes()
+    elif "ask for the database" in message:
+        ask_for_the_database()
+    elif "ask about the port twice" in message:
+        ask_about_the_port_twice()
+    elif "ask which checks" in message:
+        ask_which_checks()
+    elif "report the news" in message:
+        report_the_news()
     elif "run the release" in message:
         run_the_release()
     elif "move the work" in message:
@@ -400,6 +525,29 @@ def main(argv):
                 "kind": "project",
                 "text": "Using the project %s." % key,
                 "project": key,
+            }
+        )
+        return
+    if command == "project-for":
+        folder = argv[1] if len(argv) > 1 else ""
+        key = os.environ.get("DELIVERY_FOLDER_PROJECT", "")
+        emit(
+            {
+                "ok": True,
+                "kind": "project_for",
+                "text": "Folder %s belongs to %s." % (folder, key or "no project"),
+                "folder": folder,
+                "project": {"id": key, "name": key} if key else None,
+            }
+        )
+        return
+    if command == "active":
+        emit(
+            {
+                "ok": True,
+                "kind": "active",
+                "text": "The engine is working on %s." % ENGINE_PROJECT,
+                "project": {"id": ENGINE_PROJECT, "name": ENGINE_PROJECT},
             }
         )
         return

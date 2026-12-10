@@ -29,7 +29,19 @@ has to see, and fails when any of them is withdrawn:
   draws the message in, reach the end and the beginning of the text, edit the
   text past the wrap, and keep the message while a submitted one could be
   recalled — at the width the window is drawn with and again once it is redrawn
-  at another width.
+  at another width;
+* the agent's questions: one question shown with its prompt, its ready-made
+  answers with their explanations and a free-text answer while the request that
+  asked it still runs, its answer delivered to exactly that question — picked
+  from the answers or typed instead; two questions waiting at once as one
+  ordered list, each answered in turn with only its own decision delivered and
+  the other left waiting; and a question that accepts several answers with
+  entries markable together and typed words delivered beside them;
+* the two project modes: with no project set every daemon message appears
+  whatever project it belongs to while the session still states that no project
+  is set, and with a project set — selected through the session or taken from
+  the startup folder — only that project's messages appear and another
+  project's message never does.
 
 The client under test is the copy the real ``install.sh`` installed for ordinary
 use. It is started by name from a working place unrelated to the source tree, on
@@ -95,6 +107,9 @@ DOWN = "\x1b[B"
 LEFT = "\x1b[D"
 KILL_TO_START = "\x15"
 EOF = "\x04"
+
+# The key that marks one entry of a question that accepts several answers.
+TAB = "\t"
 
 # How the working-state section begins a row, whatever it is saying.
 SECTION_PREFIXES = (
@@ -421,6 +436,10 @@ class WholeSessionProofTest(InstalledCase):
 
     def section(self, shown: str):
         return self.parts(shown)[1]
+
+    def flat(self, shown: str) -> str:
+        """What a screen says, with its rows joined back into one text."""
+        return " ".join(shown.split())
 
     def wait_for_section(self, session, *fragments: str) -> str:
         """The screen once the section says all of ``fragments``."""
@@ -1199,6 +1218,342 @@ class WholeSessionProofTest(InstalledCase):
         session.type_line("exit")
         self.assertEqual(session.wait(), 0)
         self.leaves_the_terminal_as_it_found_it(session)
+
+    def test_a_question_is_shown_and_its_answer_reaches_the_agent(self) -> None:
+        """One question, picked or typed, while the request that asked it waits."""
+        session = self.start_session(self.workplace)
+
+        # -- one question, shown whole while the agent waits ---------------
+        session.type_line("ask for the database")
+        asked = session.wait_for(
+            lambda shown: all(
+                fragment in self.flat(shown)
+                for fragment in (
+                    "question from the agent",
+                    "which database should the service use?",
+                    screen.QUESTION_PICK + "Postgres — the managed instance",
+                    "SQLite — one file beside the code",
+                    "your own answer: (type it here)",
+                    "state: waiting for your answer to 1 question(s)",
+                )
+            ),
+            "the question was not shown with its prompt, its answers, their "
+            "explanations and a free-text answer",
+        )
+        self.assertTrue(
+            self.open_marker.exists(),
+            "the question was only shown once the request that asked it had ended",
+        )
+        self.assertEqual(
+            self.decisions(), [], "an answer was delivered without the owner giving one"
+        )
+
+        # The second offered answer is picked, and exactly it reaches the agent.
+        session.send(DOWN)
+        session.send("\r")
+        taken = session.wait_for(
+            lambda shown: "The database decision is sqlite." in self.flat(shown)
+            and "your own answer" not in self.flat(shown),
+            "the agent did not continue with the answer the owner picked",
+        )
+        self.assertEqual(
+            self.decisions(),
+            [{"question": "q-database", "selected": ["sqlite"], "text": ""}],
+            "the picked answer did not reach the question that asked it",
+        )
+        self.assertIn("answer taken:", self.flat(taken))
+        self.assertIn("SQLite", self.flat(taken))
+
+        # -- the free-text answer takes the place of the offered ones ------
+        session.wait_for_text("state: ready for the next message")
+        session.type_line("ask for the database")
+        session.wait_for(
+            lambda shown: screen.QUESTION_PICK
+            + "which database should the service use?"
+            in self.flat(shown)
+            and "state: waiting for your answer to 1 question(s)" in self.flat(shown),
+            "the next request never asked its question",
+        )
+        session.send("a file we already have")
+        typed = session.wait_for(
+            lambda shown: "your own answer: a file we already have" in self.flat(shown),
+            "the words typed for the question were not shown in it",
+        )
+        # The offered answer that was marked gives way to the typed one, and the
+        # offered answers are still there to go back to.
+        self.assertNotIn(screen.QUESTION_PICK + "Postgres", self.flat(typed))
+        self.assertIn("Postgres — the managed instance", self.flat(typed))
+        self.assertEqual(
+            self.decisions(),
+            [{"question": "q-database", "selected": ["sqlite"], "text": ""}],
+            "typing an answer delivered it before the owner confirmed it",
+        )
+        session.send("\r")
+        session.wait_for(
+            lambda shown: "The database decision is a file we already have."
+            in self.flat(shown),
+            "the agent did not continue with the words that were typed",
+        )
+        self.assertEqual(
+            self.decisions()[1],
+            {"question": "q-database", "selected": [], "text": "a file we already have"},
+            "the typed answer did not reach the question that asked it",
+        )
+
+        session.type_line("exit")
+        self.assertEqual(session.wait(), 0)
+        self.leaves_the_terminal_as_it_found_it(session)
+
+    def test_two_waiting_questions_are_one_list_each_answered_in_turn(self) -> None:
+        """Two questions at once, each answer delivered to its own question."""
+        session = self.start_session(self.workplace)
+        session.type_line("ask about the port twice")
+        listed = session.wait_for(
+            lambda shown: all(
+                fragment in self.flat(shown)
+                for fragment in (
+                    "question from the agent",
+                    "1 of 2 · 1 still waiting",
+                    "which port should it listen on?",
+                    "8080 — the default port",
+                    "9090 — a second service",
+                    "which host should it bind to?",
+                    "your own answer: (type it here)",
+                )
+            ),
+            "the two waiting questions were not shown as one list with their own "
+            "answers and a free-text answer",
+        )
+        self.assertTrue(
+            self.open_marker.exists(),
+            "the questions were only shown once the request that asked them had ended",
+        )
+        self.assertEqual(
+            self.decisions(), [], "an answer was delivered without the owner giving one"
+        )
+        shown = self.flat(listed)
+        self.assertLess(
+            shown.index("which port should it listen on?"),
+            shown.index("which host should it bind to?"),
+            "the waiting questions were not in the order they were asked",
+        )
+
+        # The owner types the answer to the first question only.
+        session.send("the port my colleague reserved")
+        typed = session.wait_for(
+            lambda shown: "your own answer: the port my colleague reserved"
+            in self.flat(shown),
+            "the typed answer was not shown in the question it was typed for",
+        )
+        self.assertIn("1 of 2 · 1 still waiting", self.flat(typed))
+        self.assertIn("which host should it bind to?", self.flat(typed))
+        self.assertEqual(self.decisions(), [], "typing alone delivered an answer")
+        session.send("\r")
+        first = session.wait_for(
+            lambda shown: "The port decision is the port my colleague reserved."
+            in self.flat(shown)
+            and "2 of 2 · 0 still waiting" in self.flat(shown),
+            "the second question was not shown after the first was answered",
+        )
+        self.assertEqual(
+            self.decisions(),
+            [
+                {
+                    "question": "q-port",
+                    "selected": [],
+                    "text": "the port my colleague reserved",
+                }
+            ],
+            "the typed answer did not reach exactly the question it was typed for",
+        )
+        # The answered question left the screen, and the other one still waits
+        # with its own answers and its own free-text answer.
+        self.assertNotIn("8080 — the default port", self.flat(first))
+        self.assertNotIn("9090 — a second service", self.flat(first))
+        self.assertNotIn(
+            "your own answer: the port my colleague reserved", self.flat(first)
+        )
+        self.assertIn("localhost — this machine only", self.flat(first))
+        self.assertIn("0.0.0.0 — every interface", self.flat(first))
+        self.assertIn("your own answer: (type it here)", self.flat(first))
+
+        # The other question is answered with its own ready-made answer.
+        session.send("\r")
+        session.wait_for(
+            lambda shown: "The host decision is localhost." in self.flat(shown),
+            "the agent did not continue after both questions were answered",
+        )
+        self.assertEqual(
+            [item.get("question") for item in self.decisions()],
+            ["q-port", "q-host"],
+        )
+        self.assertEqual(
+            self.decisions()[1],
+            {"question": "q-host", "selected": ["localhost"], "text": ""},
+            "the picked answer did not reach the question that asked it",
+        )
+        session.wait_for_text("state: ready for the next message")
+        self.assertNotIn("question from the agent", self.flat(session.stable()))
+
+        session.type_line("exit")
+        self.assertEqual(session.wait(), 0)
+        self.leaves_the_terminal_as_it_found_it(session)
+
+    def test_a_multi_answer_question_marks_entries_together_with_typed_words(
+        self,
+    ) -> None:
+        """Entries are marked one by one and reach the agent with the typed words."""
+        session = self.start_session(self.workplace)
+        session.type_line("ask which checks")
+        session.wait_for(
+            lambda shown: all(
+                fragment in self.flat(shown)
+                for fragment in (
+                    "question from the agent",
+                    "which checks should run?",
+                    "several answers allowed",
+                    screen.QUESTION_UNCHECKED + "Lint",
+                    screen.QUESTION_UNCHECKED + "Unit tests",
+                    screen.QUESTION_UNCHECKED + "End-to-end tests",
+                    "your own answer: (type it here)",
+                )
+            ),
+            "the question that accepts several answers was not shown with its "
+            "independently markable entries and a free-text answer",
+        )
+        self.assertTrue(
+            self.open_marker.exists(),
+            "the question was only shown once the request that asked it had ended",
+        )
+
+        # Two entries are marked one after the other, and both stay marked.
+        session.send(TAB)
+        one = session.wait_for(
+            lambda shown: screen.QUESTION_CHECKED + "Lint" in self.flat(shown),
+            "the first entry was not marked",
+        )
+        self.assertIn(screen.QUESTION_UNCHECKED + "Unit tests", self.flat(one))
+        session.send(DOWN)
+        session.send(TAB)
+        two = session.wait_for(
+            lambda shown: screen.QUESTION_CHECKED + "Lint" in self.flat(shown)
+            and screen.QUESTION_CHECKED + "Unit tests" in self.flat(shown)
+            and screen.QUESTION_UNCHECKED + "End-to-end tests" in self.flat(shown),
+            "the second entry was not marked beside the first",
+        )
+        self.assertEqual(
+            self.flat(two).count(screen.QUESTION_CHECKED),
+            2,
+            "the entries marked at once were not both visible",
+        )
+
+        # Typed words stand beside the marked entries instead of replacing them.
+        session.send("and the audit too")
+        typed = session.wait_for(
+            lambda shown: "your own answer: and the audit too" in self.flat(shown),
+            "the free-text answer was not offered beside the marked entries",
+        )
+        self.assertIn(screen.QUESTION_CHECKED + "Lint", self.flat(typed))
+        self.assertIn(screen.QUESTION_CHECKED + "Unit tests", self.flat(typed))
+        self.assertEqual(self.decisions(), [], "typing alone delivered an answer")
+
+        session.send("\r")
+        session.wait_for(
+            lambda shown: "The checks are lint, unit, and the audit too."
+            in self.flat(shown),
+            "the agent did not continue with the marked entries and the typed words",
+        )
+        self.assertEqual(
+            self.decisions(),
+            [
+                {
+                    "question": "q-checks",
+                    "selected": ["lint", "unit"],
+                    "text": "and the audit too",
+                }
+            ],
+            "the delivered answer was not exactly the marked entries and the "
+            "typed words",
+        )
+
+        session.type_line("exit")
+        self.assertEqual(session.wait(), 0)
+        self.leaves_the_terminal_as_it_found_it(session)
+
+    def test_the_project_modes_show_one_projects_messages_or_every_message(
+        self,
+    ) -> None:
+        """No project shows every message, a set project shows only its own."""
+
+        def fresh(name: str) -> dict:
+            """A terminal whose conversation is kept apart from the other modes."""
+            env = dict(self.terminal_env)
+            env["FORGEL_CODE_HOME"] = str(self.base / "observation" / name)
+            return env
+
+        # -- no project set: every daemon message, no project adopted ------
+        plain = self.start_session(self.other_place, fresh("no-project"))
+        opening = plain.wait_for(
+            lambda shown: "project: none (no project is set)" in self.flat(shown)
+            and "no project selected" in self.flat(shown),
+            "the session with no project never stated it plainly",
+        )
+        self.assertIn("project: none (no project is set)", self.flat(opening))
+        self.assertIn("no project selected", self.flat(opening))
+        plain.type_line("report the news")
+        everything = plain.wait_for_text(
+            "the acme work moved",
+            "the other work moved",
+            "a message of no project",
+        )
+        self.assertIn("project: none (no project is set)", self.flat(everything))
+        self.assertIn("no project selected", self.flat(everything))
+        self.assertNotIn("project: acme", self.flat(everything))
+        # The project the engine is working on is not adopted from its answer.
+        self.assertNotIn("engine-work", self.flat(everything))
+        plain.type_line("exit")
+        self.assertEqual(plain.wait(), 0)
+        self.leaves_the_terminal_as_it_found_it(plain)
+
+        # -- a project selected through the session's own interface --------
+        selected = self.start_session(self.workplace, fresh("selected"))
+        selected.type_line("use acme")
+        selected.wait_for(
+            lambda shown: "project: acme" in self.flat(shown)
+            and "acme entry point" in self.flat(shown),
+            "the session never showed the project the owner selected",
+        )
+        selected.type_line("report the news")
+        selected.wait_for_text("the acme work moved")
+        selected.wait_for_text("state: ready for the next message")
+        self.assertIn("a message of no project", self.flat(selected.stable()))
+        self.assertNotIn(
+            "the other work moved",
+            selected.raw(),
+            "another project's message appeared while a project was set",
+        )
+        selected.type_line("exit")
+        self.assertEqual(selected.wait(), 0)
+        self.leaves_the_terminal_as_it_found_it(selected)
+
+        # -- a project taken from the startup folder -----------------------
+        folder_env = fresh("from-folder")
+        folder_env["DELIVERY_FOLDER_PROJECT"] = "acme"
+        folder = self.start_session(self.workplace, folder_env)
+        opening = folder.stable()
+        self.assertIn("project: acme (from the startup folder)", self.flat(opening))
+        folder.type_line("report the news")
+        folder.wait_for_text("the acme work moved")
+        folder.wait_for_text("state: ready for the next message")
+        self.assertIn("a message of no project", self.flat(folder.stable()))
+        self.assertNotIn(
+            "the other work moved",
+            folder.raw(),
+            "another project's message appeared while a project was set",
+        )
+        folder.type_line("exit")
+        self.assertEqual(folder.wait(), 0)
+        self.leaves_the_terminal_as_it_found_it(folder)
 
 
 if __name__ == "__main__":
