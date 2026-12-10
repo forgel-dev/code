@@ -205,9 +205,11 @@ class PastedKeysTest(unittest.TestCase):
             composer.handle(key)
         self.assertEqual(composer.text(), "first line\nsecond line")
 
-    def test_a_line_break_that_ends_what_arrived_stays_the_owners_send(self) -> None:
-        self.assertFalse(is_pasted_block(decode("hello" + RETURN)))
+    def test_a_line_break_that_arrives_alone_stays_the_owners_send(self) -> None:
+        # The owner's Enter ends what was typed: nothing follows it in the read,
+        # so a break on its own, or one that ends the typed text, is the send.
         self.assertFalse(is_pasted_block(decode(RETURN)))
+        self.assertFalse(is_pasted_block(decode("hello" + RETURN)))
 
 
 class PasteFillsTheInputWindowTest(PasteCase):
@@ -360,6 +362,17 @@ class TypingStaysAsItWasTest(PasteCase):
         for character in "hello":
             self.arrival(session, character)
         self.assertEqual(session.composer.text(), "hello")
+        self.assert_nothing_sent(session)
+
+        self.arrival(session, RETURN)
+        self.assertTrue(session.wait_for_idle(30))
+        self.assertEqual(self.sent(), ["hello"])
+        self.assertEqual(session.composer.text(), "")
+
+    def test_a_line_break_that_arrives_alone_carries_the_typed_text_out(self) -> None:
+        session = self.session()
+        # The word arrives as one read, the Enter as the next one, on its own.
+        self.arrival(session, "hello")
         self.assert_nothing_sent(session)
 
         self.arrival(session, RETURN)
