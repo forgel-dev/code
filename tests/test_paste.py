@@ -13,8 +13,11 @@ about the client.
 
 The client itself is driven as well: it is started on a pseudo-terminal exactly
 as the owner starts it, so its own keyboard handling and its own screen are what
-the observation reads. A paste that sends, a lost line of a pasted block and an
-Enter of the owner that stops sending fail those runs.
+the observation reads. Those runs are made both over the stand-in engine, whose
+record shows exactly what the client handed to the engine, and over the engine
+the client really runs, where the engine itself is what answers. A paste that
+sends, a lost line of a pasted block and an Enter of the owner that stops
+sending fail those runs.
 """
 
 from __future__ import annotations
@@ -27,6 +30,7 @@ import os
 import pty
 import select
 import shlex
+import shutil
 import stat
 import struct
 import subprocess
@@ -41,6 +45,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from forgel_code import interactive  # noqa: E402
+from forgel_code import __version__ as CLIENT_VERSION  # noqa: E402
 from forgel_code.editor import Composer  # noqa: E402
 from forgel_code.engine import Engine  # noqa: E402
 from forgel_code.keys import Key, as_pasted, decode, is_pasted_block  # noqa: E402
@@ -385,6 +390,22 @@ class SendByTheOwnerTest(PasteCase):
         self.assertEqual(self.sent(), ["first line\nsecond line"])
         self.assertEqual(session.composer.text(), "")
 
+    def test_the_send_right_after_a_marked_paste_is_the_owners_send(self) -> None:
+        session = self.session()
+        # The owner's own Enter is the next thing the terminal hands over once
+        # the marked paste is through: it sends and waits for nothing else.
+        self.keyboard.reads.extend([pasted("one\ntwo"), RETURN])
+        for key in session.read_keys():
+            session.dispatch(key)
+        self.assertEqual(session.composer.text(), "one\ntwo")
+        self.assert_nothing_sent(session)
+
+        for key in session.read_keys():
+            session.dispatch(key)
+        self.assertTrue(session.wait_for_idle(30))
+        self.assertEqual(self.sent(), ["one\ntwo"])
+        self.assertEqual(session.composer.text(), "")
+
     def test_a_pasted_block_is_edited_like_typed_text(self) -> None:
         session = self.session()
         self.arrival(session, pasted("one\ntwo\nthree"))
@@ -463,7 +484,7 @@ class PasteWhileAReplyArrivesTest(PasteCase):
 class Client:
     """The real client, started on an ordinary terminal the way the owner starts it."""
 
-    def __init__(self, size=(30, 80)) -> None:
+    def __init__(self, size=(30, 80), env=None, cwd=None) -> None:
         self.master, self.slave = pty.openpty()
         fcntl.ioctl(
             self.slave,
@@ -472,8 +493,8 @@ class Client:
         )
         self.process = subprocess.Popen(
             [sys.executable, "-m", "forgel_code"],
-            cwd=str(ROOT),
-            env=dict(os.environ),
+            cwd=str(cwd if cwd is not None else ROOT),
+            env=dict(os.environ if env is None else env),
             stdin=self.slave,
             stdout=self.slave,
             stderr=self.slave,
@@ -485,6 +506,20 @@ class Client:
 
     def send(self, text: str) -> None:
         os.write(self.master, text.encode("utf-8"))
+
+    def drain(self) -> None:
+        """Take what the terminal has written so far, without waiting for more."""
+        while True:
+            ready, _writable, _failed = select.select([self.master], [], [], 0)
+            if not ready:
+                return
+            try:
+                data = os.read(self.master, 65536)
+            except OSError:  # pragma: no cover - the client went away
+                return
+            if not data:  # pragma: no cover - the client went away
+                return
+            self.buffer += self.decoder.decode(data)
 
     def read_until(self, predicate, description: str, timeout: float = 60.0) -> str:
         """Read the terminal until what it shows satisfies ``predicate``."""
@@ -658,6 +693,200 @@ class RealTerminalPasteTest(PasteCase):
             "the pasted text never reached the engine",
         )
         self.assertEqual(self.sent(), ["\n".join(lines)])
+
+
+# The engine the client really runs with, when one is installed. A terminal run
+# over it is the whole product stack: the client starts that engine itself,
+# exactly as the owner's session starts it, and nothing of the engine is stood in
+# for. A message the owner sends in a place that belongs to no project is refused
+# by the engine itself, so pressing Enter proves the message reached the engine
+# without any model being asked.
+INSTALLED_ENGINE = shutil.which("forgel")
+
+
+class RealEngineTerminalTest(unittest.TestCase):
+    """The real client in a real terminal, over the engine it really runs.
+
+    The client is started on a pseudo-terminal exactly as the owner starts it,
+    and the engine it talks to is the installed Forgel engine rather than a
+    stand-in. Every observation is read from what the terminal showed. A paste
+    that sends, a line of a pasted block that is lost and an Enter of the owner
+    that stops sending fail these runs.
+    """
+
+    def setUp(self) -> None:
+        if not INSTALLED_ENGINE:
+            self.skipTest("no Forgel engine is installed to run against")
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = Path(self.tmp.name)
+        self.env = dict(os.environ)
+        self.env.pop("NO_COLOR", None)
+        self.env.update(
+            {
+                "HOME": str(self.home),
+                "FORGEL_CODE_HOME": str(self.home / "config"),
+                "FORGEL_CODE_NO_DAEMON": "1",
+                "FORGEL_ENGINE": INSTALLED_ENGINE,
+                "TERM": "xterm-256color",
+            }
+        )
+
+    def start(self) -> "Client":
+        """Start the real client over the real engine, ready for a message."""
+        client = Client(env=self.env)
+        self.addCleanup(client.close)
+        client.read_until(
+            lambda shown: interactive.PROMPT in shown
+            and "state: ready for the next message" in shown,
+            "the session never became ready for a message",
+            timeout=120.0,
+        )
+        self.assertIn(
+            "Forgel Code " + CLIENT_VERSION,
+            client.buffer,
+            "the run is not the client under test",
+        )
+        return client
+
+    def paste(self, client: "Client", block: str, size: int = 1024) -> None:
+        """Paste a block the way a terminal hands a large one over."""
+        data = pasted(block)
+        for start in range(0, len(data), size):
+            client.send(data[start:start + size])
+            client.drain()
+
+    @staticmethod
+    def sent_message(shown: str, first_line: str) -> str:
+        """What the terminal shows after the message the owner sent, if it did."""
+        index = shown.find("you " + first_line)
+        return "" if index < 0 else shown[index:]
+
+    def assert_waits_for_the_owner(
+        self, client: "Client", first_line: str, since: int
+    ) -> None:
+        """The paste alone sent nothing and left no answer to wait for."""
+        after = client.buffer[since:]
+        self.assertNotIn(
+            "you " + first_line, after, "the paste sent the message itself"
+        )
+        self.assertNotIn(
+            "state: the agent is working",
+            after,
+            "the paste left the client waiting for an answer",
+        )
+        self.assertIn(
+            "state: ready for the next message",
+            client.buffer,
+            "the client stopped being ready for the next message",
+        )
+
+    def test_a_pasted_block_waits_and_goes_out_once_the_owner_sends_it(self) -> None:
+        client = self.start()
+        since = len(client.buffer)
+        block = "first line\nsecond line\nthird line"
+        self.paste(client, block)
+        client.read_until(
+            lambda shown: all(line in shown for line in block.split("\n")),
+            "the pasted lines never arrived in the input window",
+        )
+        self.assert_waits_for_the_owner(client, "first line", since)
+
+        client.send(RETURN)
+        shown = client.read_until(
+            lambda shown: "failed:" in self.sent_message(shown, "first line"),
+            "the message the owner sent never reached the engine",
+        )
+        sent = self.sent_message(shown, "first line")
+        self.assertEqual(
+            shown.count("you first line"), 1, "more than one message went out"
+        )
+        self.assertIn("second line", sent)
+        self.assertIn("third line", sent)
+
+    def test_a_block_that_ends_with_a_break_waits_for_the_owner(self) -> None:
+        client = self.start()
+        since = len(client.buffer)
+        block = "a paragraph pasted whole\n"
+        self.paste(client, block)
+        client.read_until(
+            lambda shown: "a paragraph pasted whole" in shown,
+            "the pasted line never arrived in the input window",
+        )
+        self.assert_waits_for_the_owner(client, "a paragraph pasted whole", since)
+
+        client.send(RETURN)
+        shown = client.read_until(
+            lambda shown: "failed:"
+            in self.sent_message(shown, "a paragraph pasted whole"),
+            "the paste that ends with a break never reached the engine once",
+        )
+        self.assertEqual(shown.count("you a paragraph pasted whole"), 1)
+
+    def test_a_pasted_line_is_edited_before_it_is_sent(self) -> None:
+        client = self.start()
+        since = len(client.buffer)
+        self.paste(client, "one\ntwo\nthree")
+        client.read_until(
+            lambda shown: "three" in shown,
+            "the pasted lines never arrived in the input window",
+        )
+        client.send(UP)
+        client.send("!")
+        client.read_until(
+            lambda shown: "two!" in shown,
+            "the typed character never appeared inside the pasted line",
+        )
+        self.assert_waits_for_the_owner(client, "one", since)
+
+        client.send(RETURN)
+        shown = client.read_until(
+            lambda shown: "failed:" in self.sent_message(shown, "one"),
+            "the edited block never reached the engine",
+        )
+        sent = self.sent_message(shown, "one")
+        self.assertIn("two!", sent)
+        self.assertIn("three", sent)
+        self.assertEqual(shown.count("you one"), 1)
+
+    def test_a_large_block_of_long_lines_arrives_complete(self) -> None:
+        client = self.start()
+        since = len(client.buffer)
+        lines = ["line %d " % index + "z" * 200 for index in range(30)]
+        self.paste(client, "\n".join(lines))
+        client.read_until(
+            lambda shown: "line 29 " in shown,
+            "the pasted lines never arrived in the input window",
+        )
+        self.assert_waits_for_the_owner(client, "line 0 ", since)
+
+        client.send(RETURN)
+        shown = client.read_until(
+            lambda shown: "failed:" in self.sent_message(shown, "line 0 "),
+            "the large block never reached the engine",
+            timeout=120.0,
+        )
+        sent = self.sent_message(shown, "line 0 ")
+        self.assertIn("line 15 ", sent)
+        self.assertIn("line 29 ", sent)
+
+    def test_nothing_pasted_still_moves_and_sends_as_before(self) -> None:
+        client = self.start()
+        since = len(client.buffer)
+        for character in "hello":
+            client.send(character)
+        client.read_until(lambda shown: "hello" in shown, "the typed text never appeared")
+        client.send(LEFT)
+        client.send("X")
+        client.read_until(lambda shown: "hellXo" in shown, "the arrow never moved the caret")
+        self.assert_waits_for_the_owner(client, "hellXo", since)
+
+        client.send(RETURN)
+        shown = client.read_until(
+            lambda shown: "failed:" in self.sent_message(shown, "hellXo"),
+            "the owner's Enter never carried the typed text out",
+        )
+        self.assertEqual(shown.count("you hellXo"), 1)
 
 
 class TerminalPasteModeTest(unittest.TestCase):
