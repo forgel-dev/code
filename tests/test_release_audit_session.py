@@ -340,6 +340,10 @@ class WholeSessionProofTest(InstalledCase):
         self.answer_log = observation / "answer.log"
         self.open_marker = observation / "still-answering"
         self.live_state = observation / "live.json"
+        # The questions the engine keeps waiting for, and the projects the
+        # daemon reports, live beside the conversation and survive a request.
+        self.questions_state = observation / "questions.json"
+        self.daemon_projects = observation / "projects.json"
         self.addCleanup(lambda: self.open_marker.unlink(missing_ok=True))
         # The working place holds a file a rejected proposal would change.
         (self.workplace / "notes.md").write_text("the old note\n", encoding="utf-8")
@@ -363,6 +367,8 @@ class WholeSessionProofTest(InstalledCase):
                 "DELIVERY_OPEN_MARKER": str(self.open_marker),
                 "DELIVERY_LIVE_STATE": str(self.live_state),
                 "DELIVERY_APPLY_ROOT": str(self.workplace),
+                "DELIVERY_QUESTIONS": str(self.questions_state),
+                "DELIVERY_PROJECTS": str(self.daemon_projects),
             }
         )
         self.terminal_env = env
@@ -1325,6 +1331,9 @@ class WholeSessionProofTest(InstalledCase):
                     "9090 — a second service",
                     "which host should it bind to?",
                     "which database should the service use?",
+                    "localhost — this machine only",
+                    "0.0.0.0 — every interface",
+                    "Postgres — the managed instance",
                     "your own answer: (type it here)",
                 )
             ),
@@ -1660,6 +1669,161 @@ class WholeSessionProofTest(InstalledCase):
         self.assertEqual(session.wait(), 0)
         self.leaves_the_terminal_as_it_found_it(session)
 
+    def test_a_question_the_engine_keeps_is_shown_at_rest_and_answered(self) -> None:
+        """A question waiting in the engine reaches the screen with no request."""
+        session = self.start_session(self.workplace)
+        session.type_line("leave the questions with the engine")
+        listed = session.wait_for(
+            lambda shown: all(
+                fragment in self.flat(shown)
+                for fragment in (
+                    "question from the agent",
+                    "1 of 2 · 1 still waiting",
+                    "which port should it listen on?",
+                    "8080 — the default port",
+                    "9090 — a second service",
+                    "which host should it bind to?",
+                    "localhost — this machine only",
+                    "0.0.0.0 — every interface",
+                    "your own answer: (type it here)",
+                )
+            ),
+            "the questions the engine keeps waiting for were never shown",
+        )
+        # The request that asked them is over: they wait with no request in
+        # flight, and nothing was delivered on the owner's behalf.
+        self.assertFalse(
+            self.open_marker.exists(), "the request that asked them never ended"
+        )
+        self.assertEqual(self.decisions(), [], "an answer was delivered unasked")
+        shown = self.flat(listed)
+        self.assertLess(
+            shown.index("which port should it listen on?"),
+            shown.index("which host should it bind to?"),
+            "the waiting questions were not in the order they were asked",
+        )
+
+        # The first question is answered with its second ready-made answer, and
+        # that answer is recorded against exactly that question.
+        session.send(DOWN)
+        session.send("\r")
+        first = session.wait_for(
+            lambda shown: "answer taken:" in self.flat(shown)
+            and "2 of 2 · 0 still waiting" in self.flat(shown),
+            "the answered question did not leave the list",
+        )
+        self.assertEqual(
+            self.decisions(),
+            [{"question": "q-waiting", "selected": ["9090"], "text": ""}],
+            "the picked answer did not reach the question that asked it",
+        )
+        remaining = self.flat(first)
+        self.assertNotIn("8080 — the default port", remaining)
+        self.assertNotIn("9090 — a second service", remaining)
+        self.assertIn("which host should it bind to?", remaining)
+        self.assertIn("your own answer: (type it here)", remaining)
+
+        # The other one is answered with the owner's own words, and only that
+        # question receives them.
+        session.send("the host my colleague uses")
+        typed = session.wait_for(
+            lambda shown: "your own answer: the host my colleague uses"
+            in self.flat(shown),
+            "the words typed for the question were not shown in it",
+        )
+        self.assertEqual(
+            self.decisions(),
+            [{"question": "q-waiting", "selected": ["9090"], "text": ""}],
+            "typing alone delivered an answer",
+        )
+        session.send("\r")
+        session.wait_for(
+            lambda shown: len(self.decisions()) == 2,
+            "the typed answer never reached the engine's question record",
+        )
+        self.assertEqual(
+            self.decisions()[1],
+            {
+                "question": "q-waiting",
+                "selected": [],
+                "text": "the host my colleague uses",
+            },
+            "the typed answer was not recorded against the question it was "
+            "typed for",
+        )
+        self.assertIn("which host should it bind to?", self.flat(typed))
+        session.wait_for(
+            lambda shown: "question from the agent" not in self.flat(shown),
+            "an answered question stayed on the screen",
+        )
+
+        session.type_line("exit")
+        self.assertEqual(session.wait(), 0)
+        self.leaves_the_terminal_as_it_found_it(session)
+
+    def test_the_checks_the_engine_keeps_are_marked_together_with_typed_words(
+        self,
+    ) -> None:
+        """A question kept by the engine accepts several marked answers."""
+        session = self.start_session(self.workplace)
+        session.type_line("leave the checks with the engine")
+        session.wait_for(
+            lambda shown: all(
+                fragment in self.flat(shown)
+                for fragment in (
+                    "which checks should run?",
+                    "several answers allowed",
+                    screen.QUESTION_UNCHECKED + "Lint",
+                    screen.QUESTION_UNCHECKED + "Unit tests",
+                    screen.QUESTION_UNCHECKED + "End-to-end tests",
+                    "your own answer: (type it here)",
+                )
+            ),
+            "the multi-answer question the engine keeps was never shown",
+        )
+
+        session.send(TAB)
+        session.wait_for(
+            lambda shown: screen.QUESTION_CHECKED + "Lint" in self.flat(shown),
+            "the first entry was not marked",
+        )
+        session.send(DOWN)
+        session.send(TAB)
+        session.wait_for(
+            lambda shown: screen.QUESTION_CHECKED + "Lint" in self.flat(shown)
+            and screen.QUESTION_CHECKED + "Unit tests" in self.flat(shown)
+            and screen.QUESTION_UNCHECKED + "End-to-end tests" in self.flat(shown),
+            "the entries were not marked together",
+        )
+        session.send("and the audit too")
+        session.wait_for(
+            lambda shown: "your own answer: and the audit too" in self.flat(shown),
+            "the free-text answer was not offered beside the marked entries",
+        )
+        self.assertEqual(self.decisions(), [], "typing alone delivered an answer")
+
+        session.send("\r")
+        session.wait_for(
+            lambda shown: len(self.decisions()) == 1,
+            "the marked entries never reached the engine's question record",
+        )
+        self.assertEqual(
+            self.decisions(),
+            [
+                {
+                    "question": "q-waiting-checks",
+                    "selected": ["lint", "unit"],
+                    "text": "and the audit too",
+                }
+            ],
+            "the delivered answer was not exactly the marked entries and the "
+            "typed words",
+        )
+
+        session.type_line("exit")
+        self.assertEqual(session.wait(), 0)
+        self.leaves_the_terminal_as_it_found_it(session)
+
     def test_the_project_modes_show_one_projects_messages_or_every_message(
         self,
     ) -> None:
@@ -1691,6 +1855,17 @@ class WholeSessionProofTest(InstalledCase):
         self.assertNotIn("project: acme", self.flat(everything))
         # The project the engine is working on is not adopted from its answer.
         self.assertNotIn("engine-work", self.flat(everything))
+        # The daemon starts working two different projects while this session is
+        # open: both of them are reported, and no project is adopted from them.
+        plain.type_line("start the new work")
+        started = plain.wait_for(
+            lambda shown: "acme-1" in self.flat(shown) and "beta-1" in self.flat(shown),
+            "the work of two projects started while the session was open never "
+            "appeared",
+        )
+        self.assertIn("project: none (no project is set)", self.flat(started))
+        self.assertIn("no project selected", self.flat(started))
+        self.assertNotIn("project: acme", self.flat(started))
         plain.type_line("exit")
         self.assertEqual(plain.wait(), 0)
         self.leaves_the_terminal_as_it_found_it(plain)

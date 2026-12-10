@@ -76,8 +76,14 @@ TASKS_OF = {SELECTED: SELECTED_TASKS}
 
 # The commands that take a project key, as the recorded engine contract says.
 PROJECT_COMMANDS = frozenset(
-    ["say", "status", "tasks", "task", "plan", "session", "use"]
+    ["say", "status", "tasks", "task", "plan", "session", "use", "answer"]
 )
+
+# Where the engine keeps the questions it is waiting for, and the projects the
+# daemon reports: state that survives the request which asked, so a question is
+# shown and answered with no request in flight.
+QUESTIONS = os.environ.get("DELIVERY_QUESTIONS") or ""
+PROJECTS = os.environ.get("DELIVERY_PROJECTS") or ""
 
 # What a resume answers, and what it states when the engine refuses it.
 RESUMED = "The work is resumed."
@@ -156,6 +162,84 @@ def record(name, payload):
     with open(path, "a", encoding="utf-8") as handle:
         handle.write(json.dumps(payload, ensure_ascii=False) + "\n")
         handle.flush()
+
+
+def load(path):
+    """A state file the engine keeps, or nothing when it holds nothing yet."""
+    if not path:
+        return []
+    try:
+        with open(path, encoding="utf-8") as handle:
+            loaded = json.load(handle)
+    except (OSError, ValueError):
+        return []
+    return loaded if isinstance(loaded, list) else []
+
+
+def save(path, value):
+    """Keep a state file the engine reports again later."""
+    if not path:
+        return
+    temporary = path + ".tmp"
+    with open(temporary, "w", encoding="utf-8") as handle:
+        json.dump(value, handle, ensure_ascii=False)
+    os.replace(temporary, path)
+
+
+def pending_questions():
+    """The questions the engine still waits for, in the order they were asked."""
+    return [
+        dict(question)
+        for question in load(QUESTIONS)
+        if str(question.get("state") or "pending") == "pending"
+    ]
+
+
+def keep_question(question):
+    """Keep one question in the engine's own record, with its own project."""
+    questions = load(QUESTIONS)
+    questions.append(question)
+    save(QUESTIONS, questions)
+
+
+def answer_question(argv):
+    """Record one answer the owner gave, on the question it was given for."""
+    identifier = value_of(argv, "--question")
+    selected = [
+        argv[index + 1]
+        for index, argument in enumerate(argv)
+        if argument == "--option" and index + 1 < len(argv)
+    ]
+    text = value_of(argv, "--text")
+    known = [
+        question
+        for question in load(QUESTIONS)
+        if str(question.get("id") or "") == identifier
+        and str(question.get("state") or "pending") == "pending"
+    ]
+    if not known:
+        message = "no question with id %s" % (identifier or "(empty)")
+        sys.stderr.write("forgel answer: " + message + "\n")
+        sys.stderr.flush()
+        emit({"ok": False, "kind": "answer", "text": "", "error": message}, 1)
+    answer = {"question": identifier, "selected": selected, "text": text}
+    record("DELIVERY_ANSWER_LOG", answer)
+    questions = load(QUESTIONS)
+    for question in questions:
+        if question is known[0] or (
+            str(question.get("id") or "") == identifier
+            and str(question.get("state") or "pending") == "pending"
+        ):
+            question["state"] = "answered"
+            break
+    save(QUESTIONS, questions)
+    emit(
+        {
+            "ok": True,
+            "kind": "answer",
+            "text": "The answer to %s is recorded." % identifier,
+        }
+    )
 
 
 def value_of(argv, name):
@@ -506,6 +590,72 @@ def report_the_news():
     emit({"kind": "text", "text": "a message of no project"})
 
 
+def leave_the_questions_with_the_engine():
+    """Two questions the request leaves in the engine's own record.
+
+    The request is over once it has asked them, and the engine keeps them: the
+    client shows them from the state it reads and answers them with the engine's
+    own answer command, naming the question each answer belongs to.
+    """
+    for text, options in (
+        (
+            "which port should it listen on?",
+            [
+                {"id": "8080", "label": "8080", "description": "the default port"},
+                {"id": "9090", "label": "9090", "description": "a second service"},
+            ],
+        ),
+        (
+            "which host should it bind to?",
+            [
+                {"id": "localhost", "label": "localhost", "description": "this machine only"},
+                {"id": "any", "label": "0.0.0.0", "description": "every interface"},
+            ],
+        ),
+    ):
+        keep_question(
+            {
+                "project": SELECTED,
+                "id": "q-waiting",
+                "question": text,
+                "options": options,
+                "state": "pending",
+            }
+        )
+    emit({"kind": "text", "text": "The work waits for your two decisions."})
+
+
+def leave_the_checks_with_the_engine():
+    """One question that accepts several answers, kept in the engine's record."""
+    keep_question(
+        {
+            "project": SELECTED,
+            "id": "q-waiting-checks",
+            "question": "which checks should run?",
+            "multiple": True,
+            "state": "pending",
+            "options": [
+                {"id": "lint", "label": "Lint"},
+                {"id": "unit", "label": "Unit tests"},
+                {"id": "e2e", "label": "End-to-end tests"},
+            ],
+        }
+    )
+    emit({"kind": "text", "text": "The checks wait for your decision."})
+
+
+def start_the_new_work():
+    """Two projects the daemon starts working while the session is open."""
+    save(
+        PROJECTS,
+        [
+            {"id": "acme-1", "name": "acme", "state": "task pending"},
+            {"id": "beta-1", "name": "beta", "state": "task pending"},
+        ],
+    )
+    emit({"kind": "text", "text": "Two projects have new work."})
+
+
 def run_the_release():
     """A release whose stage advances while the request is open."""
     for stage in ("audit", "finalize", "publish"):
@@ -597,6 +747,12 @@ def answer(argv):
         ask_and_hold_the_answer()
     elif "report the news" in message:
         report_the_news()
+    elif "leave the questions with the engine" in message:
+        leave_the_questions_with_the_engine()
+    elif "leave the checks with the engine" in message:
+        leave_the_checks_with_the_engine()
+    elif "start the new work" in message:
+        start_the_new_work()
     elif "run the release" in message:
         run_the_release()
     elif "move the work" in message:
@@ -641,6 +797,34 @@ def main(argv):
         usage_error(command, "--project")
     if command == "tasks":
         emit({"ok": True, "tasks": published().get("tasks") or TASKS_OF.get(project, TASKS)})
+        return
+    if command == "session":
+        emit(
+            {
+                "ok": True,
+                "kind": "session",
+                "text": "Session local selects %s." % (project or "no project"),
+                "session": "local",
+                "project": {"id": project, "name": project} if project else None,
+                "questions": pending_questions(),
+            }
+        )
+        return
+    if command == "projects":
+        entries = load(PROJECTS)
+        lines = ["Projects: %d" % len(entries)]
+        lines.extend("* %s  %s" % (entry["id"], entry["name"]) for entry in entries)
+        emit(
+            {
+                "ok": True,
+                "kind": "projects",
+                "text": "\n".join(lines),
+                "projects": entries,
+            }
+        )
+        return
+    if command == "answer":
+        answer_question(argv)
         return
     if command == "status":
         release = dict(RELEASE)

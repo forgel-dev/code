@@ -3235,6 +3235,11 @@ def question_input(question: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     return {"choice": 0 if options else -1, "checked": [], "text": "", "required": False}
 
 
+# The owner a question reported to the session takes when the caller names none:
+# the request running at that moment, which is the one that asked it.
+_OWNER = object()
+
+
 class InteractiveSession:
     """One continuous conversation with the engine's project agent.
 
@@ -3351,7 +3356,18 @@ class InteractiveSession:
         self.answered_questions: set = set()
         self.questions_answered = 0
         self.question_owners: Dict[Any, Any] = {}
+        # The project each question was reported for, so an answer given to a
+        # question the engine keeps in its own state reaches it with that key.
+        self.question_projects: Dict[Any, Optional[str]] = {}
+        # The questions the engine's own state reported, and the ones the last
+        # read found: a question the engine no longer waits for stops being
+        # shown, while one a request is still answering keeps its place.
+        self.state_question_keys: set = set()
         self.question_lock = threading.RLock()
+        # The messages the daemon reported about every project, shown with no
+        # project set, and the ones already shown, so none is written twice.
+        self.daemon_messages: List[str] = []
+        self.daemon_seen: set = set()
         # Whether the engine answered a supported version. A session opened on
         # an engine that could not be confirmed still runs: the failure is
         # stated in the session, and every later request retries the
@@ -3808,8 +3824,19 @@ class InteractiveSession:
         else:
             self.keep_question(data)
 
-    def keep_question(self, data: Dict[str, Any]) -> bool:
-        """Show one pending question, and never ask one already answered again."""
+    def keep_question(
+        self,
+        data: Dict[str, Any],
+        owner: Any = _OWNER,
+        project: Optional[str] = None,
+    ) -> bool:
+        """Show one pending question, and never ask one already answered again.
+
+        ``owner`` is the request that asked it; a question the engine's own
+        state reported has none, and is delivered with the engine's answer
+        command on the project it was reported for.
+        """
+        asked_by = self.worker if owner is _OWNER else owner
         shown = dict(data)
         shown["state"] = stream.QUESTION_PENDING
         key = question_key(shown)
@@ -3821,14 +3848,61 @@ class InteractiveSession:
                     # The same question reported again keeps the answer the
                     # owner is already giving to it.
                     self.questions[position] = shown
-                    if self.question_owners.get(key) is None:
-                        self.question_owners[key] = self.worker
+                    if self.question_owners.get(key) is None and asked_by is not None:
+                        self.question_owners[key] = asked_by
                     return True
             self.questions.append(shown)
-            self.question_owners[key] = self.worker
+            self.question_owners[key] = asked_by
+            self.question_projects[key] = project
             if len(self.questions) == 1:
                 self.question_input = question_input(shown)
             return True
+
+    def collect_questions(
+        self, answer: Any, project: Optional[str] = None
+    ) -> set:
+        """Show the pending questions one engine answer reports, and name them.
+
+        The engine keeps the questions it waits for in the state it reports, so
+        a question asked while the owner was away is still shown when that state
+        is read. Each question keeps the project it was reported for, so the
+        answer given to it is delivered there.
+        """
+        keys = set()
+        for question in stream.questions_in(answer):
+            if question.get("state") != stream.QUESTION_PENDING:
+                continue
+            if self.keep_question(question, owner=None, project=project):
+                keys.add(question_key(question))
+        return keys
+
+    def settle_state_questions(self, reported: set) -> bool:
+        """Stop showing the questions the engine's state no longer reports.
+
+        Only a question no request is answering is dropped: a question a
+        running request still waits for stays where it is, and a question the
+        owner already answered is never shown again.
+        """
+        dropped = False
+        with self.question_lock:
+            before = self.questions[0] if self.questions else None
+            known = self.state_question_keys - reported
+            if known:
+                kept = []
+                for item in self.questions:
+                    key = question_key(item)
+                    if key in known and self.question_owners.get(key) is None:
+                        self.question_owners.pop(key, None)
+                        self.question_projects.pop(key, None)
+                        dropped = True
+                        continue
+                    kept.append(item)
+                self.questions = kept
+            self.state_question_keys = set(reported)
+            after = self.questions[0] if self.questions else None
+            if after is not before:
+                self.question_input = question_input(after)
+        return dropped
 
     def question_owner(self, question: Optional[Dict[str, Any]]) -> Any:
         """The request that asked one question, or ``None`` when it is not known."""
@@ -3836,6 +3910,13 @@ class InteractiveSession:
             return None
         with self.question_lock:
             return self.question_owners.get(question_key(question))
+
+    def question_project(self, question: Optional[Dict[str, Any]]) -> Optional[str]:
+        """The project one question was reported for, when it names one."""
+        if question is None:
+            return None
+        with self.question_lock:
+            return self.question_projects.get(question_key(question)) or self.project
 
     def runner_waits(self, runner: Any) -> bool:
         """Whether a question the request ``runner`` asked still waits for the owner."""
@@ -3861,6 +3942,7 @@ class InteractiveSession:
                 if not dropped and question_over(item, identifier, text, options):
                     dropped = True
                     self.question_owners.pop(question_key(item), None)
+                    self.question_projects.pop(question_key(item), None)
                     continue
                 kept.append(item)
             if not dropped:
@@ -3889,6 +3971,7 @@ class InteractiveSession:
                     kept.append(item)
             self.questions = kept
             self.question_owners.pop(key, None)
+            self.question_projects.pop(key, None)
             after = kept[0] if kept else None
             if after is not before:
                 self.question_input = question_input(after)
@@ -3901,6 +3984,8 @@ class InteractiveSession:
             self.questions_answered = 0
             self.answered_questions = set()
             self.question_owners = {}
+            self.question_projects = {}
+            self.state_question_keys = set()
             self.question_input = question_input(None)
         return had
 
@@ -4088,9 +4173,13 @@ class InteractiveSession:
         runner = self.question_owner(question)
         delivered = runner is not None and runner.answer(answer)
         if not delivered:
+            # The request that asked it may be over: the engine keeps the
+            # question in its own state, so the answer is recorded there.
+            delivered = self.answer_in_engine(question, selected, text)
+        if not delivered:
             # Nothing is reported as an accepted answer and the question keeps
             # its place: the answer given so far stays with it, so the owner may
-            # give it again once the request that asked it can hear it.
+            # give it again once it can be delivered.
             self.sync_work()
             self.notice(_message("question_undelivered", self.lang), masked=False)
             return
@@ -4110,6 +4199,38 @@ class InteractiveSession:
             ),
             masked=False,
         )
+
+    def answer_in_engine(
+        self,
+        question: Dict[str, Any],
+        selected: Sequence[str],
+        text: str,
+    ) -> bool:
+        """Record one answer in the engine's own question record.
+
+        The engine answers a question by its own identifier, with the options
+        that were picked out of the ones it offered and the words that were
+        typed, on the project the question belongs to. An engine that refuses
+        the answer, or a question that names no identifier to answer, delivers
+        nothing.
+        """
+        identifier = str(question.get("id") or "")
+        if not identifier:
+            return False
+        if not self.confirm_engine():
+            return False
+        argv = commands.build(
+            "answer",
+            project=self.question_project(question),
+            question=identifier,
+            options=list(selected),
+            text=text,
+        )
+        try:
+            payload = self.engine.run(argv)
+        except EngineError:
+            return False
+        return payload.get("ok") is not False
 
     def answer_text(
         self, question: Dict[str, Any], selected: Sequence[str], text: str
@@ -4294,14 +4415,43 @@ class InteractiveSession:
         selected, a plain statement that there is none, naming no task at all.
         """
         with self.state_lock:
-            tasks = self.engine.run(self.command("tasks"))
-            status = self.engine.run(self.command("status"))
+            reported: set = set()
+            reports: List[str] = []
+            if self.project:
+                tasks = self.engine.run(self.command("tasks"))
+                status = self.engine.run(self.command("status"))
+                self.daemon_messages = []
+            else:
+                # With no project set the daemon reports every project it
+                # holds, whatever project its work belongs to.
+                reports, questions = self.read_daemon_state()
+                self.daemon_messages = reports
+                reported |= questions
+                try:
+                    tasks = self.engine.run(self.command("tasks"))
+                    status = self.engine.run(self.command("status"))
+                except EngineError:
+                    if not reports:
+                        raise
+                    tasks, status = None, None
+            reported |= self.collect_questions(tasks, self.project)
+            reported |= self.collect_questions(status, self.project)
+            reported |= self.collect_questions(self.read_session_state())
+            self.settle_state_questions(reported)
 
-        entries = task_entries(tasks)
+        entries = task_entries(tasks) if tasks is not None else []
         self.work_entries = entries
-        self.release_stage = release_stage(status)
-        release = release_text(status) or _message("release_unknown", self.lang)
-        text = [self.project_line(), _message("tasks", self.lang)]
+        self.release_stage = release_stage(status) if status is not None else None
+        if status is None:
+            release = _message("release_unknown", self.lang)
+        else:
+            release = release_text(status) or _message("release_unknown", self.lang)
+        text = [self.project_line()]
+        if not self.project:
+            # Every message the daemon reports appears, whatever project the
+            # work it names belongs to, and no project is taken for this one.
+            text.extend(self.daemon_messages)
+        text.append(_message("tasks", self.lang))
         if entries:
             text.extend(task_line(entry) for entry in entries)
         else:
@@ -4312,6 +4462,52 @@ class InteractiveSession:
         journal.append(_message("release", self.lang) % release)
         section = self.section_lines()
         return text, journal, section
+
+    def read_session_state(self) -> Optional[Dict[str, Any]]:
+        """Read the session state the engine reports, or nothing when it will not.
+
+        The state is read without a project key: asking about a project would
+        select it in the engine's session, and reading a question must change
+        nothing.
+        """
+        try:
+            return self.engine.run(["session"])
+        except EngineError:
+            return None
+
+    def read_daemon_state(self) -> Tuple[List[str], set]:
+        """Read what the daemon reports about every project, with none set.
+
+        The daemon names every project it holds and the state each of them is
+        in, so the session shows the work of all of them without taking any of
+        them for its own. A question the daemon is waiting for is shown as well,
+        and an engine that cannot answer leaves the report empty rather than
+        filling it in.
+        """
+        reports: List[str] = []
+        questions: set = set()
+        try:
+            listing = self.engine.run(["projects"])
+        except EngineError:
+            return reports, questions
+        questions |= self.collect_questions(listing)
+        entries = [entry for entry in listing.get("projects") or [] if entry]
+        if not entries:
+            # A daemon holding no work of any project has nothing to report:
+            # the session states that it is on no project and names no work.
+            return reports, questions
+        message = " ".join(str(listing.get("text") or "").split())
+        if message:
+            reports.append(message)
+        return reports, questions
+
+    def show_daemon_messages(self) -> None:
+        """Write each message the daemon reported, once, as it is reported."""
+        for message in self.daemon_messages:
+            if message in self.daemon_seen:
+                continue
+            self.daemon_seen.add(message)
+            self.notice(redact(message), masked=False)
 
     def section_lines(self) -> List[str]:
         """The working-state section for the work the session last read.
@@ -4475,6 +4671,9 @@ class InteractiveSession:
             # the session gave back is not drawn on again.
             return
         self.show_state(*snapshot)
+        # With no project set the daemon reports the work of every project: each
+        # message it reports appears once, in the order it reports them.
+        self.show_daemon_messages()
 
     def read_state_beside_input(self) -> None:
         """Read the state of the session's first moment beside the input.
@@ -5022,7 +5221,9 @@ class InteractiveSession:
         self._use_language(str(intent.get("lang") or self.lang))
         self.active = True
         self.forget_proposal()
-        self.clear_questions()
+        # A question still waiting for the owner keeps its place while the next
+        # request starts: the owner may be answering it as that request is sent,
+        # and it is never dropped without a decision.
         # The work starting now replaces what the previous one settled on.
         self.running_task = None
         self.work_outcome = None

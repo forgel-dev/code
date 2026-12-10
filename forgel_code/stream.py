@@ -505,6 +505,65 @@ def _question_set(entries: Any, state: str = "") -> List[Dict[str, Any]]:
     return questions
 
 
+# The fields that make an object a question rather than any other report that
+# carries an identifier and some text: its own asked words, or its ready-made
+# answers.
+QUESTION_MARKS = ("question", "prompt", "ask")
+
+
+def _question_marked(payload: Dict[str, Any]) -> bool:
+    """Whether an object of an engine answer reports a question at all."""
+    for name in QUESTION_MARKS:
+        value = payload.get(name)
+        if isinstance(value, str) and value.strip():
+            return True
+    return bool(_question_options(_first(payload, QUESTION_OPTION_FIELDS)))
+
+
+def questions_in(answer: Any) -> List[Dict[str, Any]]:
+    """The pending questions one engine answer reports, wherever it carries them.
+
+    The engine keeps the questions it waits for in the state it reports, so the
+    client reads them from that state as well as from the events of a request.
+    An object of the answer is a question when it carries either the words it
+    asks or its ready-made answers together with its own state: nothing else an
+    answer holds is taken for one.
+    """
+    found: List[Dict[str, Any]] = []
+    seen = set()
+
+    def keep(payload: Dict[str, Any]) -> bool:
+        if not _question_marked(payload):
+            return False
+        data = _question_data(_question_own(payload))
+        if data is None:
+            return True
+        if data.get("state") != QUESTION_PENDING:
+            # An answered or a withdrawn question is not one the owner can
+            # still decide, so it is not read from the state.
+            return True
+        identity = (data.get("id"), data.get("text"), tuple(
+            option.get("id") for option in data.get("options") or []
+        ))
+        if identity not in seen:
+            seen.add(identity)
+            found.append(data)
+        return True
+
+    def walk(value: Any) -> None:
+        if isinstance(value, dict):
+            if keep(value):
+                return
+            for item in value.values():
+                walk(item)
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                walk(item)
+
+    walk(answer)
+    return found
+
+
 def _question_event(payload: Dict[str, Any]) -> Optional[Event]:
     """The question, or the questions, the agent puts to the owner."""
     asked = _question_set(

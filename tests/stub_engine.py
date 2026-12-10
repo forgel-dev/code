@@ -26,6 +26,7 @@ COMMANDS = {
     "history",
     "projects",
     "session",
+    "answer",
     "accept",
     "rework",
 }
@@ -37,7 +38,7 @@ ENGINE = {"name": "forgel-stub"}
 # The engine refuses the option for every other command, so the stand-in does
 # too: a request that carries it is a usage error with no answer object.
 PROJECT_COMMANDS = frozenset(
-    ["say", "status", "tasks", "task", "plan", "session", "use"]
+    ["say", "status", "tasks", "task", "plan", "session", "use", "answer"]
 )
 
 VERSION = os.environ.get("FORGEL_STUB_VERSION", "0.1.0")

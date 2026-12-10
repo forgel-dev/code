@@ -593,7 +593,7 @@ class ScreenTest(PlaceCase):
         switched = [call for call in calls if call[:2] == ["use", "other"]]
         self.assertTrue(switched, calls)
         after = calls[calls.index(switched[0]) + 1:]
-        asked = [call for call in after if call[:1] == ["session"]]
+        asked = [call for call in after if call[:1] in (["project-for"], ["active"])]
         self.assertEqual(
             asked,
             [],

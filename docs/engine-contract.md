@@ -142,8 +142,9 @@ instead of mistaking the engine an earlier run placed for an absent one.
 ## 6. The project a request acts on
 
 A request that acts on one project names its key as `--project <key>`. The
-engine accepts that option for `say`, `status`, `tasks`, `task`, `plan` and
-`session`; `use` takes the selected key as its own positional argument.
+engine accepts that option for `say`, `status`, `tasks`, `task`, `plan`,
+`session` and `answer`; `use` takes the selected key as its own positional
+argument.
 
 The commands that act on the installation rather than on a project — `resume`,
 `pause`, `history`, `projects`, `active`, `project-for` and `daemon` — take no
@@ -206,6 +207,18 @@ for, the project reported for a folder is the project that owns it independently
 of any earlier selection, and the project reported without a folder is the one
 whose work the engine is currently advancing. Not guaranteed: the text of the
 answer, or the fields the project object carries beyond its key and its name.
+
+`forgel projects --json` asks what the daemon holds without naming any project.
+Its answer carries the projects it holds in the top-level `projects` field, each
+at least its key in `id`, its name in `name` and the state its work is in, and
+states them in its `text` as well. Reading it selects nothing and changes
+nothing; a session on no project shows that report so the work of every project
+appears unfiltered.
+
+`forgel session --json` reports the owner's session: the project it selects and
+the questions the engine still waits for. Reading that answer without a project
+key changes nothing; naming a project with `--project` selects it, so the client
+reads the session state without one.
 
 ## 8. The events of one request
 
@@ -306,13 +319,15 @@ carrying no file is no proposal: the client shows no diff and asks nothing.
     other state is a withdrawal.
 
   The client displays a question while the engine reports it as pending and
-  stops displaying it as soon as it reports it answered or withdrawn. A question
-  the owner never answered keeps its place and keeps waiting, even once the
-  request that asked it has ended, so nothing the agent asked leaves the screen
-  without a decision. Every question is offered with a free-text answer beside
-  its ready-made options. A question that names neither its own text nor any
-  option is no question: the client shows nothing and asks nothing. The order in
-  which the question events arrive is the order in which the questions were
+  stops displaying it as soon as it reports it answered or withdrawn. The engine
+  also keeps the questions it waits for in the state it reports, so a question
+  asked while no request runs is read from that state and shown the same way. A
+  question the owner never answered keeps its place and keeps waiting, even once
+  the request that asked it has ended, so nothing the agent asked leaves the
+  screen without a decision. Every question is offered with a free-text answer
+  beside its ready-made options. A question that names neither its own text nor
+  any option is no question: the client shows nothing and asks nothing. The order
+  in which the question events arrive is the order in which the questions were
   asked.
 
   Permitted, not guaranteed — the client accepts these, the engine does not
@@ -407,6 +422,28 @@ while its question waits, so the client neither ends it nor stops reading it and
 the decision reaches it as it would have before the closing answer. Leaving a
 question unanswered sends no answer at all — the client stops the request
 instead.
+
+A question the engine keeps in its own state after the request that asked it has
+ended is answered with the engine's own answer command, which records the
+decision against the question it names and continues the work that waits for it:
+
+```sh
+forgel answer --project <key> --question <id> --option <option> --text <words>
+```
+
+- `--question` repeats the identifier the question carried; an answer is only
+  recorded against a question the engine still reports as pending, and an
+  identifier the engine does not wait for is refused;
+- `--option` is given once for each option the owner chose, by the identifier
+  the option carried, and is absent when the owner typed an answer instead of
+  choosing one;
+- `--text` is the owner's typed answer, and is absent when none was typed;
+- the answer is the usual envelope: `ok` true when the decision was recorded,
+  and `ok` false with the engine's reason when it was not.
+
+The client never invents a question and never answers one on the owner's
+behalf: an answer is recorded only from the owner's own pick or typed words, and
+a question the engine does not report as pending any more stops being shown.
 
 ## 12. Nothing else
 

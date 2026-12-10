@@ -1196,8 +1196,26 @@ class Composition:
             )
         )
         for waiting in questions[1:]:
+            # Every waiting question keeps its own words, its own ready-made
+            # answers and the answer the owner may type instead, so the list
+            # never leaves a decision to be guessed from its title alone.
             text = str(waiting.get("text") or "")
             lines.extend(plain_lines(QUESTION_WAIT + text, width))
+            several = bool(waiting.get("multiple"))
+            for option in waiting.get("options") or []:
+                mark = QUESTION_WAIT + (QUESTION_UNCHECKED if several else "")
+                row = mark + str(option.get("label") or "")
+                description = str(option.get("description") or "")
+                if description:
+                    row += QUESTION_DETAIL + description
+                lines.extend(plain_lines(row, width))
+            lines.extend(
+                plain_lines(
+                    QUESTION_HINT
+                    + labels["question_free"] % labels["question_free_empty"],
+                    width,
+                )
+            )
         return self.region_lines(WORK_REGION, lines)
 
     def suggestion_lines(self, width: int) -> List[str]:

@@ -23,6 +23,7 @@ PROJECT_SCOPED = frozenset(
         "task",
         "plan",
         "session",
+        "answer",
     ]
 )
 
@@ -53,6 +54,8 @@ def build(
     goal: Optional[str] = None,
     milestone: Optional[str] = None,
     key: Optional[str] = None,
+    question: Optional[str] = None,
+    options: Optional[List[str]] = None,
 ) -> List[str]:
     """The engine argv for one client intent.
 
@@ -62,6 +65,18 @@ def build(
         # The engine reserves its positional for the project key; the phrase
         # travels in --text so the two cannot consume each other.
         return _scoped("say", ["say", "--text", text or ""], project)
+    if command == "answer":
+        # One answer, on the engine's own record: the question it belongs to,
+        # the options picked out of the ones it offered, and the owner's words.
+        argv = ["answer"]
+        if question:
+            argv.extend(["--question", str(question)])
+        for option in options or []:
+            argv.extend(["--option", str(option)])
+        answer_text = (text or "").strip()
+        if answer_text:
+            argv.extend(["--text", answer_text])
+        return _scoped("answer", argv, project)
     if command == "task":
         # The engine reads tasks through its list command; the client picks the
         # requested one out of that machine-readable answer.

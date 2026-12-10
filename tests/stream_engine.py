@@ -18,6 +18,11 @@ import time
 
 VERSION = os.environ.get("STREAM_VERSION", "0.1.1")
 
+# Where the engine keeps the questions it still waits for. They survive the
+# request that asked them, so a question is shown and answered with no request
+# in flight.
+QUESTIONS = os.environ.get("STREAM_QUESTIONS") or ""
+
 TASKS = [
     {"id": "t-1", "state": "ready", "title": "add a login screen"},
     {"id": "t-2", "state": "done", "title": "write the docs"},
@@ -57,6 +62,51 @@ def steps():
     except (OSError, ValueError):
         return []
     return loaded if isinstance(loaded, list) else []
+
+
+def kept_questions():
+    """The questions the engine still waits for, in the order they were asked."""
+    if not QUESTIONS:
+        return []
+    try:
+        with open(QUESTIONS, encoding="utf-8") as handle:
+            loaded = json.load(handle)
+    except (OSError, ValueError):
+        return []
+    return [question for question in loaded if question.get("state", "pending") == "pending"]
+
+
+def record_answer(argv):
+    """Record one answer against the question it was given for."""
+    identifier = value_of(argv, "--question")
+    selected = [
+        argv[index + 1]
+        for index, argument in enumerate(argv)
+        if argument == "--option" and index + 1 < len(argv)
+    ]
+    text = value_of(argv, "--text")
+    known = [q for q in kept_questions() if str(q.get("id") or "") == identifier]
+    if not known:
+        message = "no question with id %s" % (identifier or "(empty)")
+        sys.stderr.write("forgel answer: " + message + "\n")
+        sys.stderr.flush()
+        emit({"ok": False, "kind": "answer", "text": "", "error": message}, 1)
+    record(
+        os.environ.get("STREAM_ANSWER_LOG"),
+        {"question": identifier, "selected": selected, "text": text},
+    )
+    if QUESTIONS:
+        with open(QUESTIONS, encoding="utf-8") as handle:
+            loaded = json.load(handle)
+        for question in loaded:
+            if question.get("state", "pending") == "pending" and str(
+                question.get("id") or ""
+            ) == identifier:
+                question["state"] = "answered"
+                break
+        with open(QUESTIONS, "w", encoding="utf-8") as handle:
+            json.dump(loaded, handle)
+    emit({"ok": True, "kind": "answer", "text": "The answer is recorded."})
 
 
 def answer(argv):
@@ -119,9 +169,30 @@ def main(argv):
     if command == "status":
         emit({"ok": True, "release": RELEASE})
         return
+    if command == "session":
+        emit(
+            {
+                "ok": True,
+                "kind": "session",
+                "text": "Session local reports its waiting questions.",
+                "session": "local",
+                "questions": kept_questions(),
+            }
+        )
+        return
+    if command == "answer":
+        record_answer(argv)
+        return
     if command == "say":
         answer(argv)
         return
+    if command == "answer":
+        # This stand-in keeps no record of the questions it asks: an answer is
+        # delivered only on the input of the request that asked it.
+        message = "no question with id %s" % (value_of(argv, "--question") or "(empty)")
+        sys.stderr.write("forgel answer: " + message + "\n")
+        sys.stderr.flush()
+        emit({"ok": False, "kind": "answer", "text": "", "error": message}, 1)
     emit({"ok": True, "command": command, "reply": "done"})
 
 

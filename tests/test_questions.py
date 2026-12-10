@@ -1151,5 +1151,165 @@ class EndingDuringQuestionTest(StreamCase):
         self.assertNotIn("I have the answer", shown)
 
 
+class KeptQuestionTest(StreamCase):
+    """A question the engine keeps in its state, with no request in flight."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.questions_path = self.home / "questions.json"
+        self.env["STREAM_QUESTIONS"] = str(self.questions_path)
+
+    def keep(self, *questions) -> None:
+        self.questions_path.write_text(json.dumps(list(questions)), encoding="utf-8")
+
+    def test_the_question_the_engine_keeps_is_shown_at_rest(self) -> None:
+        session = self.session()
+        self.keep(
+            {
+                "id": "q-1",
+                "project": "acme",
+                "question": SINGLE["question"],
+                "options": SINGLE["options"],
+                "state": "pending",
+            }
+        )
+
+        session.refresh()
+
+        shown = self.screen(session, 200)
+        self.assertIn(SINGLE["question"], shown)
+        self.assertIn("Postgres", shown)
+        self.assertIn("the managed instance", shown)
+        self.assertIn(message("question_free_empty"), shown)
+        self.assertIn(message("state_answering") % 1, shown)
+        self.assertFalse(
+            session.worker is not None and session.worker.running(),
+            "the question was only shown while a request was running",
+        )
+
+    def test_the_answer_to_a_kept_question_is_recorded_against_it(self) -> None:
+        session = self.session()
+        self.keep(
+            {
+                "id": "q-1",
+                "project": "acme",
+                "question": SINGLE["question"],
+                "options": SINGLE["options"],
+                "state": "pending",
+            }
+        )
+        session.refresh()
+
+        session.dispatch(Key("down"))
+        session.dispatch(Key("enter"))
+
+        self.assertEqual(
+            self.answers(),
+            [{"question": "q-1", "selected": ["sqlite"], "text": ""}],
+            "the answer did not reach the question the engine keeps",
+        )
+        self.assertEqual(session.pending_questions(), [])
+        self.assertIsNone(
+            session.composition.question, "the answered question stayed on the screen"
+        )
+        self.assertIn(
+            message("question_taken") % (SINGLE["question"], "SQLite"),
+            "\n".join(session.composition.conversation(200)),
+        )
+
+    def test_an_object_that_is_no_question_is_not_shown_or_asked(self) -> None:
+        session = self.session()
+        self.keep(
+            {
+                "id": "t-1",
+                "title": "open the entry point",
+                "state": "pending",
+            }
+        )
+
+        session.refresh()
+
+        self.assertEqual(session.pending_questions(), [])
+        self.assertEqual(self.answers(), [])
+
+    def test_an_engine_that_refuses_the_answer_leaves_the_question_waiting(self) -> None:
+        session = self.session()
+        self.keep(
+            {
+                "id": "q-gone",
+                "question": SINGLE["question"],
+                "options": SINGLE["options"],
+                "state": "pending",
+            }
+        )
+        session.refresh()
+        # The engine stops waiting for it between the read and the answer.
+        self.keep()
+
+        session.dispatch(Key("enter"))
+
+        self.assertEqual(self.answers(), [])
+        self.assertEqual(
+            [item["text"] for item in session.pending_questions()],
+            [SINGLE["question"]],
+            "a question whose answer could not be recorded stopped waiting",
+        )
+        self.assertIn(
+            message("question_undelivered"),
+            "\n".join(session.composition.conversation(200)),
+        )
+
+
+class StateAnswerParsingTest(unittest.TestCase):
+    """The questions one engine state answer reports, wherever it carries them."""
+
+    def test_questions_are_read_from_the_state_they_are_kept_in(self) -> None:
+        found = stream.questions_in(
+            {
+                "ok": True,
+                "kind": "session",
+                "questions": [
+                    {
+                        "id": "q-1",
+                        "question": "which database should the service use?",
+                        "options": [{"id": "sqlite", "label": "SQLite"}],
+                        "state": "pending",
+                    }
+                ],
+            }
+        )
+
+        self.assertEqual([item["id"] for item in found], ["q-1"])
+        self.assertEqual(found[0]["text"], "which database should the service use?")
+        self.assertEqual(found[0]["options"][0]["id"], "sqlite")
+
+    def test_a_nested_question_is_found_and_an_answered_one_is_skipped(self) -> None:
+        found = stream.questions_in(
+            {
+                "project": {
+                    "questions": [
+                        {"id": "q-1", "prompt": "which port?", "state": "pending"},
+                        {"id": "q-2", "prompt": "which host?", "state": "answered"},
+                    ]
+                }
+            }
+        )
+
+        self.assertEqual([item["id"] for item in found], ["q-1"])
+        self.assertEqual(found[0]["state"], stream.QUESTION_PENDING)
+
+    def test_an_object_that_merely_has_an_identifier_and_a_title_is_no_question(self) -> None:
+        found = stream.questions_in(
+            {
+                "tasks": [
+                    {"id": "t-1", "title": "open the entry point", "state": "running"},
+                    {"id": "t-2", "title": "write the docs", "message": "queued"},
+                ]
+            }
+        )
+
+        self.assertEqual(found, [])
+
+
 if __name__ == "__main__":
     unittest.main()

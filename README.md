@@ -416,7 +416,12 @@ answered in turn without leaving the session. Every answer reaches the agent as
 the answer to the question that asked it, exactly once, and the whole set is
 what the agent continues with. A request that printed its answer and is still
 reading its input for a question it asked stays open until that question is
-decided, so the decision reaches the agent after the answer as well. While a
+decided, so the decision reaches the agent after the answer as well. A question
+the engine keeps in its own state is shown the same way with no request running:
+the session reads the questions that wait from the state the engine reports, so
+a decision the agent is waiting for appears even before you send anything. The
+answer is recorded against the question it was given for, so it reaches the agent
+that asked it even when the request that asked it has ended. While a
 question is open the keyboard acts inside it, the message you already composed
 stays as it was and is sent afterwards, and the rest of the session keeps
 working: the dialog, the actions, the proposals, the working-state section and
@@ -586,7 +591,10 @@ explicit project, or it has no project at all.
   project selected in an earlier session never decides it;
 - otherwise no project is set. The screen states that plainly, every daemon
   message appears whatever project it belongs to, nothing is filtered, and
-  nothing the owner sends is attributed to any project.
+  nothing the owner sends is attributed to any project. The daemon's own report
+  of the projects it holds is shown as well, so work it starts or moves while
+  the session is open appears for every project it concerns, and none of those
+  projects becomes the session's project.
 
 The project the engine is currently working on never becomes the session's
 project, neither at start nor later, and a daemon message that names a project

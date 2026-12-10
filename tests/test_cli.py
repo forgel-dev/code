@@ -500,7 +500,9 @@ class ProjectPropagationTest(ClientTestCase):
         # scoped through the engine command it becomes.
         self.assertEqual(
             PROJECT_SCOPED,
-            frozenset(["say", "status", "tasks", "task", "plan", "session"]),
+            frozenset(
+                ["say", "status", "tasks", "task", "plan", "session", "answer"]
+            ),
         )
 
     def test_without_use_no_project_is_passed(self) -> None:
