@@ -33,10 +33,12 @@ has to see, and fails when any of them is withdrawn:
 * the agent's questions: one question shown with its prompt, its ready-made
   answers with their explanations and a free-text answer while the request that
   asked it still runs, its answer delivered to exactly that question — picked
-  from the answers or typed instead; two questions waiting at once as one
-  ordered list, each answered in turn with only its own decision delivered and
-  the other left waiting; and a question that accepts several answers with
-  entries markable together and typed words delivered beside them;
+  from the answers or typed instead; three questions waiting at once, named by
+  one identifier as an engine may name a whole set, shown as one ordered list
+  that states which one is being answered and how many still wait, each answered
+  in turn with only its own decision delivered and the others left waiting; and
+  a question that accepts several answers with entries markable together and
+  typed words delivered beside them;
 * the two project modes: with no project set every daemon message appears
   whatever project it belongs to while the session still states that no project
   is set, and with a project set — selected through the session or taken from
@@ -1305,24 +1307,25 @@ class WholeSessionProofTest(InstalledCase):
         self.leaves_the_terminal_as_it_found_it(session)
 
     def test_two_waiting_questions_are_one_list_each_answered_in_turn(self) -> None:
-        """Two questions at once, each answer delivered to its own question."""
+        """Questions asked together, each answer delivered to its own question."""
         session = self.start_session(self.workplace)
-        session.type_line("ask about the port twice")
+        session.type_line("ask about the settings")
         listed = session.wait_for(
             lambda shown: all(
                 fragment in self.flat(shown)
                 for fragment in (
                     "question from the agent",
-                    "1 of 2 · 1 still waiting",
+                    "1 of 3 · 2 still waiting",
                     "which port should it listen on?",
                     "8080 — the default port",
                     "9090 — a second service",
                     "which host should it bind to?",
+                    "which database should the service use?",
                     "your own answer: (type it here)",
                 )
             ),
-            "the two waiting questions were not shown as one list with their own "
-            "answers and a free-text answer",
+            "the questions waiting at once were not shown as one list that "
+            "names the one being answered and the ones still waiting",
         )
         self.assertTrue(
             self.open_marker.exists(),
@@ -1337,6 +1340,11 @@ class WholeSessionProofTest(InstalledCase):
             shown.index("which host should it bind to?"),
             "the waiting questions were not in the order they were asked",
         )
+        self.assertLess(
+            shown.index("which host should it bind to?"),
+            shown.index("which database should the service use?"),
+            "the waiting questions were not in the order they were asked",
+        )
 
         # The owner types the answer to the first question only.
         session.send("the port my colleague reserved")
@@ -1345,29 +1353,29 @@ class WholeSessionProofTest(InstalledCase):
             in self.flat(shown),
             "the typed answer was not shown in the question it was typed for",
         )
-        self.assertIn("1 of 2 · 1 still waiting", self.flat(typed))
+        self.assertIn("1 of 3 · 2 still waiting", self.flat(typed))
         self.assertIn("which host should it bind to?", self.flat(typed))
         self.assertEqual(self.decisions(), [], "typing alone delivered an answer")
         session.send("\r")
         first = session.wait_for(
-            lambda shown: "The port decision is the port my colleague reserved."
-            in self.flat(shown)
-            and "2 of 2 · 0 still waiting" in self.flat(shown),
-            "the second question was not shown after the first was answered",
+            lambda shown: "decision 1 (which port should it listen on?): "
+            "the port my colleague reserved." in self.flat(shown)
+            and "2 of 3 · 1 still waiting" in self.flat(shown),
+            "the questions still waiting were not shown after the first was answered",
         )
         self.assertEqual(
             self.decisions(),
             [
                 {
-                    "question": "q-port",
+                    "question": "q-settings",
                     "selected": [],
                     "text": "the port my colleague reserved",
                 }
             ],
             "the typed answer did not reach exactly the question it was typed for",
         )
-        # The answered question left the screen, and the other one still waits
-        # with its own answers and its own free-text answer.
+        # The answered question left the screen, and the other two still wait
+        # with their own answers and their own free-text answer.
         self.assertNotIn("8080 — the default port", self.flat(first))
         self.assertNotIn("9090 — a second service", self.flat(first))
         self.assertNotIn(
@@ -1377,20 +1385,44 @@ class WholeSessionProofTest(InstalledCase):
         self.assertIn("0.0.0.0 — every interface", self.flat(first))
         self.assertIn("your own answer: (type it here)", self.flat(first))
 
-        # The other question is answered with its own ready-made answer.
+        # The second question is answered with its own ready-made answer; the
+        # third one waits untouched and names itself as the last.
         session.send("\r")
-        session.wait_for(
-            lambda shown: "The host decision is localhost." in self.flat(shown),
-            "the agent did not continue after both questions were answered",
-        )
-        self.assertEqual(
-            [item.get("question") for item in self.decisions()],
-            ["q-port", "q-host"],
+        second = session.wait_for(
+            lambda shown: "decision 2 (which host should it bind to?): localhost."
+            in self.flat(shown)
+            and "3 of 3 · 0 still waiting" in self.flat(shown),
+            "the last question was not shown after the second was answered",
         )
         self.assertEqual(
             self.decisions()[1],
-            {"question": "q-host", "selected": ["localhost"], "text": ""},
+            {"question": "q-settings", "selected": ["localhost"], "text": ""},
             "the picked answer did not reach the question that asked it",
+        )
+        self.assertIn("Postgres — the managed instance", self.flat(second))
+        self.assertIn("SQLite — one file beside the code", self.flat(second))
+        self.assertNotIn("0.0.0.0 — every interface", self.flat(second))
+
+        # The last question is answered with its second offered answer.
+        session.send(DOWN)
+        session.send("\r")
+        session.wait_for(
+            lambda shown: "decision 3 (which database should the service use?): "
+            "sqlite." in self.flat(shown),
+            "the agent did not continue after every question was answered",
+        )
+        self.assertEqual(
+            self.decisions(),
+            [
+                {
+                    "question": "q-settings",
+                    "selected": [],
+                    "text": "the port my colleague reserved",
+                },
+                {"question": "q-settings", "selected": ["localhost"], "text": ""},
+                {"question": "q-settings", "selected": ["sqlite"], "text": ""},
+            ],
+            "an answer reached a question it was not given for",
         )
         session.wait_for_text("state: ready for the next message")
         self.assertNotIn("question from the agent", self.flat(session.stable()))

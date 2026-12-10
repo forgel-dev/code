@@ -89,6 +89,38 @@ THREE = [
 ]
 
 
+# Three questions asked in one call, named by that call's own identifier.
+SHARED = [
+    {
+        "kind": "question",
+        "id": "q-settings",
+        "question": "which port should it listen on?",
+        "options": [
+            {"id": "8080", "label": "8080"},
+            {"id": "9090", "label": "9090"},
+        ],
+    },
+    {
+        "kind": "question",
+        "id": "q-settings",
+        "question": "which host should it bind to?",
+        "options": [
+            {"id": "localhost", "label": "localhost"},
+            {"id": "any", "label": "0.0.0.0"},
+        ],
+    },
+    {
+        "kind": "question",
+        "id": "q-settings",
+        "question": "which database should the service use?",
+        "options": [
+            {"id": "postgres", "label": "Postgres"},
+            {"id": "sqlite", "label": "SQLite"},
+        ],
+    },
+]
+
+
 def labels(lang: str = "en"):
     """The session's own wording for the screen, as the session composes it."""
     return interactive._screen_labels(lang)
@@ -176,6 +208,55 @@ class QuestionEventTest(unittest.TestCase):
         self.assertEqual(
             stream.classify(dict(SINGLE, state="withdrawn")).data["state"],
             stream.QUESTION_WITHDRAWN,
+        )
+
+    def test_a_question_may_carry_its_own_report_as_one_object(self) -> None:
+        event = stream.classify(
+            {
+                "kind": "question",
+                "id": "q-7",
+                "state": "open",
+                "question": {
+                    "prompt": "which database should the service use?",
+                    "options": [{"id": "sqlite", "label": "SQLite"}],
+                },
+            }
+        )
+
+        self.assertIsNotNone(event)
+        self.assertEqual(event.data["id"], "q-7")
+        self.assertEqual(event.data["text"], "which database should the service use?")
+        self.assertEqual(event.data["options"][0]["id"], "sqlite")
+        self.assertEqual(event.data["state"], stream.QUESTION_PENDING)
+
+    def test_questions_asked_together_are_one_event_with_each_of_them(self) -> None:
+        event = stream.classify(
+            {
+                "kind": "questions",
+                "questions": [
+                    {
+                        "id": "q-settings",
+                        "question": "which port should it listen on?",
+                        "options": [{"id": "8080", "label": "8080"}],
+                    },
+                    {
+                        "id": "q-settings",
+                        "question": "which host should it bind to?",
+                        "options": [{"id": "any", "label": "0.0.0.0"}],
+                    },
+                    {"id": "q-settings"},
+                ],
+            }
+        )
+
+        self.assertIsNotNone(event)
+        self.assertEqual(
+            [item["text"] for item in event.data["questions"]],
+            ["which port should it listen on?", "which host should it bind to?"],
+        )
+        self.assertEqual(
+            [item["state"] for item in event.data["questions"]],
+            [stream.QUESTION_PENDING, stream.QUESTION_PENDING],
         )
 
     def test_an_action_and_a_text_are_still_what_they_were(self) -> None:
@@ -437,6 +518,26 @@ class ShownQuestionTest(StreamCase):
         self.assertIn(message("question_free_empty"), shown)
         self.assertEqual(self.answers(), [])
 
+    def test_a_question_is_shown_before_the_request_that_asked_it_ends(self) -> None:
+        self.ask()
+        session = self.session()
+        session.submit("ask me something")
+        self.assertTrue(
+            wait_for(lambda: session.current_question() is not None),
+            self.screen(session),
+        )
+        # The request is still open: the question is on the screen while the
+        # engine waits for the answer, not only once the answer has ended.
+        self.assertIsNotNone(session.worker)
+        self.assertTrue(session.worker.running(), self.output())
+        self.assertIn(SINGLE["question"], self.screen(session))
+        self.assertIn("Postgres — the managed instance", self.screen(session))
+
+        # The answer lets the same request continue to its end.
+        session.dispatch(Key("enter"))
+        self.assertTrue(session.wait_for_idle(20), self.output())
+        self.assertIn("I have the answer", self.screen(session))
+
     def test_the_rest_of_the_session_keeps_working_while_the_question_waits(self) -> None:
         self.ask()
         session = self.session()
@@ -661,6 +762,153 @@ class SeveralQuestionsTest(StreamCase):
                 in self.screen(session, 200)
             ),
             self.screen(session, 200),
+        )
+
+
+class SharedIdentifierQuestionsTest(StreamCase):
+    """Questions an engine names with one identifier, each with its own answer.
+
+    An engine may ask a whole set of questions in one call and name them all with
+    that call's identifier: the session still has to keep every question in its
+    own place and deliver each answer to the one it was given for.
+    """
+
+    def asked(self) -> None:
+        self.script(
+            [{"question": payload} for payload in SHARED]
+            + [
+                {"await_answer": True},
+                {"await_answer": True},
+                {"await_answer": True},
+                {"text": "every setting is decided"},
+                {"final": {"ok": True}},
+            ]
+        )
+
+    def opened(self):
+        self.asked()
+        session = self.session()
+        session.submit("ask me three things")
+        self.assertTrue(
+            wait_for(lambda: len(session.pending_questions()) == 3),
+            self.screen(session),
+        )
+        return session
+
+    def test_they_are_all_kept_in_the_order_they_were_asked(self) -> None:
+        session = self.opened()
+
+        shown = self.screen(session, 200)
+        self.assertIn(message("question_count") % (1, 3, 2), shown)
+        self.assertLess(
+            shown.index(SHARED[0]["question"]), shown.index(SHARED[1]["question"])
+        )
+        self.assertLess(
+            shown.index(SHARED[1]["question"]), shown.index(SHARED[2]["question"])
+        )
+
+    def test_each_answer_reaches_the_question_it_was_given_for(self) -> None:
+        session = self.opened()
+
+        # The first question takes its second offered answer, the second one a
+        # typed answer instead, and the third its first offered answer.
+        session.dispatch(Key("down"))
+        session.dispatch(Key("enter"))
+        self.assertTrue(wait_for(lambda: len(self.answers()) == 1), self.output())
+        for character in "this machine only":
+            session.dispatch(Key("char", character))
+        session.dispatch(Key("enter"))
+        self.assertTrue(wait_for(lambda: len(self.answers()) == 2), self.output())
+        session.dispatch(Key("enter"))
+        self.assertTrue(wait_for(lambda: len(self.answers()) == 3), self.output())
+
+        self.assertEqual(
+            self.answers(),
+            [
+                {"question": "q-settings", "selected": ["9090"], "text": ""},
+                {
+                    "question": "q-settings",
+                    "selected": [],
+                    "text": "this machine only",
+                },
+                {"question": "q-settings", "selected": ["postgres"], "text": ""},
+            ],
+        )
+        self.assertTrue(session.wait_for_idle(20), self.output())
+        self.assertIn("every setting is decided", self.screen(session))
+        self.assertIsNone(session.composition.question)
+
+    def test_an_answered_question_leaves_the_others_in_their_order(self) -> None:
+        session = self.opened()
+
+        session.dispatch(Key("enter"))
+        self.assertTrue(wait_for(lambda: len(self.answers()) == 1), self.output())
+        self.assertTrue(
+            wait_for(
+                lambda: message("question_count") % (2, 3, 1)
+                in self.screen(session, 200)
+            ),
+            self.screen(session, 200),
+        )
+        shown = self.screen(session, 200)
+        self.assertEqual(
+            [entry["text"] for entry in session.composition.question["questions"]],
+            [SHARED[1]["question"], SHARED[2]["question"]],
+        )
+        self.assertLess(
+            shown.index(SHARED[1]["question"]), shown.index(SHARED[2]["question"])
+        )
+
+    def test_a_report_that_carries_the_whole_set_shows_each_of_its_questions(
+        self,
+    ) -> None:
+        session = self.session()
+        report = {
+            "kind": "questions",
+            "questions": [
+                {
+                    "id": payload["id"],
+                    "question": payload["question"],
+                    "options": payload["options"],
+                }
+                for payload in SHARED
+            ],
+        }
+
+        session.report_question(question(report))
+
+        self.assertEqual(
+            [item["text"] for item in session.pending_questions()],
+            [payload["question"] for payload in SHARED],
+        )
+        shown = self.screen(session, 200)
+        self.assertIn(message("question_count") % (1, 3, 2), shown)
+        self.assertIn(SHARED[0]["question"], shown)
+        self.assertIn(SHARED[2]["question"], shown)
+
+    def test_one_question_being_over_leaves_the_others_of_its_set(self) -> None:
+        session = self.session()
+        for payload in SHARED:
+            session.report_question(question(payload))
+        self.assertEqual(len(session.pending_questions()), 3)
+
+        # A report that names only the identifier is the end of the one being
+        # answered; a report that names its own question drops exactly that one.
+        session.report_question({"id": "q-settings", "state": stream.QUESTION_ANSWERED})
+        self.assertEqual(
+            [item["text"] for item in session.pending_questions()],
+            [SHARED[1]["question"], SHARED[2]["question"]],
+        )
+        session.report_question(
+            {
+                "id": "q-settings",
+                "text": SHARED[2]["question"],
+                "state": stream.QUESTION_WITHDRAWN,
+            }
+        )
+        self.assertEqual(
+            [item["text"] for item in session.pending_questions()],
+            [SHARED[1]["question"]],
         )
 
 

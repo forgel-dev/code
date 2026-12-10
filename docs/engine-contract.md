@@ -312,6 +312,23 @@ carrying no file is no proposal: the client shows no diff and asks nothing.
   client shows nothing and asks nothing. The order in which the question events
   arrive is the order in which the questions were asked.
 
+  Permitted, not guaranteed — the client accepts these, the engine does not
+  promise to produce them:
+
+  - the question's own report as one object in `question`, `ask` or `prompt`,
+    with the fields above inside it, while an identifier or a state the outer
+    report names still applies to it;
+  - several questions asked together in `questions`, `asks` or `items`, as a
+    list in the order they were asked; the client shows them as one ordered
+    list, and a state the report names applies to each question of the list
+    that names none of its own.
+
+  A question is told apart by the identifier it carries together with its own
+  text and its ready-made answers. An identifier that several questions share —
+  as a call that asks them all may give — does not make them one question: each
+  keeps its own place in the list and waits for its own answer, and each answer
+  the owner gives is delivered to the question it was given for.
+
 ## 9. The release the project state reports
 
 `forgel status --json` answers the state of the project's work, and carries the

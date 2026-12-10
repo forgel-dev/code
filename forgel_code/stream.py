@@ -101,6 +101,11 @@ REMOVED_MARKER = "-"
 # the owner and waits for the answer before it continues.
 QUESTION_KINDS = frozenset(["question", "ask", "questions", "input_request", "elicit"])
 
+# The fields a question event may carry a whole question's own report under,
+# and a set of questions asked together.
+QUESTION_OWN_FIELDS = ("question", "ask", "prompt")
+QUESTION_LIST_FIELDS = ("questions", "asks", "items")
+
 # The fields a question event may use for its identifier, its own text, its
 # ready-made options, whether it accepts several answers, and its state.
 QUESTION_ID_FIELDS = (
@@ -444,25 +449,75 @@ def _question_options(entries: Any) -> List[Dict[str, str]]:
     return [option for option in options if option is not None]
 
 
-def _question_event(payload: Dict[str, Any]) -> Optional[Event]:
-    """One question the agent puts to the owner, as the session shows it."""
-    state = _question_state(payload)
+def _question_own(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """The question's own report, when the event carries it as one object.
+
+    A question event may carry the question itself in `question`, `ask` or
+    `prompt` and its own fields inside it; the report around it still names
+    what that question report does not.
+    """
+    for name in QUESTION_OWN_FIELDS:
+        value = payload.get(name)
+        if isinstance(value, dict):
+            own = dict(value)
+            for key, item in payload.items():
+                if key not in QUESTION_OWN_FIELDS and key not in own:
+                    own[key] = item
+            return own
+    return payload
+
+
+def _question_data(payload: Dict[str, Any], state: str = "") -> Optional[Dict[str, Any]]:
+    """One question as the session keeps it, or ``None`` when nothing asks."""
+    state = state or _question_state(payload)
     identifier = _first(payload, QUESTION_ID_FIELDS)
     text = _text_of(_first(payload, QUESTION_TEXT_FIELDS))
     options = _question_options(_first(payload, QUESTION_OPTION_FIELDS))
     if state == QUESTION_PENDING and not text and not options:
         # Nothing asks the owner anything, so there is no question to show.
         return None
-    return Event(
-        QUESTION,
-        {
-            "id": _text_of(identifier) if identifier is not None else "",
-            "text": text,
-            "options": options,
-            "multiple": _question_multiple(payload),
-            "state": state,
-        },
+    return {
+        "id": _text_of(identifier) if identifier is not None else "",
+        "text": text,
+        "options": options,
+        "multiple": _question_multiple(payload),
+        "state": state,
+    }
+
+
+def _question_set(entries: Any, state: str = "") -> List[Dict[str, Any]]:
+    """The questions one event reports together, in the order it gives them."""
+    if not isinstance(entries, (list, tuple)):
+        return []
+    questions = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        own = _question_own(entry)
+        own_state = _question_state(own)
+        if own_state == QUESTION_PENDING and state != QUESTION_PENDING:
+            # A set that reports what became of the questions it asked applies
+            # to every question that names no state of its own.
+            own_state = state
+        data = _question_data(own, own_state)
+        if data is not None:
+            questions.append(data)
+    return questions
+
+
+def _question_event(payload: Dict[str, Any]) -> Optional[Event]:
+    """The question, or the questions, the agent puts to the owner."""
+    asked = _question_set(
+        _first(payload, QUESTION_LIST_FIELDS), _question_state(payload)
     )
+    if asked:
+        # Several questions asked together are shown as one list in the order
+        # they were asked.
+        return Event(QUESTION, {"questions": asked})
+    data = _question_data(_question_own(payload))
+    if data is None:
+        return None
+    return Event(QUESTION, data)
 
 
 def classify(payload: Dict[str, Any]) -> Optional[Event]:

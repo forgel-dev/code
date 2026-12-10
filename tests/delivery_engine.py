@@ -303,25 +303,26 @@ def ask_for_the_database():
     emit({"kind": "text", "text": "The database decision is %s." % described(decision)})
 
 
-def ask_about_the_port_twice():
-    """Two questions waiting at the same time, each answered in turn."""
-    emit(
-        {
-            "kind": "question",
-            "id": "q-port",
-            "question": "which port should it listen on?",
-            "options": [
+def ask_about_the_service_settings():
+    """Three questions asked in one call, under the identifier of that call.
+
+    An engine that asks several questions in one call may name them all with
+    one identifier and read one answer per question in the order it asked them,
+    so the session has to keep every question in its own place: taking the
+    latest one for the first, or the first answer for the last question, sends
+    a decision to a question that never asked for it.
+    """
+    asked = [
+        (
+            "which port should it listen on?",
+            [
                 {"id": "8080", "label": "8080", "description": "the default port"},
                 {"id": "9090", "label": "9090", "description": "a second service"},
             ],
-        }
-    )
-    emit(
-        {
-            "kind": "question",
-            "id": "q-host",
-            "question": "which host should it bind to?",
-            "options": [
+        ),
+        (
+            "which host should it bind to?",
+            [
                 {
                     "id": "localhost",
                     "label": "localhost",
@@ -333,12 +334,41 @@ def ask_about_the_port_twice():
                     "description": "every interface",
                 },
             ],
-        }
-    )
-    first = hear()
-    emit({"kind": "text", "text": "The port decision is %s." % described(first)})
-    second = hear()
-    emit({"kind": "text", "text": "The host decision is %s." % described(second)})
+        ),
+        (
+            "which database should the service use?",
+            [
+                {
+                    "id": "postgres",
+                    "label": "Postgres",
+                    "description": "the managed instance",
+                },
+                {
+                    "id": "sqlite",
+                    "label": "SQLite",
+                    "description": "one file beside the code",
+                },
+            ],
+        ),
+    ]
+    for text, options in asked:
+        emit(
+            {
+                "kind": "question",
+                "id": "q-settings",
+                "question": text,
+                "options": options,
+            }
+        )
+    for position, (text, _options) in enumerate(asked, 1):
+        decision = hear()
+        emit(
+            {
+                "kind": "text",
+                "text": "decision %d (%s): %s."
+                % (position, text, described(decision)),
+            }
+        )
 
 
 def ask_which_checks():
@@ -448,8 +478,8 @@ def answer(argv):
         change_the_notes()
     elif "ask for the database" in message:
         ask_for_the_database()
-    elif "ask about the port twice" in message:
-        ask_about_the_port_twice()
+    elif "ask about the settings" in message:
+        ask_about_the_service_settings()
     elif "ask which checks" in message:
         ask_which_checks()
     elif "report the news" in message:

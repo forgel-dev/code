@@ -3175,6 +3175,57 @@ def identity_lines(
     return fitted
 
 
+def question_key(question: Optional[Dict[str, Any]]) -> tuple:
+    """What a question is, as one value the answer to it is attached to.
+
+    A question is told apart by the identifier it carries together with what it
+    asks and the ready-made answers it offers. An engine may use one identifier
+    for a whole set of questions asked in one call, so two reports that differ
+    in their own words or in their answers are two questions: each keeps its own
+    place in the list and waits for its own answer.
+    """
+    question = question or {}
+    options = tuple(
+        (
+            str(option.get("id") or ""),
+            str(option.get("label") or ""),
+            str(option.get("description") or ""),
+        )
+        for option in question.get("options") or []
+    )
+    return (
+        str(question.get("id") or ""),
+        " ".join(str(question.get("text") or "").split()),
+        options,
+        bool(question.get("multiple")),
+    )
+
+
+def question_over(
+    question: Dict[str, Any], identifier: str, text: str, options: Sequence[Any]
+) -> bool:
+    """Whether a report of a question being over is about this question.
+
+    A report that names the question's own words picks exactly that question; an
+    identifier alone picks the first question that carries it, and a report that
+    names neither picks the question being answered.
+    """
+    if text:
+        if " ".join(str(question.get("text") or "").split()) != text:
+            return False
+        if identifier and str(question.get("id") or "") != identifier:
+            return False
+        if options:
+            return tuple(str(option.get("id") or "") for option in options) == tuple(
+                str(option.get("id") or "")
+                for option in question.get("options") or []
+            )
+        return True
+    if identifier:
+        return str(question.get("id") or "") == identifier
+    return True
+
+
 def question_input(question: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     """The answer being given to one question, as the session keeps it.
 
@@ -3291,9 +3342,10 @@ class InteractiveSession:
         self.decided = False
         # The questions the agent put and is waiting to hear about, in the order
         # it asked them, the answer being given to the first of them, the
-        # questions already answered, so none of them is ever answered twice,
-        # and how many of the set are answered, so the surface says which one it
-        # is on.
+        # questions already answered — each by what it asked and offered, so a
+        # question is never answered twice and a set that shares one identifier
+        # is never taken for one question — and how many of the set are
+        # answered, so the surface says which one it is on.
         self.questions: List[Dict[str, Any]] = []
         self.question_input = question_input(None)
         self.answered_questions: set = set()
@@ -3720,28 +3772,51 @@ class InteractiveSession:
         with self.question_lock:
             return self.questions[0] if self.questions else None
 
+    def current_input(self) -> Tuple[Optional[Dict[str, Any]], Dict[str, Any]]:
+        """The question being answered and the answer being given to it.
+
+        Both are read together, so a report that arrives while a key is acted on
+        can never make the words meant for one question the answer to another.
+        """
+        with self.question_lock:
+            question = self.questions[0] if self.questions else None
+            return question, self.question_input
+
     def report_question(self, data: Dict[str, Any]) -> None:
-        """Take one report of a question: show it while it waits, drop it once over."""
-        identifier = str(data.get("id") or "")
+        """Take one report of a question: show it while it waits, drop it once over.
+
+        A report may carry one question or a whole set of them; each question of
+        the set is taken on its own, in the order the set gives them.
+        """
+        questions = data.get("questions")
+        if isinstance(questions, (list, tuple)):
+            for question in questions:
+                self.take_question(question)
+        else:
+            self.take_question(data)
+        self.sync_work()
+        self.paint()
+
+    def take_question(self, data: Dict[str, Any]) -> None:
+        """Show one reported question while it waits, or drop it once it is over."""
         state = str(data.get("state") or stream.QUESTION_PENDING)
         if state != stream.QUESTION_PENDING:
             # An answered or a withdrawn question is no longer the owner's to
             # answer, so it stops being displayed.
-            self.forget_question(identifier)
+            self.forget_question(data)
         else:
-            self.keep_question(identifier, data)
-        self.sync_work()
-        self.paint()
+            self.keep_question(data)
 
-    def keep_question(self, identifier: str, data: Dict[str, Any]) -> bool:
+    def keep_question(self, data: Dict[str, Any]) -> bool:
         """Show one pending question, and never ask one already answered again."""
-        if identifier and identifier in self.answered_questions:
-            return False
+        shown = dict(data)
+        shown["state"] = stream.QUESTION_PENDING
+        key = question_key(shown)
         with self.question_lock:
-            shown = dict(data)
-            shown["state"] = stream.QUESTION_PENDING
+            if key in self.answered_questions:
+                return False
             for position, existing in enumerate(self.questions):
-                if self.same_question(existing, shown, identifier):
+                if question_key(existing) == key:
                     # The same question reported again keeps the answer the
                     # owner is already giving to it.
                     self.questions[position] = shown
@@ -3751,27 +3826,27 @@ class InteractiveSession:
                 self.question_input = question_input(shown)
             return True
 
-    def same_question(
-        self, existing: Dict[str, Any], shown: Dict[str, Any], identifier: str
-    ) -> bool:
-        """Whether a report is the question already pending, not a new one."""
-        if identifier:
-            return existing.get("id") == identifier
-        return not existing.get("id") and existing.get("text") == shown.get("text")
+    def forget_question(self, data: Dict[str, Any]) -> bool:
+        """Drop the question a report says is over.
 
-    def forget_question(self, identifier: str) -> bool:
-        """Drop a question the engine no longer reports as pending.
-
-        A withdrawal that names no question is the withdrawal of the one being
-        answered, which is the only one the owner could have answered.
+        A report that names what the question asks drops exactly that question.
+        A report that names only an identifier several questions share, or names
+        nothing at all, is the end of the first of them still waiting, which is
+        the one the owner could have answered.
         """
+        identifier = str(data.get("id") or "")
+        text = " ".join(str(data.get("text") or "").split())
+        options = list(data.get("options") or [])
         with self.question_lock:
             before = self.questions[0] if self.questions else None
-            if identifier:
-                kept = [item for item in self.questions if item.get("id") != identifier]
-            else:
-                kept = self.questions[1:]
-            if kept == self.questions:
+            kept: List[Dict[str, Any]] = []
+            dropped = False
+            for item in self.questions:
+                if not dropped and question_over(item, identifier, text, options):
+                    dropped = True
+                    continue
+                kept.append(item)
+            if not dropped:
                 return False
             self.questions = kept
             after = kept[0] if kept else None
@@ -3781,9 +3856,20 @@ class InteractiveSession:
 
     def drop_question(self, question: Dict[str, Any]) -> None:
         """Stop showing one question whose answer was given."""
+        key = question_key(question)
+        identifier = str(question.get("id") or "")
         with self.question_lock:
             before = self.questions[0] if self.questions else None
-            kept = [item for item in self.questions if item is not question]
+            kept = [item for item in self.questions if question_key(item) != key]
+            if len(kept) == len(self.questions):
+                # The question was reported again while it was being answered,
+                # so the one being answered is the first that names it.
+                kept, dropped = [], False
+                for item in self.questions:
+                    if not dropped and str(item.get("id") or "") == identifier:
+                        dropped = True
+                        continue
+                    kept.append(item)
             self.questions = kept
             after = kept[0] if kept else None
             if after is not before:
@@ -3870,12 +3956,11 @@ class InteractiveSession:
 
     def move_choice(self, step: int) -> None:
         """Move the highlight over the ready-made options of the question."""
-        options = list((self.current_question() or {}).get("options") or [])
+        question, state = self.current_input()
+        options = list((question or {}).get("options") or [])
         if not options:
             return
-        question = self.current_question() or {}
         with self.question_lock:
-            state = self.question_input
             choice = int(state.get("choice", -1))
             if choice < 0:
                 state["choice"] = 0
@@ -3892,9 +3977,8 @@ class InteractiveSession:
         """Add the owner's own words to the free-text form of the question."""
         if not text:
             return
-        question = self.current_question() or {}
+        question, state = self.current_input()
         with self.question_lock:
-            state = self.question_input
             state["text"] = str(state.get("text") or "") + text
             if not question.get("multiple"):
                 # A single-answer question gives one answer: words typed take
@@ -3916,11 +4000,10 @@ class InteractiveSession:
 
     def toggle_choice(self) -> None:
         """Tick or untick the option the highlight stands on."""
-        question = self.current_question() or {}
-        if not question.get("multiple"):
+        question, state = self.current_input()
+        if not question or not question.get("multiple"):
             return
         with self.question_lock:
-            state = self.question_input
             choice = int(state.get("choice", -1))
             if choice < 0:
                 return
@@ -3942,13 +4025,13 @@ class InteractiveSession:
         with the typed words. An answer with nothing chosen is never delivered;
         the surface says what is missing instead.
         """
-        question = self.current_question()
+        question, state = self.current_input()
         if question is None:
             return
         multiple = bool(question.get("multiple"))
         options = list(question.get("options") or [])
         with self.question_lock:
-            state = dict(self.question_input)
+            state = dict(state)
         text = str(state.get("text") or "").strip()
         choice = int(state.get("choice", -1))
         if multiple:
@@ -3979,10 +4062,10 @@ class InteractiveSession:
             self.sync_work()
             self.notice(_message("question_undelivered", self.lang), masked=False)
             return
-        identifier = str(question.get("id") or "")
         with self.question_lock:
-            if identifier:
-                self.answered_questions.add(identifier)
+            # The question is never asked again, even when the engine reports it
+            # once more: the key names it by its own words and answers as well.
+            self.answered_questions.add(question_key(question))
             self.questions_answered += 1
         self.sync_work()
         self.notice(
