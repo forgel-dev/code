@@ -947,11 +947,20 @@ class QuestionScopeTest(StreamCase):
         self.assertEqual(session.composer.text(), "my own message")
         self.assertEqual(self.said(), [])
         # The answer could not be delivered, and that is a failure, never a
-        # report that the answer was taken.
+        # report that the answer was taken: the question keeps its place and
+        # keeps waiting, with the answer given to it so far.
         shown = self.screen(session, 200)
         self.assertIn(message("question_undelivered"), shown)
         self.assertNotIn(message("question_taken") % (SINGLE["question"], "note"), shown)
-        self.assertIsNone(session.composition.question)
+        self.assertIn(labels()["question_title"], shown)
+        self.assertIn(SINGLE["question"], shown)
+        self.assertIn(message("question_free") % "note", shown)
+        self.assertEqual(self.answers(), [])
+        self.assertEqual(
+            [item["text"] for item in session.pending_questions()],
+            [SINGLE["question"]],
+            "a question whose answer could not be delivered stopped waiting",
+        )
 
     def test_a_question_the_engine_withdraws_stops_being_displayed(self) -> None:
         self.script(
@@ -1025,6 +1034,104 @@ class QuestionScopeTest(StreamCase):
         self.assertTrue(wait_for(lambda: len(self.answers()) == 2), self.output())
 
         self.assertEqual([entry["question"] for entry in self.answers()], ["q-1", "q-1"])
+
+
+class QuestionOutlivingItsRequestTest(StreamCase):
+    """Questions a finished request left behind keep waiting, in their order."""
+
+    def left_waiting(self):
+        """One request asks two questions, hears one answer and ends."""
+        self.script(
+            [
+                {"question": SINGLE},
+                {"question": MULTIPLE},
+                {"await_answer": True},
+                {"text": "one answer reached the agent"},
+                {"final": {"ok": True}},
+            ]
+        )
+        session = self.session()
+        session.submit("ask me two things")
+        self.assertTrue(
+            wait_for(lambda: len(session.pending_questions()) == 2),
+            "%r\n%s" % (session.pending_questions(), self.screen(session)),
+        )
+        session.dispatch(Key("enter"))
+        self.assertTrue(wait_for(lambda: len(self.answers()) == 1), self.output())
+        self.assertTrue(session.wait_for_idle(20), self.output())
+        return session
+
+    def test_a_question_left_by_a_finished_request_keeps_waiting(self) -> None:
+        session = self.left_waiting()
+
+        self.assertIsNone(session.worker)
+        self.assertEqual(
+            [item["id"] for item in session.pending_questions()],
+            ["q-2"],
+            "a question the finished request never answered stopped waiting",
+        )
+        shown = self.screen(session, 200)
+        self.assertIn(MULTIPLE["question"], shown)
+        self.assertIn(message("state_answering") % 1, shown)
+        # The answered question left the screen with its own options.
+        self.assertNotIn("Postgres — the managed instance", shown)
+        self.assertNotIn("SQLite — one file beside the code", shown)
+
+    def test_an_answer_after_the_request_ended_reaches_no_other_question(self) -> None:
+        session = self.left_waiting()
+
+        session.dispatch(Key("tab"))
+        session.dispatch(Key("enter"))
+        self.assertTrue(
+            wait_for(lambda: message("question_undelivered") in self.screen(session, 200)),
+            self.screen(session, 200),
+        )
+        self.assertEqual(
+            self.answers(),
+            [{"question": "q-1", "selected": ["postgres"], "text": ""}],
+            "an answer was recorded against a question it was not given for",
+        )
+        self.assertEqual(
+            [item["id"] for item in session.pending_questions()],
+            ["q-2"],
+            "the question whose answer could not be delivered stopped waiting",
+        )
+        self.assertIn(MULTIPLE["question"], self.screen(session, 200))
+
+
+class AnswerDeliveryRuleTest(unittest.TestCase):
+    """The answer travels on the input of the request that is waiting for it."""
+
+    def runner(self, handle):
+        runner = stream.Runner(
+            Engine("forgel"), ["say"], lambda event: None, lambda result: None
+        )
+        runner.process = type("Process", (), {"stdin": handle})()
+        return runner
+
+    def test_an_answer_is_written_while_the_requests_input_is_open(self) -> None:
+        handle = io.BytesIO()
+        runner = self.runner(handle)
+        # The answer the request already printed does not close its input: the
+        # decision is written while the engine can still read it.
+        runner.finished = True
+
+        self.assertTrue(
+            runner.answer({"question": "q-1", "selected": ["sqlite"], "text": ""})
+        )
+        self.assertEqual(
+            json.loads(handle.getvalue().decode("utf-8")),
+            {"question": "q-1", "selected": ["sqlite"], "text": ""},
+        )
+
+    def test_an_answer_to_a_request_with_no_input_is_not_delivered(self) -> None:
+        self.assertFalse(self.runner(None).answer({"question": "q-1"}))
+
+    def test_an_answer_to_a_closed_input_is_not_delivered(self) -> None:
+        closed = io.BytesIO()
+        closed.close()
+
+        self.assertFalse(self.runner(closed).answer({"question": "q-1"}))
 
 
 class EndingDuringQuestionTest(StreamCase):

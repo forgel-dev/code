@@ -36,9 +36,13 @@ has to see, and fails when any of them is withdrawn:
   from the answers or typed instead; three questions waiting at once, named by
   one identifier as an engine may name a whole set, shown as one ordered list
   that states which one is being answered and how many still wait, each answered
-  in turn with only its own decision delivered and the others left waiting; and
-  a question that accepts several answers with entries markable together and
-  typed words delivered beside them;
+  in turn with only its own decision delivered and the others left waiting; a
+  question that accepts several answers with entries markable together and
+  typed words delivered beside them; a request that printed its own answer and
+  still reads its input for a question it asked, answered in the engine's own
+  record after that answer; and a question a finished request left
+  unanswered, still shown and still waiting with no request in flight, whose
+  answer is delivered nowhere and recorded against no other question;
 * the two project modes: with no project set every daemon message appears
   whatever project it belongs to while the session still states that no project
   is set, and with a project set — selected through the session or taken from
@@ -1426,6 +1430,150 @@ class WholeSessionProofTest(InstalledCase):
         )
         session.wait_for_text("state: ready for the next message")
         self.assertNotIn("question from the agent", self.flat(session.stable()))
+
+        session.type_line("exit")
+        self.assertEqual(session.wait(), 0)
+        self.leaves_the_terminal_as_it_found_it(session)
+
+    def test_a_question_the_engine_still_waits_for_is_answered(self) -> None:
+        """The request's answer arrives, yet its waiting question is answered."""
+        session = self.start_session(self.workplace)
+        session.type_line("ask and hold the answer")
+        session.wait_for(
+            lambda shown: all(
+                fragment in self.flat(shown)
+                for fragment in (
+                    "question from the agent",
+                    "1 of 2 · 1 still waiting",
+                    "which release should follow this one?",
+                    "a patch release — the same feature set",
+                    "which notes should be published?",
+                    "your own answer: (type it here)",
+                )
+            ),
+            "the two questions asked together were not shown as one list",
+        )
+
+        # The first question is answered, and the request's own answer arrives
+        # while the second question still waits for its decision.
+        session.send("\r")
+        session.wait_for(
+            lambda shown: "The release decision is patch." in self.flat(shown)
+            and "which notes should be published?" in self.flat(shown),
+            "the question the answered request still waits for stopped being shown",
+        )
+        self.assertEqual(
+            self.decisions(),
+            [{"question": "q-held", "selected": ["patch"], "text": ""}],
+            "the picked answer did not reach exactly the question that asked it",
+        )
+
+        # The engine's output has ended and only its input carries decisions:
+        # answering the question it still waits for reaches its own record.
+        session.send(DOWN)
+        session.send("\r")
+        session.wait_for(
+            lambda shown: len(self.decisions()) == 2,
+            "the answer to the question the engine still waits for never reached "
+            "its own record",
+        )
+        self.assertEqual(
+            self.decisions(),
+            [
+                {"question": "q-held", "selected": ["patch"], "text": ""},
+                {"question": "q-held", "selected": ["full"], "text": ""},
+            ],
+            "an answer was recorded against a question it was not given for",
+        )
+        session.wait_for(
+            lambda shown: "question from the agent" not in self.flat(shown)
+            and "state: ready for the next message" in self.flat(shown),
+            "the session did not settle after the last question was answered",
+        )
+
+        session.type_line("exit")
+        self.assertEqual(session.wait(), 0)
+        self.leaves_the_terminal_as_it_found_it(session)
+
+    def test_a_question_left_by_a_finished_request_keeps_waiting(self) -> None:
+        """A question pending with no request in flight stays, and is answered nowhere."""
+        session = self.start_session(self.workplace)
+        session.type_line("ask one and leave one")
+        session.wait_for(
+            lambda shown: all(
+                fragment in self.flat(shown)
+                for fragment in (
+                    "question from the agent",
+                    "1 of 2 · 1 still waiting",
+                    "which release should follow this one?",
+                    "a patch release — the same feature set",
+                    "a minor release — one new feature",
+                    "which notes should be published?",
+                    "your own answer: (type it here)",
+                )
+            ),
+            "the two questions asked together were not shown as one list",
+        )
+        self.assertTrue(
+            self.open_marker.exists(),
+            "the questions were only shown once the request that asked them had ended",
+        )
+
+        # The first question is answered and the request ends with the second one
+        # still waiting for the owner.
+        session.send("\r")
+        waiting = session.wait_for(
+            lambda shown: "The release decision is patch." in self.flat(shown)
+            and "which notes should be published?" in self.flat(shown)
+            and "still waiting" not in self.flat(shown),
+            "the question the finished request left behind stopped being shown",
+        )
+        self.assertFalse(
+            self.open_marker.exists(),
+            "the request that left the question waiting never ended",
+        )
+        self.assertEqual(
+            self.decisions(),
+            [{"question": "q-next-release", "selected": ["patch"], "text": ""}],
+            "the picked answer did not reach exactly the question that asked it",
+        )
+        remaining = self.flat(waiting)
+        self.assertIn("state: waiting for your answer to 1 question(s)", remaining)
+        self.assertIn("the short notes — one paragraph", remaining)
+        self.assertIn("the full notes — every change", remaining)
+        self.assertIn("your own answer: (type it here)", remaining)
+        # The answered question left the screen with its own answers.
+        self.assertNotIn("a patch release — the same feature set", remaining)
+        self.assertNotIn("a minor release — one new feature", remaining)
+
+        # Its answer cannot be delivered to a request that is no longer there:
+        # nothing is recorded, and the question keeps its place and keeps waiting.
+        session.send(DOWN)
+        session.send("\r")
+        tried = session.wait_for(
+            lambda shown: "the answer could not be delivered" in self.flat(shown),
+            "an answer given with no request in flight was not reported as "
+            "undelivered",
+        )
+        self.assertEqual(
+            self.decisions(),
+            [{"question": "q-next-release", "selected": ["patch"], "text": ""}],
+            "an answer was recorded against a request that was no longer waiting "
+            "for it",
+        )
+        still = self.flat(tried)
+        self.assertIn("which notes should be published?", still)
+        self.assertIn("state: waiting for your answer to 1 question(s)", still)
+
+        # Leaving the question sends nothing at all, and the session stays usable.
+        session.send(INTERRUPT)
+        left = session.wait_for_text("the question was left unanswered")
+        self.assertNotIn("question from the agent", self.flat(left))
+        self.assertEqual(
+            self.decisions(),
+            [{"question": "q-next-release", "selected": ["patch"], "text": ""}],
+            "leaving the question delivered an answer on the owner's behalf",
+        )
 
         session.type_line("exit")
         self.assertEqual(session.wait(), 0)

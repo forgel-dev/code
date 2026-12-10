@@ -414,15 +414,20 @@ Several questions waiting at the same time are shown as one list: the question
 being answered is marked, the count says how many wait after it, and each is
 answered in turn without leaving the session. Every answer reaches the agent as
 the answer to the question that asked it, exactly once, and the whole set is
-what the agent continues with. While a question is open the keyboard acts inside
-it, the message you already composed stays as it was and is sent afterwards, and
-the rest of the session keeps working: the dialog, the actions, the proposals,
-the working-state section and the progress of the running request stay on the
-screen. Once you answer, the session states that the answer was taken, naming
-the question it belongs to, and the question leaves the screen; a question the
-engine reports as answered or withdrawn leaves it as well. A request that asks
-nothing shows no question at all, and the arrows and Enter keep working exactly
-as before.
+what the agent continues with. A request that printed its answer and is still
+reading its input for a question it asked stays open until that question is
+decided, so the decision reaches the agent after the answer as well. While a
+question is open the keyboard acts inside it, the message you already composed
+stays as it was and is sent afterwards, and the rest of the session keeps
+working: the dialog, the actions, the proposals, the working-state section and
+the progress of the running request stay on the screen. Once you answer, the
+session states that the answer was taken, naming the question it belongs to, and
+the question leaves the screen; a question the engine reports as answered or
+withdrawn leaves it as well. A question you never answered keeps its place and
+keeps waiting, even after the request that asked it has ended, and an answer
+that cannot be delivered leaves the question waiting with what you gave it
+rather than sending it to another question. A request that asks nothing shows no
+question at all, and the arrows and Enter keep working exactly as before.
 
 A slash that opens a message offers the engine's commands instead of leaving
 you to remember their names. Typing `/` shows the commands the session can

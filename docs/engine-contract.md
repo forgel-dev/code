@@ -306,11 +306,14 @@ carrying no file is no proposal: the client shows no diff and asks nothing.
     other state is a withdrawal.
 
   The client displays a question while the engine reports it as pending and
-  stops displaying it as soon as it reports it answered or withdrawn. Every
-  question is offered with a free-text answer beside its ready-made options. A
-  question that names neither its own text nor any option is no question: the
-  client shows nothing and asks nothing. The order in which the question events
-  arrive is the order in which the questions were asked.
+  stops displaying it as soon as it reports it answered or withdrawn. A question
+  the owner never answered keeps its place and keeps waiting, even once the
+  request that asked it has ended, so nothing the agent asked leaves the screen
+  without a decision. Every question is offered with a free-text answer beside
+  its ready-made options. A question that names neither its own text nor any
+  option is no question: the client shows nothing and asks nothing. The order in
+  which the question events arrive is the order in which the questions were
+  asked.
 
   Permitted, not guaranteed — the client accepts these, the engine does not
   promise to produce them:
@@ -395,8 +398,14 @@ An answer with nothing selected and no typed answer is never sent: the client
 states that a choice or a typed answer is required. The client writes nothing
 else on that input, sends no answer to a request that is no longer running, and
 treats a write that cannot be delivered as a failure: the answer is not
-reported as taken and the session says what failed and what to do next. Leaving
-a question unanswered sends no answer at all — the client stops the request
+reported as taken and the session says what failed and what to do next. A
+question whose answer could not be delivered keeps its place and keeps waiting,
+with the answer given to it so far, so no decision is ever recorded against a
+question that did not ask it. A request that printed its closing answer may
+still be reading its input for a question it asked: that request is not over
+while its question waits, so the client neither ends it nor stops reading it and
+the decision reaches it as it would have before the closing answer. Leaving a
+question unanswered sends no answer at all — the client stops the request
 instead.
 
 ## 12. Nothing else

@@ -2182,21 +2182,19 @@ MESSAGES = {
     "question_undelivered": {
         "en": (
             "the answer could not be delivered: the agent is no longer waiting for "
-            "it. Nothing was sent; the session is still open, so send the request "
-            "again."
+            "it. Nothing was sent, so the question still waits for an answer."
         ),
         "ru": (
             "ответ не удалось передать: агент его уже не ждёт. Ничего не "
-            "отправлено; сеанс продолжается, поэтому отправьте запрос снова."
+            "отправлено, поэтому вопрос по-прежнему ждёт ответа."
         ),
         "fr": (
-            "la réponse n'a pas pu être transmise : l'agent ne l'attend plus. "
-            "Rien n'a été envoyé ; la session reste ouverte, renvoyez la demande."
+            "la réponse n'a pas pu être transmise : l'agent ne l'attend plus. Rien "
+            "n'a été envoyé, la question attend donc toujours une réponse."
         ),
         "es": (
             "la respuesta no se pudo entregar: el agente ya no la espera. No se "
-            "envió nada; la sesión sigue abierta, así que envíe la solicitud de "
-            "nuevo."
+            "envió nada, así que la pregunta sigue esperando una respuesta."
         ),
     },
     "question_left": {
@@ -3344,12 +3342,15 @@ class InteractiveSession:
         # it asked them, the answer being given to the first of them, the
         # questions already answered — each by what it asked and offered, so a
         # question is never answered twice and a set that shares one identifier
-        # is never taken for one question — and how many of the set are
-        # answered, so the surface says which one it is on.
+        # is never taken for one question — how many of the set are answered, so
+        # the surface says which one it is on, and the request that asked each
+        # one, so an answer is written on the input of the request that asked it
+        # and never on another request's.
         self.questions: List[Dict[str, Any]] = []
         self.question_input = question_input(None)
         self.answered_questions: set = set()
         self.questions_answered = 0
+        self.question_owners: Dict[Any, Any] = {}
         self.question_lock = threading.RLock()
         # Whether the engine answered a supported version. A session opened on
         # an engine that could not be confirmed still runs: the failure is
@@ -3820,11 +3821,26 @@ class InteractiveSession:
                     # The same question reported again keeps the answer the
                     # owner is already giving to it.
                     self.questions[position] = shown
+                    if self.question_owners.get(key) is None:
+                        self.question_owners[key] = self.worker
                     return True
             self.questions.append(shown)
+            self.question_owners[key] = self.worker
             if len(self.questions) == 1:
                 self.question_input = question_input(shown)
             return True
+
+    def question_owner(self, question: Optional[Dict[str, Any]]) -> Any:
+        """The request that asked one question, or ``None`` when it is not known."""
+        if question is None:
+            return None
+        with self.question_lock:
+            return self.question_owners.get(question_key(question))
+
+    def runner_waits(self, runner: Any) -> bool:
+        """Whether a question the request ``runner`` asked still waits for the owner."""
+        with self.question_lock:
+            return any(owner is runner for owner in self.question_owners.values())
 
     def forget_question(self, data: Dict[str, Any]) -> bool:
         """Drop the question a report says is over.
@@ -3844,6 +3860,7 @@ class InteractiveSession:
             for item in self.questions:
                 if not dropped and question_over(item, identifier, text, options):
                     dropped = True
+                    self.question_owners.pop(question_key(item), None)
                     continue
                 kept.append(item)
             if not dropped:
@@ -3855,7 +3872,7 @@ class InteractiveSession:
             return True
 
     def drop_question(self, question: Dict[str, Any]) -> None:
-        """Stop showing one question whose answer was given."""
+        """Stop showing one question whose answer was delivered."""
         key = question_key(question)
         identifier = str(question.get("id") or "")
         with self.question_lock:
@@ -3871,24 +3888,37 @@ class InteractiveSession:
                         continue
                     kept.append(item)
             self.questions = kept
+            self.question_owners.pop(key, None)
             after = kept[0] if kept else None
             if after is not before:
                 self.question_input = question_input(after)
 
     def clear_questions(self) -> bool:
-        """Drop every pending question: the request that asked them has ended.
-
-        Which questions were answered goes with them: a later request that names
-        a question the way the earlier one did asks it again, and its answer is
-        delivered as well.
-        """
+        """Drop every pending question, whoever asked it."""
         with self.question_lock:
             had = bool(self.questions)
             self.questions = []
             self.questions_answered = 0
             self.answered_questions = set()
+            self.question_owners = {}
             self.question_input = question_input(None)
         return had
+
+    def settle_questions(self) -> bool:
+        """Keep the questions a finished request left unanswered waiting.
+
+        A request that ends takes its own bookkeeping with it: the questions the
+        owner answered are never asked again by the set that asked them, and one
+        the owner never answered keeps its place and keeps waiting, so a
+        question stays on the screen until the owner decides it or leaves it.
+        """
+        with self.question_lock:
+            had = bool(self.questions)
+            self.questions_answered = 0
+            self.answered_questions = set()
+            if not self.questions:
+                self.question_input = question_input(None)
+            return had
 
     def show_question(self) -> None:
         """Compose the question surface from what the session holds.
@@ -4017,13 +4047,15 @@ class InteractiveSession:
         self.paint()
 
     def confirm_question(self) -> None:
-        """Deliver the answer to the question that asked it.
+        """Deliver the answer to the question that asked it, and to no other.
 
         A question that accepts one answer gives exactly one of the two: the
         words that were typed, or the option the highlight stands on. A question
         that accepts several gives the options ticked at that moment together
         with the typed words. An answer with nothing chosen is never delivered;
-        the surface says what is missing instead.
+        the surface says what is missing instead. The answer is written on the
+        input of the request that asked the question, never on another request's,
+        and a question whose answer could not be delivered stays waiting.
         """
         question, state = self.current_input()
         if question is None:
@@ -4053,15 +4085,16 @@ class InteractiveSession:
             "selected": selected,
             "text": text,
         }
-        runner = self.worker
-        delivered = runner is not None and runner.running() and runner.answer(answer)
-        self.drop_question(question)
+        runner = self.question_owner(question)
+        delivered = runner is not None and runner.answer(answer)
         if not delivered:
-            # Nothing is reported as an accepted answer: the question stays
-            # unanswered and the session says what failed and what to do next.
+            # Nothing is reported as an accepted answer and the question keeps
+            # its place: the answer given so far stays with it, so the owner may
+            # give it again once the request that asked it can hear it.
             self.sync_work()
             self.notice(_message("question_undelivered", self.lang), masked=False)
             return
+        self.drop_question(question)
         with self.question_lock:
             # The question is never asked again, even when the engine reports it
             # once more: the key names it by its own words and answers as well.
@@ -4767,7 +4800,7 @@ class InteractiveSession:
         self.composition.finish(state)
         self.settle_section(state)
         self.active = False
-        self.clear_questions()
+        self.settle_questions()
         self.worker = None
         self.keep()
         self.paint()
@@ -4784,6 +4817,9 @@ class InteractiveSession:
         )
         self.result = None
         self.worker = runner
+        # A question this request asked keeps it alive: the engine may have
+        # printed its answer and still be listening for the owner's decision.
+        runner.waiting_for_answer = lambda: self.runner_waits(runner)
         self.sync_work()
         self.paint()
         runner.start()
@@ -5034,7 +5070,9 @@ class InteractiveSession:
         self.keep()
         self.active = False
         self.forget_proposal()
-        self.clear_questions()
+        # A question the owner never answered keeps its place and keeps waiting;
+        # one that was answered is already gone from the surface.
+        self.settle_questions()
         self.worker = None
         # The section settles on the outcome the work actually reached; work
         # that ended successfully leaves the state it produced, which the read

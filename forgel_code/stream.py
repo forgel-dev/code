@@ -615,6 +615,10 @@ class Runner:
         self.lock = threading.Lock()
         self.thread: Optional[threading.Thread] = None
         self.stderr_thread: Optional[threading.Thread] = None
+        # Whether a question this request asked is still waiting for the owner:
+        # such a request is not over even after it printed its answer, because
+        # the engine is still listening for the decision on its input.
+        self.waiting_for_answer: Optional[Callable[[], bool]] = None
 
     # -- lifecycle ------------------------------------------------------
 
@@ -666,21 +670,30 @@ class Runner:
         self.interrupted = True
         self._kill()
 
-    def answer(self, payload: Dict[str, Any]) -> bool:
-        """Deliver one answer to the request that is waiting for it.
+    def waits_for_answer(self) -> bool:
+        """Whether a question this request asked still waits for the owner."""
+        if self.waiting_for_answer is None:
+            return False
+        try:
+            return bool(self.waiting_for_answer())
+        except Exception:  # pragma: no cover - a listener never holds a request
+            return False
 
-        The answer travels on the request's own input as one JSON object on one
+    def answer(self, payload: Dict[str, Any]) -> bool:
+        """Deliver one answer on the input of the request that is waiting for it.
+
+        The answer travels on that request's own input as one JSON object on one
         line. It is the owner's decision and nothing else: the client adds no
-        field of its own and sends nothing when the request is no longer
-        running.
+        field of its own. A request whose answer has already arrived may still be
+        listening on its input, so the decision is written while the input is
+        open and never withheld because the reading side settled; a write that
+        cannot be delivered reports ``False``, so nothing is treated as taken.
         """
         process = self.process
         if process is None or process.stdin is None:
             return False
         line = json.dumps(payload, ensure_ascii=False) + "\n"
         with self.lock:
-            if self.finished:
-                return False
             try:
                 process.stdin.write(line.encode("utf-8"))
                 process.stdin.flush()
@@ -726,11 +739,19 @@ class Runner:
         self._feed(self.decoder.decode(b"", True))
         for payload in self.stream.close():
             self._dispatch(payload)
-        try:
-            returncode = process.wait(timeout=KILL_GRACE)
-        except Exception:  # pragma: no cover - the engine ignored the end
-            self._kill()
-            returncode = process.poll() or 1
+        while True:
+            try:
+                returncode = process.wait(timeout=KILL_GRACE)
+            except Exception:  # pragma: no cover - the engine ignored the end
+                if not self.interrupted and self.waits_for_answer():
+                    # The engine already printed its answer and is still
+                    # listening for the owner's decision on a question it asked:
+                    # that request is not over, so it is neither killed nor
+                    # closed while its question waits.
+                    continue
+                self._kill()
+                returncode = process.poll() or 1
+            break
         if self.stderr_thread is not None:
             self.stderr_thread.join(KILL_GRACE)
         self._close()

@@ -390,6 +390,115 @@ def ask_which_checks():
     emit({"kind": "text", "text": "The checks are %s." % described(decision)})
 
 
+def ask_one_and_leave_one():
+    """Two questions asked together, one answered, and the request ends.
+
+    An engine may end its request while a question it asked still waits for the
+    owner. That question then waits with no request in flight: it keeps its place
+    on the screen and its answer is never delivered to another request.
+    """
+    for text, options in (
+        (
+            "which release should follow this one?",
+            [
+                {
+                    "id": "patch",
+                    "label": "a patch release",
+                    "description": "the same feature set",
+                },
+                {
+                    "id": "minor",
+                    "label": "a minor release",
+                    "description": "one new feature",
+                },
+            ],
+        ),
+        (
+            "which notes should be published?",
+            [
+                {
+                    "id": "short",
+                    "label": "the short notes",
+                    "description": "one paragraph",
+                },
+                {
+                    "id": "full",
+                    "label": "the full notes",
+                    "description": "every change",
+                },
+            ],
+        ),
+    ):
+        emit(
+            {
+                "kind": "question",
+                "id": "q-next-release",
+                "question": text,
+                "options": options,
+            }
+        )
+    decision = hear()
+    emit({"kind": "text", "text": "The release decision is %s." % described(decision)})
+
+
+def ask_and_hold_the_answer():
+    """Two questions; the request's answer is printed and its input stays open.
+
+    An engine may print the answer of its request and still be listening for the
+    owner's decision on a question it asked. That decision stays in the engine's
+    own record, so the request is not over while its question waits.
+    """
+    for text, options in (
+        (
+            "which release should follow this one?",
+            [
+                {
+                    "id": "patch",
+                    "label": "a patch release",
+                    "description": "the same feature set",
+                },
+                {
+                    "id": "minor",
+                    "label": "a minor release",
+                    "description": "one new feature",
+                },
+            ],
+        ),
+        (
+            "which notes should be published?",
+            [
+                {
+                    "id": "short",
+                    "label": "the short notes",
+                    "description": "one paragraph",
+                },
+                {
+                    "id": "full",
+                    "label": "the full notes",
+                    "description": "every change",
+                },
+            ],
+        ),
+    ):
+        emit(
+            {
+                "kind": "question",
+                "id": "q-held",
+                "question": text,
+                "options": options,
+            }
+        )
+    first = hear()
+    emit({"kind": "text", "text": "The release decision is %s." % described(first)})
+    # The request's own answer is printed and its output ends here; only the
+    # input that carries the decisions of the questions asked stays open.
+    emit({"ok": True})
+    sys.stdout.flush()
+    os.close(1)
+    hear()
+    os._exit(0)
+
+
 def report_the_news():
     """The daemon's messages, each naming the project it belongs to."""
     emit({"kind": "text", "project": "acme", "text": "the acme work moved"})
@@ -482,6 +591,10 @@ def answer(argv):
         ask_about_the_service_settings()
     elif "ask which checks" in message:
         ask_which_checks()
+    elif "ask one and leave one" in message:
+        ask_one_and_leave_one()
+    elif "ask and hold the answer" in message:
+        ask_and_hold_the_answer()
     elif "report the news" in message:
         report_the_news()
     elif "run the release" in message:
