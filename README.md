@@ -592,9 +592,10 @@ explicit project, or it has no project at all.
 - otherwise no project is set. The screen states that plainly, every daemon
   message appears whatever project it belongs to, nothing is filtered, and
   nothing the owner sends is attributed to any project. The daemon's own report
-  of the projects it holds is shown as well, so work it starts or moves while
-  the session is open appears for every project it concerns, and none of those
-  projects becomes the session's project.
+  of the projects it holds is shown as well, read with every state read — when
+  the session opens and after each request the owner sends — so the work of
+  every project appears unfiltered, and none of those projects becomes the
+  session's project.
 
 The project the engine is currently working on never becomes the session's
 project, neither at start nor later, and a daemon message that names a project

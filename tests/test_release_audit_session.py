@@ -30,7 +30,9 @@ has to see, and fails when any of them is withdrawn:
   text past the wrap, and keep the message while a submitted one could be
   recalled — at the width the window is drawn with and again once it is redrawn
   at another width;
-* the agent's questions: one question shown with its prompt, its ready-made
+* the agent's questions: a question already waiting when the session opens,
+  drawn from the state the session reads at its first moment with no request
+  sent; one question shown with its prompt, its ready-made
   answers with their explanations and a free-text answer while the request that
   asked it still runs, its answer delivered to exactly that question — picked
   from the answers or typed instead; three questions waiting at once, named by
@@ -1756,6 +1758,83 @@ class WholeSessionProofTest(InstalledCase):
             lambda shown: "question from the agent" not in self.flat(shown),
             "an answered question stayed on the screen",
         )
+        kept = json.loads(self.questions_state.read_text(encoding="utf-8"))
+        self.assertEqual(
+            [question.get("state") for question in kept],
+            ["answered", "answered"],
+            "the engine still waited for a question the owner had answered",
+        )
+
+        session.type_line("exit")
+        self.assertEqual(session.wait(), 0)
+        self.leaves_the_terminal_as_it_found_it(session)
+
+    def test_a_question_already_waiting_when_the_session_opens_is_shown(self) -> None:
+        """The state read at the session's first moment draws the waiting question."""
+        self.questions_state.write_text(
+            json.dumps(
+                [
+                    {
+                        "project": "acme",
+                        "id": "q-open",
+                        "question": "which database should the service use?",
+                        "state": "pending",
+                        "options": [
+                            {
+                                "id": "postgres",
+                                "label": "Postgres",
+                                "description": "the managed instance",
+                            },
+                            {
+                                "id": "sqlite",
+                                "label": "SQLite",
+                                "description": "one file beside the code",
+                            },
+                        ],
+                    }
+                ]
+            ),
+            encoding="utf-8",
+        )
+        session = self.start_session(self.other_place)
+        shown = session.wait_for(
+            lambda text: all(
+                fragment in self.flat(text)
+                for fragment in (
+                    "question from the agent",
+                    "which database should the service use?",
+                    "Postgres — the managed instance",
+                    "SQLite — one file beside the code",
+                    "your own answer: (type it here)",
+                    "state: waiting for your answer to 1 question(s)",
+                )
+            ),
+            "the question waiting when the session opened was not drawn at rest",
+        )
+        self.assertEqual(
+            self.starts(),
+            [],
+            "the session sent a request to see the question it already had",
+        )
+        self.assertEqual(
+            self.decisions(), [], "an answer was delivered without the owner giving one"
+        )
+        self.assertIn("project: none (no project is set)", self.flat(shown))
+
+        # The owner picks the second answer, and exactly it reaches the question.
+        session.send(DOWN)
+        session.send("\r")
+        taken = session.wait_for(
+            lambda text: len(self.decisions()) == 1
+            and "answer taken:" in self.flat(text),
+            "the picked answer never reached the question the engine kept",
+        )
+        self.assertEqual(
+            self.decisions(),
+            [{"question": "q-open", "selected": ["sqlite"], "text": ""}],
+            "the picked answer did not reach the question that asked it",
+        )
+        self.assertNotIn("question from the agent", self.flat(taken))
 
         session.type_line("exit")
         self.assertEqual(session.wait(), 0)
@@ -1819,6 +1898,12 @@ class WholeSessionProofTest(InstalledCase):
             "the delivered answer was not exactly the marked entries and the "
             "typed words",
         )
+        kept = json.loads(self.questions_state.read_text(encoding="utf-8"))
+        self.assertEqual(
+            [question.get("state") for question in kept],
+            ["answered"],
+            "the engine still waited for the question the owner had answered",
+        )
 
         session.type_line("exit")
         self.assertEqual(session.wait(), 0)
@@ -1855,13 +1940,13 @@ class WholeSessionProofTest(InstalledCase):
         self.assertNotIn("project: acme", self.flat(everything))
         # The project the engine is working on is not adopted from its answer.
         self.assertNotIn("engine-work", self.flat(everything))
-        # The daemon starts working two different projects while this session is
-        # open: both of them are reported, and no project is adopted from them.
+        # The daemon takes on the work of two different projects; the state the
+        # session reads after this request reports both, and no project is
+        # adopted from them.
         plain.type_line("start the new work")
         started = plain.wait_for(
             lambda shown: "acme-1" in self.flat(shown) and "beta-1" in self.flat(shown),
-            "the work of two projects started while the session was open never "
-            "appeared",
+            "the daemon's report of two projects' work never appeared",
         )
         self.assertIn("project: none (no project is set)", self.flat(started))
         self.assertIn("no project selected", self.flat(started))

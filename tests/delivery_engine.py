@@ -645,7 +645,7 @@ def leave_the_checks_with_the_engine():
 
 
 def start_the_new_work():
-    """Two projects the daemon starts working while the session is open."""
+    """Two projects the daemon takes on; the next state read reports both."""
     save(
         PROJECTS,
         [
