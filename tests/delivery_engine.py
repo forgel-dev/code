@@ -34,6 +34,9 @@ Scenario state, so the proof can see what happened:
 * ``DELIVERY_APPLY_ROOT`` — the working place an accepted proposal is applied to;
 * ``DELIVERY_FOLDER_PROJECT`` — the project the startup folder belongs to;
 * ``DELIVERY_REFUSE_RESUME`` — present when a resume is refused;
+* ``DELIVERY_STALL_COMMAND`` — the command that does not answer until the file
+  ``DELIVERY_RELEASE_COMMAND`` names exists, so the proof can leave the session
+  while a command of the engine's own still runs;
 * ``DELIVERY_LIVE_STATE`` — the work a running request reports while it works:
   the project's tasks and the stage its release reached, so a read made
   meanwhile sees the work moving.
@@ -851,6 +854,18 @@ def main(argv):
         if stage:
             release["stage"] = stage
         emit({"ok": True, "release": release})
+        return
+    stall = os.environ.get("DELIVERY_STALL_COMMAND")
+    if stall and command == stall:
+        # A command of the engine's own that does not answer: it goes on until
+        # the scenario releases it, or until the stand-in itself gives up.
+        release = os.environ.get("DELIVERY_RELEASE_COMMAND")
+        deadline = time.monotonic() + 120.0
+        while release and not os.path.exists(release):
+            if time.monotonic() > deadline:
+                break
+            time.sleep(0.05)
+        emit({"ok": True, "kind": "control", "text": RESUMED, "paused": False})
         return
     if command == "resume":
         if os.environ.get("DELIVERY_REFUSE_RESUME"):

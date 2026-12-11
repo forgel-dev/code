@@ -155,6 +155,12 @@ LIVE_STATE_INTERVAL = 0.4
 # the agent needs decided and a daemon message reach the owner as they arrive.
 IDLE_STATE_INTERVAL = 1.0
 
+# How long a session the owner left waits for the work it stopped before it
+# gives the terminal back. Work the session cannot stop, such as a command of
+# the engine's own that has no interrupt handle, is given this long and no
+# more, so leaving always ends the session however long that command takes.
+LEAVING_GRACE = 2.0
+
 ID_ALPHABET = frozenset(
     "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ._-#"
 )
@@ -5306,8 +5312,16 @@ class InteractiveSession:
         read made beside the input never reports a state this request is about
         to change.
         """
-        with self.state_lock:
-            self._work(intent)
+        try:
+            with self.state_lock:
+                self._work(intent)
+        except BaseException:
+            # A request that ended inside itself never reached its own end: it
+            # is no longer the running work, so the session never stays marked
+            # as working on a request that is over, and leaving it is never
+            # held open by it.
+            self.active = False
+            raise
 
     def _work(self, intent: Dict[str, Any]) -> None:
         """Carry one accepted request out to its end."""
@@ -5450,24 +5464,31 @@ class InteractiveSession:
         except KeyboardInterrupt:  # pragma: no cover - interactive convenience
             pass
         finally:
-            self.join_state_reader()
-            if self.leave_requested:
-                # Leaving ends the session at once: nothing further is sent.
-                with self.queue_lock:
-                    self.queued.clear()
-            # A message already accepted is answered before the input closes, and
-            # a decision the session can no longer take leaves nothing applied.
-            self.end_requests()
-            self.stopped = True
-            runner = self.worker
-            if runner is not None and runner.running():
-                runner.interrupt()
-            self.paint()
-            self.terminal.leave()
-            if not self.terminal.is_tty():
-                # A terminal keeps what the session showed, so the parting line
-                # belongs to a captured stream, which has no screen to keep.
-                self._log_write(_message("left", self.lang) + "\n")
+            try:
+                self.join_state_reader()
+                if self.leave_requested:
+                    # Leaving ends the session at once: nothing further is sent.
+                    with self.queue_lock:
+                        self.queued.clear()
+                # A message already accepted is answered before the input closes,
+                # and a decision the session can no longer take leaves nothing
+                # applied. An owner who leaves the session is not kept waiting
+                # for work that cannot be stopped: the terminal is given back
+                # after the leaving grace, however long a command of the engine's
+                # own still runs.
+                self.end_requests(LEAVING_GRACE if self.leave_requested else 60.0)
+                self.stopped = True
+                runner = self.worker
+                if runner is not None and runner.running():
+                    runner.interrupt()
+                self.paint()
+            finally:
+                # The keyboard is always given back, however the session ended.
+                self.terminal.leave()
+                if not self.terminal.is_tty():
+                    # A terminal keeps what the session showed, so the parting
+                    # line belongs to a captured stream, which has no screen.
+                    self._log_write(_message("left", self.lang) + "\n")
         return 0
 
 

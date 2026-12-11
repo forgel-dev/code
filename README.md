@@ -472,12 +472,15 @@ nothing is carried out. A request that becomes a plan shows its tasks in plan
 order, and one that becomes a task shows that task with its title and state.
 When an engine call fails, the session shows the reason and the next possible
 step and stays usable for the next request; leaving after a failure needs no
-restart. An engine that is missing, older than the client supports, refusing,
-timing out or returning something the client cannot read does not close the
-session either: the session says what happened and what to do next, keeps
-accepting messages, and retries the check so a later message works once a
-supported engine is in place. The explicit one-shot commands still report the
-same failure and exit non-zero. Replies follow the language of your message.
+restart. Leaving ends the session even while the engine is still working on
+something the session asked for: the client stops without waiting for that
+work to answer and gives the terminal back. An engine that is missing, older
+than the client supports, refusing, timing out or returning something the
+client cannot read does not close the session either: the session says what
+happened and what to do next, keeps accepting messages, and retries the check
+so a later message works once a supported engine is in place. The explicit
+one-shot commands still report the same failure and exit non-zero. Replies
+follow the language of your message.
 
 Adopting a repository, creating a project, setting or changing a secret and
 changing configuration are not part of the conversation. A sentence never

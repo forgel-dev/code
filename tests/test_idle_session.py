@@ -38,6 +38,7 @@ STUB_ENGINE = textwrap.dedent(
     import json
     import os
     import sys
+    import time
 
     argv = sys.argv[1:]
     if not argv:
@@ -52,7 +53,30 @@ STUB_ENGINE = textwrap.dedent(
     if command in ("tasks", "status") and fail and os.path.exists(fail):
         sys.stderr.write("the engine is down" + chr(10))
         raise SystemExit(3)
-    if command == "say":
+    stall = os.environ.get("IDLE_STUB_STALL")
+    refuse = os.environ.get("IDLE_STUB_REFUSE")
+    if refuse and command == refuse:
+        # A command the engine of its own refuses: the session states it and
+        # stays usable for the next message.
+        payload = {
+            "ok": False,
+            "error": {
+                "code": "work_disabled",
+                "message": "the work cannot be resumed: the installation "
+                "owner has stopped it",
+            },
+        }
+    elif stall and command == stall:
+        # A command of the engine's own that does not answer: it goes on until
+        # the test releases it, or until the stand-in itself gives up.
+        release = os.environ.get("IDLE_STUB_RELEASE")
+        deadline = time.monotonic() + 120.0
+        while release and not os.path.exists(release):
+            if time.monotonic() > deadline:
+                break
+            time.sleep(0.05)
+        payload = {"ok": True, "text": "the work is resumed"}
+    elif command == "say":
         payload = {"ok": True, "reply": "the agent answered"}
     else:
         with open(os.environ["IDLE_STUB_STATE"], encoding="utf-8") as handle:
@@ -397,6 +421,130 @@ class IdleSessionTest(IdleCase):
         self.assertEqual(code, 0)
         self.assertIn(interactive.PROMPT, text)
         self.assertIn("session ended", text)
+
+
+class LeavingSessionTest(IdleCase):
+    """A session the owner leaves while work of the engine still goes on."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.release = self.home / "release-the-command"
+        self.env["IDLE_STUB_STALL"] = "resume"
+        self.env["IDLE_STUB_RELEASE"] = str(self.release)
+
+    def test_leaving_the_session_ends_it_though_a_command_still_runs(self) -> None:
+        self.set_state(STATE_ONE)
+        _, thread = self.start()
+        output = self.out.getvalue
+        self.assertTrue(wait_for(lambda: "release: 0.1.1 open" in output()))
+
+        # The owner puts the session in a project and asks for a command step.
+        self.type("use acme\n")
+        self.type("resume\n")
+        self.assertTrue(
+            wait_for(lambda: any(call[:1] == ["resume"] for call in self.calls())),
+            "the command never reached the engine: %r" % (self.calls(),),
+        )
+
+        # Leaving ends the session although that command never answers.
+        self.type("exit\n")
+        self.end_input()
+        thread.join(30)
+        self.assertFalse(
+            thread.is_alive(), "the client did not end after leaving the session"
+        )
+        self.assertEqual(self.code, [0])
+        self.assertTrue(
+            output().rstrip().endswith("session ended"),
+            "the session did not part as it left: %r" % output()[-200:],
+        )
+
+        # The command the owner left comes back later; it no longer holds the
+        # session open.
+        self.release.write_text("go", encoding="utf-8")
+
+    def test_leaving_ends_the_session_after_a_command_the_engine_refuses(
+        self,
+    ) -> None:
+        """A refused command is stated, and leaving still ends the session."""
+        self.set_state(STATE_ONE)
+        self.env["IDLE_STUB_REFUSE"] = "resume"
+        self.env.pop("IDLE_STUB_STALL")
+        _, thread = self.start()
+        output = self.out.getvalue
+        self.assertTrue(wait_for(lambda: "release: 0.1.1 open" in output()))
+
+        self.type("use acme\n")
+        self.type("resume\n")
+        self.assertTrue(
+            wait_for(lambda: "the work cannot be resumed" in output()),
+            "the refused command was not stated: %r" % output(),
+        )
+
+        # The owner leaves: the session ends at once, though the command it asked
+        # for was refused rather than answered.
+        self.type("exit\n")
+        self.end_input()
+        thread.join(30)
+        self.assertFalse(
+            thread.is_alive(), "the client did not end after leaving the session"
+        )
+        self.assertEqual(self.code, [0])
+
+    def test_leaving_ends_the_session_while_an_answer_is_arriving(self) -> None:
+        """The owner leaves while a request is still being answered."""
+        self.set_state(STATE_ONE)
+        self.env["IDLE_STUB_STALL"] = "say"
+        _, thread = self.start()
+        self.assertTrue(wait_for(lambda: "release: 0.1.1 open" in self.out.getvalue()))
+
+        # One request reaches the engine and stays unanswered; the owner leaves.
+        self.type("hello agent\n")
+        self.assertTrue(
+            wait_for(lambda: any(call[:1] == ["say"] for call in self.calls())),
+            "the message never reached the engine: %r" % (self.calls(),),
+        )
+        self.type("exit\n")
+        self.end_input()
+        thread.join(30)
+        self.assertFalse(
+            thread.is_alive(), "the client did not end after leaving the session"
+        )
+        self.assertEqual(self.code, [0])
+
+        # The stopped request no longer holds anything open.
+        self.release.write_text("go", encoding="utf-8")
+
+    def test_a_request_that_ended_unexpectedly_holds_no_session(self) -> None:
+        """One request that ended without running to its end frees the session."""
+        self.set_state(STATE_ONE)
+        session, thread = self.start()
+        self.assertTrue(wait_for(lambda: "release: 0.1.1 open" in self.out.getvalue()))
+
+        class Ended(RuntimeError):
+            """The request stopped before it reached its own end."""
+
+        def broken() -> None:
+            raise Ended()
+
+        # The request ends inside its own work, before it reaches its end.
+        session.show_section = broken
+        session.active = True
+        with self.assertRaises(Ended):
+            session.work({"kind": "say", "text": "a message", "lang": "en"})
+        self.assertFalse(
+            session.active,
+            "a request that ended still counted as the running work",
+        )
+
+        # The session still ends when the owner leaves.
+        self.type("exit\n")
+        self.end_input()
+        thread.join(30)
+        self.assertFalse(
+            thread.is_alive(), "the client did not end after leaving the session"
+        )
+        self.assertEqual(self.code, [0])
 
 
 if __name__ == "__main__":

@@ -1052,11 +1052,43 @@ class WholeSessionProofTest(InstalledCase):
             flat(stated),
             "the session stopped showing its project after the refused resume",
         )
+        # The answer of the earlier session is already part of this session's
+        # restored conversation, so the next message is waited for by its own
+        # answer: one more than the screen held, never one it already showed.
+        before = flat(refused.screen()).count("Understood.")
         refused.type_line("just checking")
-        refused.wait_for_text("Understood.")
+        refused.wait_for(
+            lambda shown: flat(shown).count("Understood.") > before,
+            "the refused session never answered the next message",
+        )
         refused.type_line("exit")
         self.assertEqual(refused.wait(), 0)
         self.leaves_the_terminal_as_it_found_it(refused)
+
+        # A command of the engine's own that does not answer does not hold the
+        # session open either: the owner leaves, and the session ends and gives
+        # the terminal back without waiting for that command.
+        holding = dict(self.terminal_env)
+        holding["DELIVERY_STALL_COMMAND"] = "resume"
+        release = self.base / "observation" / "release-the-command"
+        holding["DELIVERY_RELEASE_COMMAND"] = str(release)
+        self.addCleanup(lambda: release.unlink(missing_ok=True))
+        leaving = self.start_session(self.workplace, holding)
+        leaving.type_line("use acme")
+        leaving.wait_for(
+            lambda shown: "acme entry point" in flat(shown),
+            "the leaving session never showed the selected project",
+        )
+        leaving.type_line("resume")
+        leaving.wait_for(
+            lambda shown: "the agent is working" in flat(shown),
+            "the command the owner left never reached the engine",
+        )
+        leaving.type_line("exit")
+        self.assertEqual(leaving.wait(timeout=30), 0)
+        self.leaves_the_terminal_as_it_found_it(leaving)
+        # The command the owner left comes back later; the session already ended.
+        release.write_text("go", encoding="utf-8")
 
         # With no project selected, resume behaves as it did before the change.
         plain_env = dict(self.terminal_env)
