@@ -27,7 +27,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from forgel_code import interactive, project  # noqa: E402
+from forgel_code import interactive, project, screen  # noqa: E402
+from tests.display import Display  # noqa: E402
 from forgel_code.engine import Engine, EngineError  # noqa: E402
 from forgel_code.session import Session  # noqa: E402
 
@@ -747,6 +748,63 @@ class MessageModeTest(PlaceCase):
         ][-1]
         self.assertNotIn("--project", later)
 
+    def test_every_message_is_shown_under_the_project_that_reported_it(self) -> None:
+        self.messages(
+            ("acme", "the acme work moved"), ("other", "the other work moved")
+        )
+        _, text = self.run_session(["please look at the work"])
+        rows = [row.strip() for row in text.splitlines()]
+        # Each message is written under the project it belongs to, so the owner
+        # tells the projects apart although none of them is the session's own.
+        self.assertIn("[acme] the acme work moved", rows)
+        self.assertIn("[other] the other work moved", rows)
+        # They stay in the order the daemon reported them.
+        self.assertLess(
+            rows.index("[acme] the acme work moved"),
+            rows.index("[other] the other work moved"),
+        )
+
+    def test_a_message_naming_its_project_as_an_object_is_written_under_it(self) -> None:
+        state = json.loads(self.state_file.read_text(encoding="utf-8"))
+        state["messages"] = [
+            {
+                "project": {"id": "acme-1", "name": "acme"},
+                "text": "the acme work moved",
+            }
+        ]
+        self.set_state(state)
+        _, text = self.run_session(["please look at the work"])
+        # The message is written under the key the engine names first, which is
+        # how the session names a project everywhere else.
+        self.assertIn("[acme-1] the acme work moved", text)
+
+    def test_a_message_of_the_active_project_is_shown_without_a_project_name(
+        self,
+    ) -> None:
+        self.attach(str(self.place), "acme")
+        self.messages(("acme", "the acme work moved"))
+        _, text = self.run_session(["please look at the work"])
+        self.assertIn("the acme work moved", text)
+        self.assertNotIn("[acme]", text)
+
+    def test_a_message_that_names_no_project_is_shown_as_it_was_given(self) -> None:
+        self.messages((None, "a message of no project"))
+        _, text = self.run_session(["please look at the work"])
+        self.assertIn("a message of no project", text)
+        self.assertNotIn("] a message of no project", text)
+
+    def test_clearing_the_project_shows_every_message_under_its_project(self) -> None:
+        self.attach(str(self.place), "acme")
+        self.messages(
+            ("acme", "the acme work moved"), ("other", "the other work moved")
+        )
+        _, text = self.run_session(["clear the project", "please look at the work"])
+        cleared = text.index("project: none (no project is set)")
+        # The cleared session shows the messages of both projects again, each
+        # under the name of the project that reported it.
+        self.assertIn("[acme] the acme work moved", text[cleared:])
+        self.assertIn("[other] the other work moved", text[cleared:])
+
     def test_a_message_naming_another_project_never_changes_the_mode(self) -> None:
         self.attach(str(self.place), "acme")
         self.messages(("other", "the other work moved"))
@@ -758,6 +816,62 @@ class MessageModeTest(PlaceCase):
         self.assertTrue(reads)
         for call in reads:
             self.assertEqual(call[call.index("--project") + 1], "acme", call)
+
+
+class MessageSurfaceTest(unittest.TestCase):
+    """A message of another project never joins the message beside it."""
+
+    LABELS = {
+        "dialog": "dialog",
+        "answer": "answer",
+        "state": "state",
+        "you": "you",
+        "interrupted": "(interrupted)",
+        "above": "… %d earlier lines",
+        "failed": "(the answer failed)",
+    }
+
+    def rows(self, comp) -> list:
+        lines, _cursor = comp.frame(60, 20, "", "forgel> ", 0)
+        return [line.strip() for line in lines]
+
+    def test_a_message_of_each_project_keeps_its_own_row_and_its_own_name(self) -> None:
+        comp = screen.Composition(dict(self.LABELS))
+        comp.add_answer()
+        comp.append_text("the acme work moved", "acme")
+        comp.append_text("the other work moved", "other")
+        rows = self.rows(comp)
+        self.assertIn("[acme] the acme work moved", rows)
+        self.assertIn("[other] the other work moved", rows)
+
+    def test_an_answer_arriving_in_pieces_carries_one_project_name(self) -> None:
+        comp = screen.Composition(dict(self.LABELS))
+        comp.add_answer()
+        comp.append_text("the acme work ", "acme")
+        comp.append_text("moved", "acme")
+        rows = self.rows(comp)
+        self.assertIn("[acme] the acme work moved", rows)
+        self.assertEqual("\n".join(rows).count("[acme]"), 1)
+
+    def test_the_terminal_draws_each_message_under_its_project(self) -> None:
+        comp = screen.Composition(dict(self.LABELS))
+        comp.add_answer()
+        comp.append_text("the acme work moved", "acme")
+        comp.append_text("the other work moved", "other")
+        comp.finish(screen.DONE)
+        display = Display(60, 20)
+        painter = screen.ScreenPainter(display.write, 60)
+        painter.paint(comp, 60, 20, "", "forgel> ", 0)
+        rows = [row.strip() for row in display.text().splitlines()]
+        self.assertIn("[acme] the acme work moved", rows)
+        self.assertIn("[other] the other work moved", rows)
+
+    def test_a_message_of_no_project_joins_no_name(self) -> None:
+        comp = screen.Composition(dict(self.LABELS))
+        comp.add_answer()
+        comp.append_text("a message of no project")
+        rows = self.rows(comp)
+        self.assertIn("a message of no project", rows)
 
 
 class EngineFailureTest(PlaceCase):

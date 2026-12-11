@@ -5046,17 +5046,33 @@ class InteractiveSession:
         active = self.project.strip().lower()
         return any(name.strip().lower() == active for name in event.projects)
 
+    def message_source(self, event: stream.Event) -> str:
+        """The project a message is written under, when the session has none.
+
+        With a project active every message shown belongs to it, so none is
+        written under a name. With no project the session shows the messages of
+        every project, so each is written under the name of the project that
+        reported it and the owner tells them apart; a message that names no
+        project is written as the engine gave it.
+        """
+        if self.project or not event.projects:
+            return ""
+        return str(event.projects[0]).strip()
+
     def on_event(self, event: stream.Event) -> None:
         """Show one thing the engine reported while it worked.
 
         A message that names another project is not shown while this session is
         on a project of its own, and a message that names no project is shown as
-        the engine gave it. With no project active nothing is filtered.
+        the engine gave it. With no project active nothing is filtered, and each
+        message states the project it belongs to.
         """
         if not self.message_shown(event):
             return
         if event.kind == stream.TEXT:
-            self.composition.append_text(redact(str(event.data.get("text") or "")))
+            self.composition.append_text(
+                redact(str(event.data.get("text") or "")), self.message_source(event)
+            )
         elif event.kind == stream.ACTION:
             self.composition.report_action(self.action_text(event))
         elif event.kind == stream.PROPOSAL:

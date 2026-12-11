@@ -79,6 +79,11 @@ ACTION_NOT_COMPLETED = "not_completed"
 # What an action entry starts with, so it reads as its own kind of content.
 ACTION_MARKER = "•"
 
+# What a message that carries the project it belongs to is written with: the
+# name of that project before the message, so a session showing the messages of
+# every project states which project reported each of them.
+PROJECT_MARK = "[%s] "
+
 # The markers a line of a change carries, so what it adds, what it removes and
 # what it keeps as context stay distinguishable in a terminal that shows no
 # colour at all.
@@ -698,14 +703,29 @@ class Composition:
         self.touch()
         return item
 
-    def append_text(self, delta: str) -> None:
+    def append_text(self, delta: str, source: str = "") -> None:
+        """Add text to the answer, written under the project that reported it.
+
+        ``source`` names the project a message belongs to. Text of the same
+        project joins the text beside it, as an answer arriving piece by piece
+        does; text of another project, or of none, never joins it, and a message
+        that carries a project is written with that project's name before it.
+        A message that names no project is added as it was given.
+        """
         block = self.live()
         if block is None:
             block = self.add_answer()
-        if block.items and block.items[-1].kind == TEXT:
-            block.items[-1].data["text"] = block.items[-1].data.get("text", "") + delta
+        last = block.items[-1] if block.items else None
+        if (
+            last is not None
+            and last.kind == TEXT
+            and last.data.get("source", "") == source
+        ):
+            last.data["text"] = last.data.get("text", "") + delta
         else:
-            block.items.append(Item(TEXT, {"text": delta}))
+            if source:
+                delta = PROJECT_MARK % source + delta
+            block.items.append(Item(TEXT, {"text": delta, "source": source}))
         self.touch()
 
     def finish(self, state: str) -> Optional[Block]:

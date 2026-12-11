@@ -45,11 +45,12 @@ has to see, and fails when any of them is withdrawn:
   record after that answer; and a question a finished request left
   unanswered, still shown and still waiting with no request in flight, whose
   answer is delivered nowhere and recorded against no other question;
-* the two project modes: with no project set every daemon message appears
-  whatever project it belongs to while the session still states that no project
-  is set, and with a project set — selected through the session or taken from
-  the startup folder — only that project's messages appear and another
-  project's message never does.
+* the two project modes: with no project set the report the session opens with
+  and the report a request produces both show the work of every project, the
+  daemon's own message appears whatever project it belongs to, and the session
+  still states that no project is set, while with a project set — selected
+  through the session or taken from the startup folder — only that project's
+  messages appear and another project's message never does.
 
 The client under test is the copy the real ``install.sh`` installed for ordinary
 use. It is started by name from a working place unrelated to the source tree, on
@@ -1920,15 +1921,38 @@ class WholeSessionProofTest(InstalledCase):
             env["FORGEL_CODE_HOME"] = str(self.base / "observation" / name)
             return env
 
-        # -- no project set: every daemon message, no project adopted ------
-        plain = self.start_session(self.other_place, fresh("no-project"))
+        # -- no project set: the report the session opens with -------------
+        # The daemon's report already holds the work of two projects when the
+        # session opens: the state read at the session's first moment shows both
+        # of them, and no project is adopted from that report.
+        held = self.base / "observation" / "held-projects.json"
+        held.write_text(
+            json.dumps(
+                [
+                    {"id": "acme-1", "name": "acme", "state": "task pending"},
+                    {"id": "beta-1", "name": "beta", "state": "task pending"},
+                ]
+            ),
+            encoding="utf-8",
+        )
+        opened_env = fresh("no-project-held")
+        opened_env["DELIVERY_PROJECTS"] = str(held)
+        plain = self.start_session(self.other_place, opened_env)
         opening = plain.wait_for(
             lambda shown: "project: none (no project is set)" in self.flat(shown)
-            and "no project selected" in self.flat(shown),
-            "the session with no project never stated it plainly",
+            and "no project selected" in self.flat(shown)
+            and "acme-1" in self.flat(shown)
+            and "beta-1" in self.flat(shown),
+            "the report the session opened with named no project's work",
+        )
+        self.assertEqual(
+            self.starts(),
+            [],
+            "the session sent a request to read the report it opened with",
         )
         self.assertIn("project: none (no project is set)", self.flat(opening))
         self.assertIn("no project selected", self.flat(opening))
+        self.assertNotIn("project: acme", self.flat(opening))
         plain.type_line("report the news")
         everything = plain.wait_for_text(
             "the acme work moved",
@@ -1940,9 +1964,24 @@ class WholeSessionProofTest(InstalledCase):
         self.assertNotIn("project: acme", self.flat(everything))
         # The project the engine is working on is not adopted from its answer.
         self.assertNotIn("engine-work", self.flat(everything))
-        # The daemon takes on the work of two different projects; the state the
-        # session reads after this request reports both, and no project is
-        # adopted from them.
+        plain.type_line("exit")
+        self.assertEqual(plain.wait(), 0)
+        self.leaves_the_terminal_as_it_found_it(plain)
+
+        # -- no project set: the report a request produces ------------------
+        # The daemon takes on the work of two different projects while the
+        # session is open; the state the session reads after that request
+        # reports both, and no project is adopted from them.
+        started_env = fresh("no-project-started")
+        started_env["DELIVERY_PROJECTS"] = str(
+            self.base / "observation" / "started-projects.json"
+        )
+        plain = self.start_session(self.other_place, started_env)
+        plain.wait_for(
+            lambda shown: "project: none (no project is set)" in self.flat(shown)
+            and "no project selected" in self.flat(shown),
+            "the session with no project never stated it plainly",
+        )
         plain.type_line("start the new work")
         started = plain.wait_for(
             lambda shown: "acme-1" in self.flat(shown) and "beta-1" in self.flat(shown),

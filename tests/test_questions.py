@@ -667,6 +667,23 @@ class MultipleAnswerTest(StreamCase):
             [{"question": "q-2", "selected": ["unit"], "text": ""}],
         )
 
+    def test_typed_text_with_no_option_ticked_is_the_whole_answer(self) -> None:
+        self.ask(MULTIPLE)
+        session = self.session()
+        self.open_question(session, MULTIPLE)
+
+        for character in "smoke test only":
+            session.dispatch(Key("char", character))
+        session.dispatch(Key("enter"))
+
+        self.assertTrue(wait_for(lambda: self.answers() != []), self.output())
+        # Nothing was ticked, so the typed words are delivered on their own and
+        # no offered option travels with them.
+        self.assertEqual(
+            self.answers(),
+            [{"question": "q-2", "selected": [], "text": "smoke test only"}],
+        )
+
     def test_confirming_nothing_sends_nothing_and_says_what_is_missing(self) -> None:
         self.ask(MULTIPLE)
         session = self.session()
