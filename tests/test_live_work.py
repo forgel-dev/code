@@ -64,6 +64,17 @@ STUB_ENGINE = textwrap.dedent(
     STATE = os.environ["LIVE_STUB_STATE"]
     OPEN = os.environ.get("LIVE_STUB_OPEN") or ""
 
+    def option(name):
+        for index, argument in enumerate(argv):
+            if argument == name and index + 1 < len(argv):
+                return argv[index + 1]
+            if argument.startswith(name + "="):
+                return argument.split("=", 1)[1]
+        return ""
+
+    # The project the request being answered acts on, named on its messages.
+    PROJECT = option("--project")
+
 
     def publish(tasks=(), stage=""):
         value = {"tasks": list(tasks), "stage": stage}
@@ -82,6 +93,9 @@ STUB_ENGINE = textwrap.dedent(
 
 
     def emit(payload):
+        if PROJECT and "project" not in payload and payload.get("kind") == "text":
+            # The work a request reports belongs to the project it acts on.
+            payload = dict(payload, project=PROJECT)
         sys.stdout.write(json.dumps(payload, ensure_ascii=False) + chr(10))
         sys.stdout.flush()
 

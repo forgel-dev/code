@@ -234,8 +234,9 @@ An event names its kind in `kind`, or in `type`.
   in `id` and its name in `name`, exactly as the folder and active answers name
   a project. The client reads that name to place the message and nothing else
   of it: reading it selects nothing, changes nothing and never decides the
-  project a request acts on. A message that names no project is not placed and
-  is shown as it was given.
+  project a request acts on. A message that names no project is not placed: with
+  a project set it is never shown, because it cannot belong to the active
+  project, and with no project set it is shown as it was given.
 
 - **Text.** A text event carries the agent's answer text in `text`, or in
   `delta`, `chunk`, `content` or `reply`. The text is appended to the answer as

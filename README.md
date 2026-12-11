@@ -594,7 +594,8 @@ explicit project, or it has no project at all.
   nothing the owner sends is attributed to any project. Each such message is
   written under the name of the project that reported it, in the order it
   arrived, so no message is mistaken for another project's work; a message that
-  names no project is shown as the engine gave it. The daemon's own report
+  names no project belongs to none and is shown as the engine gave it. The
+  daemon's own report
   of the projects it holds is shown as well, read with every state read — when
   the session opens and after each request the owner sends — so the work of
   every project appears unfiltered, and none of those projects becomes the
@@ -608,8 +609,9 @@ project being set, and the cause is stated with it. These are the only two
 modes; nothing else selects a project.
 
 With a project active, that project is the single project of the session: only
-its daemon messages appear — a message naming another project is not shown and
-a message naming no project is shown as the engine gave it — the header, the
+its daemon messages appear — a message naming another project is never shown,
+and neither is one that names no project at all, since it cannot belong to the
+active project — the header, the
 working-state section and the task list speak about it, and everything the
 session asks the engine concerns it, so tasks of another project never appear.
 With no project active the working-state section shows no task of any project

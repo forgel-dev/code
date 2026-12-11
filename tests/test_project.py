@@ -694,6 +694,15 @@ class MessageModeTest(PlaceCase):
         ]
         self.set_state(state)
 
+    def forget_conversation(self) -> None:
+        """Start the next session of this place with no kept conversation.
+
+        A session shows the turns kept for its working place, so a turn read
+        back from an earlier session says nothing about what this one shows.
+        """
+        for kept in (self.store.path.parent / "conversations").glob("*"):
+            kept.unlink()
+
     def test_only_the_active_projects_messages_appear(self) -> None:
         self.attach(str(self.place), "acme")
         self.messages(("acme", "the acme work moved"), ("other", "the other work moved"))
@@ -711,14 +720,17 @@ class MessageModeTest(PlaceCase):
         _, text = self.run_session(["please look at the work"])
         self.assertIn("the acme work moved", text)
 
-    def test_a_message_naming_no_project_is_shown_in_either_mode(self) -> None:
+    def test_a_message_naming_no_project_is_shown_only_with_no_project(self) -> None:
         self.messages((None, "a message of no project"))
         _, text = self.run_session(["please look at the work"])
         self.assertIn("a message of no project", text)
         self.attach(str(self.place), "acme")
+        self.forget_conversation()
         self.clear_calls()
         _, text = self.run_session(["please look at the work"])
-        self.assertIn("a message of no project", text)
+        # A message that names no project belongs to no project, so it never
+        # appears while this session is on one.
+        self.assertNotIn("a message of no project", text)
 
     def test_every_projects_messages_appear_with_no_project_active(self) -> None:
         self.messages(
@@ -787,7 +799,7 @@ class MessageModeTest(PlaceCase):
         self.assertIn("the acme work moved", text)
         self.assertNotIn("[acme]", text)
 
-    def test_a_message_that_names_no_project_is_shown_as_it_was_given(self) -> None:
+    def test_a_message_that_names_no_project_shows_with_no_project_set(self) -> None:
         self.messages((None, "a message of no project"))
         _, text = self.run_session(["please look at the work"])
         self.assertIn("a message of no project", text)

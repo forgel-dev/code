@@ -5035,16 +5035,22 @@ class InteractiveSession:
     def message_shown(self, event: stream.Event) -> bool:
         """Whether one daemon message belongs to the mode the session is in.
 
-        With a project active, a message that names another project never
-        appears, while a message that names the active project does. A message
-        that names no project is shown as the engine gave it, because it cannot
-        be placed; with no project active every message appears unfiltered. The
-        message never decides the project: it only decides whether it is shown.
+        With a project active, only a message that names it appears: a message
+        naming another project never appears, and neither does one that names
+        no project at all, because it cannot belong to the active project. With
+        no project active every message appears unfiltered. A question, an
+        action or a proposal is not a project message, so no project decides
+        whether it is shown. The message never decides the project: it only
+        decides whether it is shown.
         """
-        if not self.project or not event.projects:
+        if not self.project:
             return True
         active = self.project.strip().lower()
-        return any(name.strip().lower() == active for name in event.projects)
+        if any(name.strip().lower() == active for name in event.projects):
+            return True
+        if event.projects:
+            return False
+        return event.kind != stream.TEXT
 
     def message_source(self, event: stream.Event) -> str:
         """The project a message is written under, when the session has none.
@@ -5053,7 +5059,7 @@ class InteractiveSession:
         written under a name. With no project the session shows the messages of
         every project, so each is written under the name of the project that
         reported it and the owner tells them apart; a message that names no
-        project is written as the engine gave it.
+        project belongs to none and is written as the engine gave it.
         """
         if self.project or not event.projects:
             return ""
@@ -5062,10 +5068,9 @@ class InteractiveSession:
     def on_event(self, event: stream.Event) -> None:
         """Show one thing the engine reported while it worked.
 
-        A message that names another project is not shown while this session is
-        on a project of its own, and a message that names no project is shown as
-        the engine gave it. With no project active nothing is filtered, and each
-        message states the project it belongs to.
+        A message that names another project, or none at all, is not shown while
+        this session is on a project of its own. With no project active nothing
+        is filtered, and each message states the project it belongs to.
         """
         if not self.message_shown(event):
             return

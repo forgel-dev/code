@@ -50,7 +50,8 @@ has to see, and fails when any of them is withdrawn:
   daemon's own message appears whatever project it belongs to, and the session
   still states that no project is set, while with a project set — selected
   through the session or taken from the startup folder — only that project's
-  messages appear and another project's message never does.
+  messages appear and a message of another project or of no project at all
+  never does.
 
 The client under test is the copy the real ``install.sh`` installed for ordinary
 use. It is started by name from a working place unrelated to the source tree, on
@@ -2005,7 +2006,11 @@ class WholeSessionProofTest(InstalledCase):
         selected.type_line("report the news")
         selected.wait_for_text("the acme work moved")
         selected.wait_for_text("state: ready for the next message")
-        self.assertIn("a message of no project", self.flat(selected.stable()))
+        self.assertNotIn(
+            "a message of no project",
+            selected.raw(),
+            "a message of no project appeared while a project was set",
+        )
         self.assertNotIn(
             "the other work moved",
             selected.raw(),
@@ -2024,7 +2029,11 @@ class WholeSessionProofTest(InstalledCase):
         folder.type_line("report the news")
         folder.wait_for_text("the acme work moved")
         folder.wait_for_text("state: ready for the next message")
-        self.assertIn("a message of no project", self.flat(folder.stable()))
+        self.assertNotIn(
+            "a message of no project",
+            folder.raw(),
+            "a message of no project appeared while a project was set",
+        )
         self.assertNotIn(
             "the other work moved",
             folder.raw(),

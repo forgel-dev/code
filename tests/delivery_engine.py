@@ -124,7 +124,23 @@ ONE_FILE = [
 ]
 
 
+# The project the request being answered acts on. Everything a request reports
+# belongs to that project, so the engine names it on each message it reports.
+REQUEST_PROJECT = ""
+
+# The kinds of event that carry a message of the work.
+MESSAGE_KINDS = frozenset(
+    ["text", "delta", "reply", "chunk", "token", "message", "output"]
+)
+
+
 def emit(payload):
+    if (
+        REQUEST_PROJECT
+        and "project" not in payload
+        and str(payload.get("kind") or "").lower() in MESSAGE_KINDS
+    ):
+        payload = dict(payload, project=REQUEST_PROJECT)
     sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
     sys.stdout.flush()
 
@@ -587,7 +603,8 @@ def report_the_news():
     """The daemon's messages, each naming the project it belongs to."""
     emit({"kind": "text", "project": "acme", "text": "the acme work moved"})
     emit({"kind": "text", "project": "other", "text": "the other work moved"})
-    emit({"kind": "text", "text": "a message of no project"})
+    # This one names no project at all, so it belongs to none of them.
+    emit({"kind": "text", "project": None, "text": "a message of no project"})
 
 
 def leave_the_questions_with_the_engine():
@@ -724,6 +741,8 @@ def wait_for_the_lock():
 
 
 def answer(argv):
+    global REQUEST_PROJECT
+    REQUEST_PROJECT = value_of(argv, "--project") or ""
     request = value_of(argv, "--text")
     record("DELIVERY_SAY_LOG", {"event": "start", "text": request, "time": time.time()})
     mark_open(request)
