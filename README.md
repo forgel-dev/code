@@ -418,8 +418,9 @@ what the agent continues with. A request that printed its answer and is still
 reading its input for a question it asked stays open until that question is
 decided, so the decision reaches the agent after the answer as well. A question
 the engine keeps in its own state is shown the same way with no request running:
-the session reads the questions that wait from the state the engine reports, so
-a decision the agent is waiting for appears even before you send anything. The
+the session reads the questions that wait from the state the engine reports while
+you are at the prompt, so a decision the agent comes to need is drawn as it is
+asked, before you send anything. The
 answer is recorded against the question it was given for, so it reaches the agent
 that asked it even when the request that asked it has ended. While a
 question is open the keyboard acts inside it, the message you already composed
@@ -596,10 +597,11 @@ explicit project, or it has no project at all.
   arrived, so no message is mistaken for another project's work; a message that
   names no project belongs to none and is shown as the engine gave it. The
   daemon's own report
-  of the projects it holds is shown as well, read with every state read — when
-  the session opens and after each request the owner sends — so the work of
-  every project appears unfiltered, and none of those projects becomes the
-  session's project.
+  of the projects it holds is shown as well, read with every state read and while
+  the owner waits at the prompt — when the session opens, after each request the
+  owner sends, and whenever the daemon reports something new — so the work of
+  every project appears unfiltered as it arrives, and none of those projects
+  becomes the session's project.
 
 The project the engine is currently working on never becomes the session's
 project, neither at start nor later, and a daemon message that names a project

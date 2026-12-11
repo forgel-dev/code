@@ -482,6 +482,9 @@ def _question_data(payload: Dict[str, Any], state: str = "") -> Optional[Dict[st
         "options": options,
         "multiple": _question_multiple(payload),
         "state": state,
+        # The project the question belongs to, so the answer given to it reaches
+        # the work that waits for it; empty when it names none.
+        "project": (project_names(payload) or ("",))[0],
     }
 
 

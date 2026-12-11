@@ -1771,6 +1771,136 @@ class WholeSessionProofTest(InstalledCase):
         self.assertEqual(session.wait(), 0)
         self.leaves_the_terminal_as_it_found_it(session)
 
+    def test_a_question_that_arrives_while_the_owner_waits_is_drawn_at_once(
+        self,
+    ) -> None:
+        """The engine starts waiting for two decisions while the owner sits still."""
+        session = self.start_session(self.other_place)
+        session.wait_for(
+            lambda shown: "project: none (no project is set)" in self.flat(shown)
+            and "release: " in self.flat(shown),
+            "the session with no project never settled",
+        )
+        # The read the session opens with is over: nothing reads the engine
+        # behind it, so what follows is drawn by the session's own waiting read.
+        time.sleep(0.5)
+        self.assertEqual(
+            self.starts(), [], "the session sent a request before anything was asked"
+        )
+
+        # The agent needs two decisions; the engine keeps them waiting while the
+        # owner sends nothing at all.
+        self.questions_state.write_text(
+            json.dumps(
+                [
+                    {
+                        "project": "acme",
+                        "id": "q-port",
+                        "question": "which port should it listen on?",
+                        "state": "pending",
+                        "options": [
+                            {
+                                "id": "8080",
+                                "label": "8080",
+                                "description": "the default port",
+                            },
+                            {
+                                "id": "9090",
+                                "label": "9090",
+                                "description": "a second service",
+                            },
+                        ],
+                    },
+                    {
+                        "project": "acme",
+                        "id": "q-host",
+                        "question": "which host should it bind to?",
+                        "state": "pending",
+                        "options": [
+                            {
+                                "id": "localhost",
+                                "label": "localhost",
+                                "description": "this machine only",
+                            },
+                            {
+                                "id": "any",
+                                "label": "0.0.0.0",
+                                "description": "every interface",
+                            },
+                        ],
+                    },
+                ]
+            ),
+            encoding="utf-8",
+        )
+        shown = session.wait_for(
+            lambda text: all(
+                fragment in self.flat(text)
+                for fragment in (
+                    "question from the agent",
+                    "1 of 2 · 1 still waiting",
+                    "which port should it listen on?",
+                    "8080 — the default port",
+                    "9090 — a second service",
+                    "which host should it bind to?",
+                    "localhost — this machine only",
+                    "0.0.0.0 — every interface",
+                    "your own answer: (type it here)",
+                    "state: waiting for your answer to 2 question(s)",
+                )
+            ),
+            "the question that arrived while the owner waited was never drawn",
+        )
+        self.assertEqual(
+            self.starts(),
+            [],
+            "the question was only shown after a request of the owner's own",
+        )
+        self.assertIn("project: none (no project is set)", self.flat(shown))
+
+        # The owner picks the second answer of the first question, and exactly it
+        # reaches the question that asked it.
+        session.send(DOWN)
+        session.send("\r")
+        session.wait_for(
+            lambda text: len(self.decisions()) == 1 and "answer taken:" in self.flat(text),
+            "the picked answer never reached the engine's question record",
+        )
+        self.assertEqual(
+            self.decisions(),
+            [{"question": "q-port", "selected": ["9090"], "text": ""}],
+            "the picked answer did not reach exactly the question that asked it",
+        )
+
+        # The other one is answered with the owner's own words, and only that
+        # question receives them.
+        session.send("the host my colleague uses")
+        session.send("\r")
+        session.wait_for(
+            lambda text: len(self.decisions()) == 2
+            and "question from the agent" not in self.flat(text),
+            "the typed answer never reached the engine's question record",
+        )
+        self.assertEqual(
+            self.decisions()[1],
+            {
+                "question": "q-host",
+                "selected": [],
+                "text": "the host my colleague uses",
+            },
+            "the typed answer was not delivered as exactly the owner's words",
+        )
+        kept = json.loads(self.questions_state.read_text(encoding="utf-8"))
+        self.assertEqual(
+            [question.get("state") for question in kept],
+            ["answered", "answered"],
+            "the engine still waited for a question the owner had answered",
+        )
+
+        session.type_line("exit")
+        self.assertEqual(session.wait(), 0)
+        self.leaves_the_terminal_as_it_found_it(session)
+
     def test_a_question_already_waiting_when_the_session_opens_is_shown(self) -> None:
         """The state read at the session's first moment draws the waiting question."""
         self.questions_state.write_text(
@@ -1991,6 +2121,45 @@ class WholeSessionProofTest(InstalledCase):
         self.assertIn("project: none (no project is set)", self.flat(started))
         self.assertIn("no project selected", self.flat(started))
         self.assertNotIn("project: acme", self.flat(started))
+        plain.type_line("exit")
+        self.assertEqual(plain.wait(), 0)
+        self.leaves_the_terminal_as_it_found_it(plain)
+
+        # -- no project set: the report that arrives while the owner waits ---
+        # The daemon takes on the work of two different projects while the owner
+        # sends nothing at all: the report reaches the screen as it arrives, and
+        # neither project becomes the session's own.
+        late_env = fresh("no-project-late")
+        late_projects = self.base / "observation" / "late-projects.json"
+        late_env["DELIVERY_PROJECTS"] = str(late_projects)
+        plain = self.start_session(self.other_place, late_env)
+        plain.wait_for(
+            lambda shown: "project: none (no project is set)" in self.flat(shown)
+            and "no project selected" in self.flat(shown),
+            "the session with no project never stated it plainly",
+        )
+        asked_before = len(self.starts())
+        late_projects.write_text(
+            json.dumps(
+                [
+                    {"id": "acme-1", "name": "acme", "state": "task pending"},
+                    {"id": "beta-1", "name": "beta", "state": "task pending"},
+                ]
+            ),
+            encoding="utf-8",
+        )
+        arrived = plain.wait_for(
+            lambda shown: "acme-1" in self.flat(shown) and "beta-1" in self.flat(shown),
+            "the daemon's report that arrived while the owner waited never appeared",
+        )
+        self.assertEqual(
+            len(self.starts()),
+            asked_before,
+            "the session sent a request to see the report that arrived by itself",
+        )
+        self.assertIn("project: none (no project is set)", self.flat(arrived))
+        self.assertIn("no project selected", self.flat(arrived))
+        self.assertNotIn("project: acme", self.flat(arrived))
         plain.type_line("exit")
         self.assertEqual(plain.wait(), 0)
         self.leaves_the_terminal_as_it_found_it(plain)

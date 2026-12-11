@@ -4,8 +4,10 @@ The owner writes sentences. The client turns one sentence into at most one of
 the engine's own commands, shows what the engine answered, and reads the task
 and release state from the engine when the session opens, while one of its
 requests runs and after every request, so what a request produced is shown with
-it and nothing is read while the owner is idle. It never calls a model, never
-reads a project and never runs a check.
+it. The questions the engine waits for, and the daemon's report with no project
+set, are read while the owner waits as well, so both reach the owner without a
+request of their own. It never calls a model, never reads a project and never
+runs a check.
 
 The session speaks the owner's language: its own wording exists in English,
 Russian, French and Spanish, and the owner's sentence reaches the engine
@@ -148,6 +150,10 @@ SECTION_SEPARATOR = " · "
 # How often the state of the running work is read while a request runs, so the
 # working-state section follows the work as it moves.
 LIVE_STATE_INTERVAL = 0.4
+
+# How often what the engine reports is read while the owner waits, so a question
+# the agent needs decided and a daemon message reach the owner as they arrive.
+IDLE_STATE_INTERVAL = 1.0
 
 ID_ALPHABET = frozenset(
     "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ._-#"
@@ -3334,10 +3340,9 @@ class InteractiveSession:
         self.active = False
         self.queued: List[Dict[str, Any]] = []
         self.leave_requested = False
-        # The one read that starts the session: it happens beside the input, so
-        # a typed character is never held behind it. Nothing reads the state
-        # while the owner is idle.
+        # The read beside the input, and the moment of the last one.
         self.state_reader: Optional[threading.Thread] = None
+        self.state_read_at = 0.0
         # The proposal the agent is waiting for an answer to, and whether the
         # request that carried it has already been answered.
         self.proposal: Optional[Dict[str, Any]] = None
@@ -3799,22 +3804,31 @@ class InteractiveSession:
             question = self.questions[0] if self.questions else None
             return question, self.question_input
 
-    def report_question(self, data: Dict[str, Any]) -> None:
+    def report_question(
+        self, data: Dict[str, Any], projects: Sequence[str] = ()
+    ) -> None:
         """Take one report of a question: show it while it waits, drop it once over.
 
         A report may carry one question or a whole set of them; each question of
-        the set is taken on its own, in the order the set gives them.
+        the set is taken on its own, in the order the set gives them. ``projects``
+        names the project the report belongs to, so the answer given to it
+        reaches the work that waits for it.
         """
+        project = next(
+            (name.strip() for name in projects if name and name.strip()), None
+        )
         questions = data.get("questions")
         if isinstance(questions, (list, tuple)):
             for question in questions:
-                self.take_question(question)
+                self.take_question(question, project)
         else:
-            self.take_question(data)
+            self.take_question(data, project)
         self.sync_work()
         self.paint()
 
-    def take_question(self, data: Dict[str, Any]) -> None:
+    def take_question(
+        self, data: Dict[str, Any], project: Optional[str] = None
+    ) -> None:
         """Show one reported question while it waits, or drop it once it is over."""
         state = str(data.get("state") or stream.QUESTION_PENDING)
         if state != stream.QUESTION_PENDING:
@@ -3822,7 +3836,7 @@ class InteractiveSession:
             # answer, so it stops being displayed.
             self.forget_question(data)
         else:
-            self.keep_question(data)
+            self.keep_question(data, project=project)
 
     def keep_question(
         self,
@@ -3840,6 +3854,9 @@ class InteractiveSession:
         shown = dict(data)
         shown["state"] = stream.QUESTION_PENDING
         key = question_key(shown)
+        # The project the question names comes first: a question the engine
+        # reports in its own state is answered on the work waiting for it.
+        named = project or str(shown.get("project") or "").strip() or None
         with self.question_lock:
             if key in self.answered_questions:
                 return False
@@ -3853,7 +3870,7 @@ class InteractiveSession:
                     return True
             self.questions.append(shown)
             self.question_owners[key] = asked_by
-            self.question_projects[key] = project
+            self.question_projects[key] = named
             if len(self.questions) == 1:
                 self.question_input = question_input(shown)
             return True
@@ -4684,6 +4701,7 @@ class InteractiveSession:
         """
         if self.stopped or not self.engine_ready:
             return
+        self.state_read_at = time.monotonic()
         thread = threading.Thread(target=self._read_state_once, daemon=True)
         self.state_reader = thread
         thread.start()
@@ -4694,8 +4712,62 @@ class InteractiveSession:
         except Exception:  # pragma: no cover - a read never ends the session
             return
 
+    def read_reported_state(self) -> None:
+        """Read what the engine reports with no request of the owner's own.
+
+        A decision the agent needs and a daemon message may reach the engine
+        while the owner sits at the prompt: the questions it still waits for are
+        read from the state it reports, and with no project set so is the work
+        every project holds. The task and release state stays with the owner's
+        own requests, so a read that finds nothing new draws nothing.
+        """
+        if self.stopped or not self.engine_ready:
+            return
+        with self.state_lock:
+            reported: set = set()
+            if not self.project:
+                reports, questions = self.read_daemon_state()
+                self.daemon_messages = reports
+                reported |= questions
+            reported |= self.collect_questions(self.read_session_state(), self.project)
+            self.settle_state_questions(reported)
+        if self.stopped:
+            # The session ended while the read was beside the input.
+            return
+        self.show_daemon_messages()
+        self.sync_work()
+        self.paint()
+
+    def read_reported_beside_input(self) -> None:
+        """Read what the engine reports while the owner waits, beside the input.
+
+        The read happens in the background and at most once per interval, so no
+        keystroke is held back by it and a read still running is never
+        overlapped. A request of the owner's own carries its own state.
+        """
+        if self.stopped or not self.engine_ready:
+            return
+        if self.active or (self.worker is not None and self.worker.running()):
+            return
+        thread = self.state_reader
+        if thread is not None and thread.is_alive():
+            return
+        now = time.monotonic()
+        if now - self.state_read_at < IDLE_STATE_INTERVAL:
+            return
+        self.state_read_at = now
+        thread = threading.Thread(target=self._read_reported_once, daemon=True)
+        self.state_reader = thread
+        thread.start()
+
+    def _read_reported_once(self) -> None:
+        try:
+            self.read_reported_state()
+        except Exception:  # pragma: no cover - a read never ends the session
+            return
+
     def join_state_reader(self) -> None:
-        """Let the opening read finish; the session is ending."""
+        """Let the read beside the input finish; the session is ending."""
         thread = self.state_reader
         if thread is not None:
             thread.join(2.0)
@@ -5084,7 +5156,7 @@ class InteractiveSession:
             self.offer_proposal(event.data)
             return
         elif event.kind == stream.QUESTION:
-            self.report_question(event.data)
+            self.report_question(event.data, event.projects)
             return
         self.paint()
 
@@ -5371,6 +5443,10 @@ class InteractiveSession:
                     # what it was already given. Nothing is written twice.
                     last_size = size
                     self.paint()
+                # Nothing was typed: read what the engine reports with no
+                # request of the owner's own, so a question and a daemon
+                # message reach the screen as they arrive.
+                self.read_reported_beside_input()
         except KeyboardInterrupt:  # pragma: no cover - interactive convenience
             pass
         finally:

@@ -1,9 +1,11 @@
-"""An idle session asks the engine for nothing and writes nothing of its own.
+"""An idle session reads what the agent waits for and writes nothing of its own.
 
 The session reads the task and release state when it opens and after a request
-the owner made, so an owner who pauses costs nothing: while the supplying side
-of the input stays silent and nothing changes, no engine process runs and no
-output appears. What the engine reports is shown with the owner's own request.
+the owner made, so an owner who pauses costs nothing of the work state. While the
+owner waits it reads the questions the agent waits for and, with no project set,
+the daemon's own report, so a decision the agent needs and a message of any
+project reach the owner without a request of theirs. A read that finds nothing
+new writes nothing at all.
 """
 
 from __future__ import annotations
@@ -76,6 +78,32 @@ STATE_TWO = {
         {"id": "t-2", "state": "done", "title": "write the docs"},
     ],
     "release": {"version": "0.1.2", "state": "closed"},
+}
+
+# The question the agent waits for while the owner sits at the prompt, as the
+# engine keeps it in the state it reports.
+QUESTION_STATE = {
+    "ok": True,
+    "questions": [
+        {
+            "project": "acme",
+            "id": "q-database",
+            "question": "which database should the service use?",
+            "state": "pending",
+            "options": [
+                {
+                    "id": "postgres",
+                    "label": "Postgres",
+                    "description": "the managed instance",
+                },
+                {
+                    "id": "sqlite",
+                    "label": "SQLite",
+                    "description": "one file beside the code",
+                },
+            ],
+        }
+    ],
 }
 
 
@@ -213,22 +241,76 @@ class IdleSessionTest(IdleCase):
         self.assertEqual(self.wait_for_exit(thread), 0)
         self.assertIn("session ended", output())
 
-    def test_an_idle_session_asks_the_engine_for_nothing(self) -> None:
+    def test_an_idle_session_reads_only_what_the_owner_waits_for(self) -> None:
         self.set_state(STATE_ONE)
         _, thread = self.start()
         output = self.out.getvalue
         self.assertTrue(wait_for(lambda: "release: 0.1.1 open" in output()))
 
-        # Nobody types and nothing changes: the session does no work of its own
-        # and says nothing of its own.
+        # Nobody types and nothing changes: the session writes nothing of its
+        # own and reads no work state, so the owner's screen stays as it is.
         before_calls = len(self.calls())
         before_output = output()
         time.sleep(3.0)
-        self.assertEqual(
-            len(self.calls()), before_calls, "an idle session asked the engine"
-        )
         self.assertEqual(output(), before_output, "an idle session wrote on its own")
+        read = [call[0] for call in self.calls()[before_calls:]]
+        self.assertIn(
+            "session", read, "an idle session never read the questions it waits for"
+        )
+        self.assertNotIn(
+            "tasks", read, "an idle session read the work state of its own"
+        )
+        self.assertNotIn(
+            "status", read, "an idle session read the work state of its own"
+        )
 
+        self.assertEqual(self.wait_for_exit(thread), 0)
+        self.assertIn("session ended", output())
+
+    def test_a_question_that_arrives_while_the_owner_waits_is_shown_and_answered(
+        self,
+    ) -> None:
+        self.set_state(STATE_ONE)
+        _, thread = self.start()
+        output = self.out.getvalue
+        self.assertTrue(wait_for(lambda: "release: 0.1.1 open" in output()))
+
+        # The agent asks its question while the owner is sitting at the prompt:
+        # nothing of the owner's own goes to the engine, and the question is
+        # drawn with every option it offers as it is asked.
+        self.set_state(QUESTION_STATE)
+        self.assertTrue(
+            wait_for(
+                lambda: "which database should the service use?" in output()
+                and "Postgres — the managed instance" in output()
+                and "SQLite — one file beside the code" in output()
+                and "your own answer: (type it here)" in output()
+            ),
+            "the question that arrived while the owner waited was never shown: %r"
+            % output(),
+        )
+        self.assertEqual(
+            [call for call in self.calls() if call[0] == "say"],
+            [],
+            "the question was only shown after a request of the owner's own",
+        )
+
+        # The owner picks the second answer, and exactly it is recorded against
+        # the question that asked it.
+        self.type("\x1b[B")
+        self.type("\r")
+        self.assertTrue(
+            wait_for(lambda: any(call[0] == "answer" for call in self.calls())),
+            "the picked answer never reached the engine: %r" % self.calls(),
+        )
+        recorded = [call for call in self.calls() if call[0] == "answer"][-1]
+        self.assertEqual(recorded[recorded.index("--question") + 1], "q-database")
+        self.assertEqual(recorded[recorded.index("--option") + 1], "sqlite")
+        self.assertNotIn("--text", recorded)
+        self.assertTrue(
+            wait_for(lambda: "answer taken:" in output()),
+            "the session did not state that the answer was taken: %r" % output(),
+        )
         self.assertEqual(self.wait_for_exit(thread), 0)
         self.assertIn("session ended", output())
 
