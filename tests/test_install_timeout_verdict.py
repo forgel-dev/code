@@ -29,15 +29,21 @@ from tests.test_install import (  # noqa: E402  (path set up above)
     _shell_quote,
 )
 
+# The bound every case configures. It is below the product default and large
+# enough that the probed session starts inside it, because the bound covers the
+# whole step: the clock below decides how long the step took, and the sessions
+# here start and answer at once.
+BOUND_SECONDS = 3
+
 # The fabricated clock the installer is handed: the nanoseconds since the epoch
 # it answers for the check's start, and the distance to the answer it gives for
-# the check's result. The distances are expressed against the one-second bound
-# under test: three times the bound has provably overrun it, one millisecond
-# over it ends just after it, and a zero distance keeps the step well inside it.
+# the check's result. The distances are expressed against the bound under test:
+# three times the bound has provably overrun it, one millisecond over it ends
+# just after it, and a zero distance keeps the step well inside it.
 CLOCK_BASE_NS = 1700000000000000000
-CLOCK_OVERRUN_NS = 3000000000
-CLOCK_JUST_AFTER_NS = 1001000000
-CLOCK_AT_LIMIT_NS = 1000000000
+CLOCK_OVERRUN_NS = 3 * BOUND_SECONDS * 1000000000
+CLOCK_JUST_AFTER_NS = BOUND_SECONDS * 1000000000 + 1000000
+CLOCK_AT_LIMIT_NS = BOUND_SECONDS * 1000000000
 CLOCK_IN_BOUND_NS = 0
 
 # The stand-in for the clock the check is timed with, exactly as the external
@@ -98,7 +104,7 @@ class TimeoutVerdictOrderingTest(unittest.TestCase):
         self.env = dict(self.installation.env)
         self.env.pop("FORGEL_CODE_PROFILE", None)
         self.env["TMPDIR"] = str(self.tmp)
-        self.env["FORGEL_CODE_TIMEOUT"] = "1"
+        self.env["FORGEL_CODE_TIMEOUT"] = str(BOUND_SECONDS)
 
     def controlled_clock(self, step_nanoseconds: int) -> None:
         """Hand the installer a clock that advances by that many nanoseconds."""
@@ -133,7 +139,7 @@ class TimeoutVerdictOrderingTest(unittest.TestCase):
             "install.sh reported success for a step that overran its bound:\n%s\n%s"
             % (result.stdout, result.stderr),
         )
-        self.assertIn("stopped after 1s", result.stderr)
+        self.assertIn("stopped after %ss" % BOUND_SECONDS, result.stderr)
         self.assertIn("did not put forgel-code on PATH", result.stderr)
         self.assertNotIn("PATH block written", result.stdout)
         self.assertNotIn("Fresh login shell check", result.stdout)
@@ -143,7 +149,7 @@ class TimeoutVerdictOrderingTest(unittest.TestCase):
     ) -> None:
         """An overrunning step that exits on its own first is still a timeout.
 
-        The clock says the step outlived its one-second bound; the step itself
+        The clock says the step outlived the bound under test; the step itself
         prints the report of a successful check and exits at once, so its
         result is available while only the watchdog's ``finished`` marker
         exists. No ``timed-out`` marker is ever written, which is exactly the
@@ -204,7 +210,7 @@ class TimeoutVerdictOrderingTest(unittest.TestCase):
 
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn("the fresh login shell exited with status 3", result.stderr)
-        self.assertNotIn("stopped after 1s", result.stderr)
+        self.assertNotIn("stopped after", result.stderr)
         self.assertNotIn("PATH block written", result.stdout)
         self.assertEqual(
             self.check_entries(),

@@ -22,18 +22,18 @@
 # It waits for that shell to finish answering and takes the verdict from that
 # answer: a shell that needs a while is judged by what it says, and a shell that
 # resolves something other than the launcher it just wrote fails the
-# installation. A watchdog stops a shell that reaches the limit, and the
-# installer times the check itself, so reaching the limit is always a failure
-# that says the shell did not answer, whatever the ordering of that shell's own
-# exit and the watchdog's timeout record. The absence of a recorded timeout at
-# the moment the check's result arrives is never taken as evidence that the
-# check kept its bound, and a shell that answered inside the limit keeps its own
-# outcome. Nothing the check started outlives it: the dedicated group, and the
-# descendants that left it, are stopped on every exit path. The installer
-# records what the fresh session resolved, on the passing and on the failing
-# path, and a failure names the change it made, where the client went and the
-# next step. Re-running replaces the installation; running with ``--uninstall``
-# removes it again.
+# installation. The installer times the check itself, so reaching the limit is
+# always a failure that says the shell did not answer, whatever the ordering of
+# that shell's own exit and the limit, and a shell that answered inside the
+# limit keeps its own outcome. The moment the limit elapses the check is ended
+# with a stop the shell cannot refuse, so the check is over at its limit and not
+# a grace period after it. Nothing the check started outlives it: the group it
+# was given when it started, and the descendants seen in it, are stopped on
+# every exit path, and no record the check may have failed to write is needed to
+# find them. The installer records what the fresh session resolved, on the
+# passing and on the failing path, and a failure names the change it made, where
+# the client went and the next step. Re-running replaces the installation;
+# running with ``--uninstall`` removes it again.
 #
 # Installing the client alone is not enough to use it, so the same run also
 # makes sure an engine the client supports is in place. The engine publishes its
@@ -118,22 +118,11 @@ CHECK_PATH=/usr/bin:/bin
 CHECK_COMMAND='printf "forgel-fresh-path=%s\n" "$PATH"; fresh=$(command -v forgel-code || true); printf "forgel-fresh-resolved=%s\n" "$fresh"'
 
 # The bound for the fresh-shell check, in seconds, when FORGEL_CODE_TIMEOUT is
-# unset, and the grace period the checked shell gets between the graceful stop
-# and the forceful one. A login shell reads its startup files in milliseconds;
-# ten seconds leaves room on a slow machine and still bounds a shell that never
-# answers.
+# unset. A login shell reads its startup files in milliseconds; ten seconds
+# leaves room on a slow machine and still bounds a shell that never answers. The
+# bound covers the whole check: the moment it elapses the check is stopped in a
+# way the shell cannot refuse, so nothing is waited for after it.
 DEFAULT_VERIFY_LIMIT=10
-VERIFY_GRACE=2
-
-# How long the installer waits for the watchdog's decision, in whole seconds,
-# derived from the grace period. One polling step of the watchdog is the longest
-# the decision can take after the checked command exits, so one grace period
-# covers it with room to spare. A watchdog that never answers cannot hold the
-# installer longer than this.
-DECISION_WAIT=$VERIFY_GRACE
-if [ "$DECISION_WAIT" -lt 1 ]; then
-    DECISION_WAIT=1
-fi
 
 # The profile files this installer can have written. ``--uninstall`` cleans the
 # block out of every one of them, so no stale PATH entry stays behind. The list
@@ -848,6 +837,40 @@ process_tree() {
         }'
 }
 
+# The process group this installer itself runs in, or nothing when it cannot be
+# read. The checked command is never signalled through a group it shares with
+# the installer.
+own_group() {
+    command -v ps >/dev/null 2>&1 || return 0
+    ps -o pgid= -p "$$" 2>/dev/null | tr -d ' ' || true
+}
+
+# The members of the checked command's own group, one pid per line, and nothing
+# at all for the installer's own group.
+group_members() {
+    group=$1
+    case $group in
+        ''|*[!0-9]*) return 0 ;;
+    esac
+    own=$(own_group) || own=
+    if [ -n "$own" ] && [ "$group" = "$own" ]; then
+        return 0
+    fi
+    process_group "$group"
+}
+
+# Every process the check is responsible for, one pid per line: the members of
+# the group the check was given when it started, and the descendants of the
+# checked command as they are at this moment. The list is taken before anything
+# is signalled, because a process whose parent is stopped first is reparented at
+# once and can no longer be found from that parent.
+check_processes() {
+    group_members "$CHECK_GROUP"
+    if [ -n "$CHECK_CHILD" ]; then
+        process_tree "$CHECK_CHILD"
+    fi
+}
+
 # Start the checked command in a process group of its own, and record that group
 # for the whole lifetime of the check: the command may exit at once while
 # something it started lives on in the same group. The launcher puts itself in a
@@ -889,37 +912,34 @@ except OSError:
 signal_group() {
     signal=$1
     group=$2
-    case $group in
-        ''|*[!0-9]*) return 0 ;;
-    esac
-    own=
-    if command -v ps >/dev/null 2>&1; then
-        own=$(ps -o pgid= -p "$$" 2>/dev/null | tr -d ' ') || own=
-    fi
-    if [ -n "$own" ] && [ "$group" = "$own" ]; then
+    members=$(group_members "$group")
+    if [ -z "$members" ]; then
         return 0
     fi
     if kill -"$signal" "-$group" 2>/dev/null; then
         return 0
     fi
     # A shell that cannot name a group signals its members one by one.
-    for pid in $(process_group "$group"); do
+    for pid in $members; do
         kill -"$signal" "$pid" 2>/dev/null || true
     done
     return 0
 }
 
-# Stop what the checked command started. The dedicated process group is the
-# primary target: everything that stayed in it goes at once, on the success path
-# as well as on the timeout path. A sweep of the checked command's descendants
-# follows, so a descendant that left the group is reached as well.
+# Stop everything the check started, in one step that cannot be refused: the
+# group the checked command was given when it started, everything that stayed in
+# it and everything it is still descending from, and the command itself. It runs
+# on the success path as well as on the limit path, and it needs no record the
+# check may have failed to write: what to stop is the identity the check was
+# given when it began.
 stop_check() {
     signal=$1
+    pids=$(check_processes)
     signal_group "$signal" "$CHECK_GROUP"
+    for pid in $pids; do
+        kill -"$signal" "$pid" 2>/dev/null || true
+    done
     if [ -n "$CHECK_CHILD" ]; then
-        for pid in $(process_tree "$CHECK_CHILD"); do
-            kill -"$signal" "$pid" 2>/dev/null || true
-        done
         kill -"$signal" "$CHECK_CHILD" 2>/dev/null || true
     fi
     return 0
@@ -942,8 +962,14 @@ cleanup_check() {
     fi
     CHECK_CLEANED=1
     if [ -n "$CHECK_WATCHER" ]; then
+        # The watchdog stops itself when it is asked to: its own handler ends
+        # the sleep it is in. A watchdog that does not answer is stopped, so a
+        # check never outlives the installer.
         kill -TERM "$CHECK_WATCHER" 2>/dev/null || true
-        wait "$CHECK_WATCHER" 2>/dev/null || true
+        if ! wait "$CHECK_WATCHER" 2>/dev/null; then
+            kill -KILL "$CHECK_WATCHER" 2>/dev/null || true
+            wait "$CHECK_WATCHER" 2>/dev/null || true
+        fi
         CHECK_WATCHER=
     fi
     if [ -n "$CHECK_GROUP" ] || [ -n "$CHECK_CHILD" ]; then
@@ -955,6 +981,10 @@ cleanup_check() {
         CHECK_CHILD=
     fi
     if [ -n "$CHECK_DIR" ]; then
+        # The check may have changed the permissions of its own directory: they
+        # are given back before the directory is removed, so a check that left no
+        # usable record of itself never leaves its working area behind either.
+        chmod -R u+rwX "$CHECK_DIR" 2>/dev/null || true
         rm -rf "$CHECK_DIR" 2>/dev/null || true
         CHECK_DIR=
     fi
@@ -966,47 +996,23 @@ check_interrupted() {
     exit "$1"
 }
 
-# Wait, for a bounded moment, until the watchdog has recorded its decision in
-# the private check directory: ``timed-out`` when the bound had elapsed before
-# the checked command exited, ``finished`` when it saw the command gone first.
-# Status 0 means the decision is there, 1 that the watchdog did not answer
-# within DECISION_WAIT seconds. The decision says which stop to expect; it is
-# not the verdict, which is the time the check took (see ``bounded_run``). The
-# wait never depends on the checked command, so a watchdog that never answers
-# delays the installer by that fixed limit at most.
-await_decision() {
-    decision_dir=$1
-    waited=0
-    while :; do
-        if [ -e "$decision_dir/timed-out" ] || [ -e "$decision_dir/finished" ]; then
-            return 0
-        fi
-        if [ "$waited" -ge "$DECISION_WAIT" ]; then
-            return 1
-        fi
-        sleep 1 2>/dev/null || true
-        waited=$((waited + 1))
-    done
-}
-
 # Run a command under a hard time bound. ``timeout`` from GNU coreutils is not
 # required and is not used: the command runs in the background and a watchdog
-# stops it once the bound elapsed. The watchdog records ``timed-out`` in the
-# private directory before it starts the graceful stop, and ``finished`` when it
-# saw the command gone before the bound; that record says which stop to expect,
-# never what the verdict is. The installer times the check itself and reports a
-# timeout whenever the measured time reached the bound, so the ordering between
-# the command's own exit, the record and the read of the result cannot turn a
-# step that overran into a success. A command that finished inside the bound
-# keeps its own status, a nonzero one included. After the graceful stop the
-# watchdog forcefully stops the rest of the checked command's process group once
-# the grace period has passed. Nothing the function starts survives it.
+# ends it once the bound elapsed. The installer times the check itself and takes
+# the verdict from that measurement: a check whose measured time reached the
+# bound is a timeout, so neither the order of the command's own exit and the
+# bound, nor a record the command may have prevented, can turn a step that
+# overran into a success. A check that answered inside the bound keeps its own
+# status, a nonzero one included. The moment the bound elapses the watchdog ends
+# the whole check with a stop the command cannot refuse, so the check is over at
+# its bound and not a grace period after it, and what the command left running is
+# stopped on every path. Nothing the function starts survives it.
 # CHECK_STATUS is 124 when the bound elapsed.
 #
 # The checked command leads a process group of its own (see ``start_check``), so
 # the group is what the cleanup signals, on the success path as much as on the
-# timeout path. Its three standard descriptors are redirected, so the group has
-# no terminal to hold it and cannot stop on a terminal access.
+# limit path. Its three standard descriptors are redirected, so the group has no
+# terminal to hold it and cannot stop on a terminal access.
 bounded_run() {
     limit=$1
     shift
@@ -1020,7 +1026,6 @@ bounded_run() {
     fi
     out=$CHECK_DIR/output
     timed_out=$CHECK_DIR/timed-out
-    finished=$CHECK_DIR/finished
     saved_umask=$(umask)
     umask 077
     if ! : > "$out"; then
@@ -1044,44 +1049,38 @@ bounded_run() {
             sleeper=
             elapsed=$((elapsed + 1))
             if ! kill -0 "$child" 2>/dev/null; then
-                # The command was gone inside the bound; record that so the
-                # caller knows which stop to expect.
-                : > "$finished" 2>/dev/null || true
                 exit 0
             fi
         done
+        # The bound elapsed: record it where it can be written, then end the
+        # check with a stop the command cannot refuse. The record only speaks for
+        # a host whose clock cannot time the step; it is never the verdict and
+        # never a condition of that stop.
         : > "$timed_out" 2>/dev/null || true
-        stop_check TERM
-        sleep "$VERIFY_GRACE" 2>/dev/null || true
         stop_check KILL
     ) &
     CHECK_WATCHER=$!
     wait "$child" || CHECK_STATUS=$?
+    # The command is over: how long it took is read before anything else is done,
+    # so stopping what it left behind is never part of the measurement.
     ended=$(now_millis)
     measured=$((ended - started))
-    if await_decision "$CHECK_DIR"; then
-        # The watchdog records its decision before it stops anything, so on
-        # the timeout path it may still own the graceful then the forceful
-        # stop; let it finish so nothing outlives the check.
-        wait "$CHECK_WATCHER" 2>/dev/null || true
-    else
-        # A watchdog that never answers is not allowed to hold the installer. A
-        # decision that never arrives is not evidence that the bound was kept;
-        # the measured time decides that below.
-        kill -KILL "$CHECK_WATCHER" 2>/dev/null || true
-        wait "$CHECK_WATCHER" 2>/dev/null || true
-    fi
-    # The verdict is the time the check took, never the presence of a record: a
-    # step that outlived the bound is a timeout even when it exited on its own
-    # before the timeout was recorded, and a step inside the bound keeps its own
-    # status, a nonzero one included.
-    if [ -e "$timed_out" ] || [ "$measured" -ge "$((limit * 1000))" ]; then
+    if [ "$measured" -ge "$((limit * 1000))" ]; then
+        # The installer's own measurement is the verdict: a step that outlived
+        # its bound fails here, whatever the ordering of its own exit and the
+        # bound, and a step that stayed inside it keeps its own status below.
         CHECK_STATUS=124
+    elif [ "$started" = "0" ] || [ "$ended" = "0" ]; then
+        # A host with no usable clock cannot time the step at all, so an overrun
+        # the watchdog saw is then the only evidence there is.
+        if [ -e "$timed_out" ]; then
+            CHECK_STATUS=124
+        fi
     fi
     CHECK_OUTPUT=$(cat "$out") || CHECK_OUTPUT=
-    # The check is released here, before any state the release reads is
-    # cleared: a successful check leaves nothing behind, exactly like a failed
-    # or a timed-out one.
+    # The check is released here, before any state the release reads is cleared:
+    # a check that answered leaves nothing behind, exactly like one that reached
+    # its bound.
     cleanup_check
     return 0
 }

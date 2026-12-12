@@ -64,8 +64,12 @@ that shell saw, what `forgel-code` resolved to there — a location, or a plain
 statement that it was not found — and the next step to take. A shell that does
 not answer is reported as such, and a shell that answered with its own failure is
 reported with that outcome instead of as a timeout, so a profile your login shell
-never reads is never reported as active. Re-running keeps exactly one marked
-block and leaves the rest of the file as it was.
+never reads is never reported as active. Reaching the limit ends the check at
+once with a stop the shell cannot refuse, so the run is over at its limit and
+not after it, and nothing the checked shell started outlives the check: its own
+session and whatever it left running are stopped whether it answered, failed or
+reached the limit, and no working area of the check is left behind. Re-running
+keeps exactly one marked block and leaves the rest of the file as it was.
 
 ### The engine
 

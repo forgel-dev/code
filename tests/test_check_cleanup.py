@@ -29,9 +29,14 @@ from tests.test_install import (  # noqa: E402  (path set up above)
 # How long a test waits for a process to disappear after the check returned.
 GONE_WAIT = 10.0
 
-# The background process a checked login shell starts. It ignores the graceful
-# stop, so only the forceful stop of the check's process group can end it; it
-# bounds its own life, so a leak cannot outlive the test run by long.
+# The bound the timed-out case configures. It is below the product default and
+# large enough that the probed session starts inside it: the bound covers the
+# whole step, the session's own start included.
+TIMEOUT_SECONDS = 3
+
+# The background process a checked login shell starts. It ignores an ordinary
+# stop request, so only the forceful stop of the check's process group can end
+# it; it bounds its own life, so a leak cannot outlive the test run by long.
 BACKGROUND_LOOP = (
     "sh -c 'trap \"\" TERM; i=0; "
     "while [ \"$i\" -lt 120 ]; do sleep 1; i=$((i + 1)); done' "
@@ -169,14 +174,19 @@ class CheckCleanupTest(unittest.TestCase):
         stub = _login_shell_starting_a_background_process_and_hanging(
             self.base / "stubs", self.record
         )
-        result = self.install(SHELL=stub, TMPDIR=tmp, FORGEL_CODE_TIMEOUT=1)
+        # Three seconds, below the product default: the bound covers the whole
+        # step, so the session has to have started and recorded itself before it
+        # elapses.
+        result = self.install(
+            SHELL=stub, TMPDIR=tmp, FORGEL_CODE_TIMEOUT=TIMEOUT_SECONDS
+        )
         self.assertNotEqual(
             result.returncode,
             0,
             "install.sh reported success for a check that never answered:\n%s"
             % result.stdout,
         )
-        self.assertIn("stopped after 1s", result.stderr)
+        self.assertIn("stopped after %ss" % TIMEOUT_SECONDS, result.stderr)
         background, shell_pid, group = self.recorded(result)
         self.assert_own_group(shell_pid, group)
         self.assertTrue(

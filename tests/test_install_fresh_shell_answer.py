@@ -42,8 +42,10 @@ LOGIN_SHELL = "/bin/sh"
 SLOW_ANSWER_SECONDS = 4
 
 # The bound a scenario configures when the check has to end quickly; the silent
-# shell cannot meet it, so the run proves the bound is enforced.
-SHORT_LIMIT = "1"
+# shell cannot meet it, so the run proves the bound is enforced. It is large
+# enough that the shell starts inside it, because the bound covers the whole
+# step: the shell records its own pid before it stops answering.
+SHORT_LIMIT = "3"
 
 # The statement only a run whose check passed may print.
 SUCCESS_STATEMENT = "Forgel Code is installed."

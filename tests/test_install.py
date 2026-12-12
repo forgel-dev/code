@@ -942,7 +942,7 @@ def _hanging_shell(directory: Path) -> Path:
 
 
 def _stubborn_shell(directory: Path, pid_file: Path) -> Path:
-    """A handled shell name that never answers and ignores the graceful stop.
+    """A handled shell name that never answers and ignores an ordinary stop.
 
     It records its own pid first, so the test can prove the check left no
     process behind once it returned.
@@ -985,8 +985,8 @@ def _late_login_shell(directory: Path, launcher: Path) -> Path:
     """A handled shell that answers past the bound but claims the launcher resolved.
 
     Its login session sleeps past a one-second bound and then prints exactly the
-    report a successful check prints. It ignores the graceful stop, so its own
-    exit, and not a signal, is what ends it.
+    report a successful check prints. It ignores an ordinary stop, so a signal
+    other than the one the bound itself sends is not what ends it.
     """
     directory.mkdir(parents=True, exist_ok=True)
     stub = directory / "bash"
@@ -1161,15 +1161,16 @@ class InstallerBoundedCheckTest(InstallerCase):
         )
 
     def test_shell_that_ignores_the_stop_is_still_bounded(self) -> None:
-        """A shell that ignores the graceful stop is forcefully stopped in time."""
+        """A shell that ignores an ordinary stop is forcefully stopped in time."""
         env = self.isolation()
         tmp = Path(env["TMPDIR"])
         pid_file = self.base / "checked-shell.pid"
         stub = _stubborn_shell(self.base / "stubs", pid_file)
         env.pop("FORGEL_CODE_PROFILE", None)
         env["SHELL"] = str(stub)
-        # One second, below the product default of ten.
-        env["FORGEL_CODE_TIMEOUT"] = "1"
+        # Three seconds, below the product default of ten: the bound covers the
+        # whole step, so the session has to have started inside it.
+        env["FORGEL_CODE_TIMEOUT"] = "3"
         profile = self.home / ".bash_profile"
 
         started = time.monotonic()
@@ -1178,7 +1179,7 @@ class InstallerBoundedCheckTest(InstallerCase):
 
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertLess(elapsed, 30, "the check did not honour its time bound")
-        self.assertIn("stopped after 1s", result.stderr)
+        self.assertIn("stopped after 3s", result.stderr)
         self.assertIn(str(profile), result.stderr)
         self.assertIn("PATH in the fresh shell:", result.stderr)
         self.assertIn("<empty>", result.stderr)
