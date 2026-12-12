@@ -586,6 +586,51 @@ class IdleSessionTest(IdleCase):
         self.assertNotIn("beta-1", output())
         self.assertEqual(self.wait_for_exit(thread), 0)
 
+    def test_a_listing_that_states_every_project_is_shown_once(self) -> None:
+        """A report that writes the whole list itself is not repeated per project."""
+
+        state = json.loads(json.dumps(DAEMON_TWO))
+        # The daemon's own answer: its text is the list of the projects it
+        # holds, each by its key with its own generation and state.
+        state["text"] = (
+            "Projects: 2\n"
+            "* acme-1  acme\n"
+            "    gen 1  task paused\n"
+            "  beta-1  beta\n"
+            "    gen 1  task paused"
+        )
+        state["projects"] = [
+            {
+                "id": "acme-1",
+                "name": "acme",
+                "generation": 1,
+                "state": "task paused",
+            },
+            {
+                "id": "beta-1",
+                "name": "beta",
+                "generation": 1,
+                "state": "task paused",
+            },
+        ]
+        self.set_state(state)
+        _, thread = self.start()
+        output = self.out.getvalue
+        self.assertTrue(
+            wait_for(lambda: "Projects: 2" in output()),
+            "the list the daemon wrote never appeared: %r" % output(),
+        )
+        text = output()
+        # The list states every project at its own key with its own state.
+        self.assertIn("acme-1 acme gen 1 task paused", text)
+        self.assertIn("beta-1 beta gen 1 task paused", text)
+        # It is not repeated as a row per project below itself, and the work
+        # of a project the list already states is not read again.
+        self.assertNotIn("acme (acme-1):", text)
+        self.assertNotIn("beta (beta-1):", text)
+        self.assertNotIn(["tasks", "--project", "acme-1", "--json"], self.calls())
+        self.assertEqual(self.wait_for_exit(thread), 0)
+
     def test_an_answer_never_runs_beside_a_read_of_the_state(self) -> None:
         self.set_state(SESSION_QUESTION)
         self.env["IDLE_STUB_BUSY"] = str(self.home / "busy")

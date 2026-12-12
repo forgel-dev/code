@@ -3085,6 +3085,30 @@ def project_report(entry: Any) -> Tuple[str, str, str]:
     return key, name, "%s: %s" % (project_label(name, key), text)
 
 
+def lists_its_projects(text: str, entries: Sequence[Any]) -> bool:
+    """Whether a report's own text already states every project it holds.
+
+    A report that writes the list itself names each project it holds by its own
+    key and states the work that project is in, so that text is the whole
+    listing and is shown as the daemon reported it. A report that only names
+    its projects goes on to state their work, and the work of each of them is
+    read on that project's own key instead.
+    """
+    if not text.strip() or not entries:
+        return False
+    for entry in entries:
+        if isinstance(entry, dict):
+            key = entry_project(entry) or ""
+            stated = bool(entry.get("state"))
+        elif isinstance(entry, str):
+            key, stated = entry.strip(), False
+        else:
+            return False
+        if not key or key not in text or not stated:
+            return False
+    return True
+
+
 def work_section(
     entries: Sequence[Dict[str, Any]],
     lang: str,
@@ -4594,15 +4618,17 @@ class InteractiveSession:
     def read_daemon_state(self) -> Optional[Tuple[List[Tuple[Any, str]], set]]:
         """Read what the daemon reports about every project, with none set.
 
-        The daemon names every project it holds, so the session shows the work
-        of all of them without taking any of them for its own. The work each of
-        them is in is read on that project's own key, so no project's state
-        stands in for another's, and a report that states the work of a project
-        itself is shown as the engine gave it. Every message keeps the project
-        it belongs to, so a change of one project's work appears while the other
-        projects' messages stay where they are. A question the daemon is waiting
-        for is shown as well, and an engine that cannot answer reports nothing at
-        all rather than emptying what the session already showed.
+        The daemon names every project it holds together with the state each
+        of them is in, so the session shows that list as the daemon reported
+        it, each project named by its own key and ending with its own state,
+        and none of them taken for its own. A report that only names its
+        projects has the work of each of them read on that project's own key,
+        so no project's state stands in for another's and no project is shown
+        twice. Every message keeps the project it belongs to, so a change of
+        one project's work appears while the other projects' messages stay
+        where they are. A question the daemon waits for is shown as well, and
+        an engine that cannot answer reports nothing at all rather than
+        emptying what the session already showed.
         """
         try:
             listing = self.engine_read(["projects"])
@@ -4610,10 +4636,15 @@ class InteractiveSession:
             return None
         questions = self.collect_questions(listing, project_key(listing))
         reports: List[Tuple[Any, str]] = []
+        entries = list(listing.get("projects") or [])
+        # The report stays one line: a list the daemon wrote is a row the
+        # owner reads whole, and a listing that already states every project
+        # is not repeated as one row per project below itself.
         message = " ".join(str(listing.get("text") or "").split())
+        listed = lists_its_projects(message, entries)
         if message:
             reports.append(("text", message))
-        for position, entry in enumerate(listing.get("projects") or []):
+        for position, entry in enumerate(entries):
             if not entry:
                 continue
             held, name, report = "", "", ""
@@ -4622,6 +4653,9 @@ class InteractiveSession:
                 held, name, report = project_report(entry)
             elif isinstance(entry, str) and entry.strip():
                 held = name = entry.strip()
+            if listed:
+                # The list the daemon wrote states each whole project already.
+                continue
             if not report and held:
                 report = self.project_work_report(held, name)
             if report:
