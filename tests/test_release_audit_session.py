@@ -2093,8 +2093,28 @@ class WholeSessionProofTest(InstalledCase):
         held.write_text(
             json.dumps(
                 [
-                    {"id": "acme-1", "name": "acme", "state": "task pending"},
-                    {"id": "beta-1", "name": "beta", "state": "task pending"},
+                    {
+                        "id": "acme-1",
+                        "name": "acme",
+                        "tasks": [
+                            {
+                                "id": "a-1",
+                                "state": "pending",
+                                "title": "acme entry point",
+                            }
+                        ],
+                    },
+                    {
+                        "id": "beta-1",
+                        "name": "beta",
+                        "tasks": [
+                            {
+                                "id": "b-1",
+                                "state": "pending",
+                                "title": "beta entry point",
+                            }
+                        ],
+                    },
                 ]
             ),
             encoding="utf-8",
@@ -2175,8 +2195,28 @@ class WholeSessionProofTest(InstalledCase):
         late_projects.write_text(
             json.dumps(
                 [
-                    {"id": "acme-1", "name": "acme", "state": "task pending"},
-                    {"id": "beta-1", "name": "beta", "state": "task pending"},
+                    {
+                        "id": "acme-1",
+                        "name": "acme",
+                        "tasks": [
+                            {
+                                "id": "a-1",
+                                "state": "pending",
+                                "title": "acme entry point",
+                            }
+                        ],
+                    },
+                    {
+                        "id": "beta-1",
+                        "name": "beta",
+                        "tasks": [
+                            {
+                                "id": "b-1",
+                                "state": "pending",
+                                "title": "beta entry point",
+                            }
+                        ],
+                    },
                 ]
             ),
             encoding="utf-8",
@@ -2206,8 +2246,28 @@ class WholeSessionProofTest(InstalledCase):
         moving.write_text(
             json.dumps(
                 [
-                    {"id": "acme-1", "name": "acme", "state": "task pending"},
-                    {"id": "beta-1", "name": "beta", "state": "task pending"},
+                    {
+                        "id": "acme-1",
+                        "name": "acme",
+                        "tasks": [
+                            {
+                                "id": "a-1",
+                                "state": "pending",
+                                "title": "acme entry point",
+                            }
+                        ],
+                    },
+                    {
+                        "id": "beta-1",
+                        "name": "beta",
+                        "tasks": [
+                            {
+                                "id": "b-1",
+                                "state": "pending",
+                                "title": "beta entry point",
+                            }
+                        ],
+                    },
                 ]
             ),
             encoding="utf-8",
@@ -2216,20 +2276,49 @@ class WholeSessionProofTest(InstalledCase):
         moving_env["DELIVERY_PROJECTS"] = str(moving)
         plain = self.start_session(self.other_place, moving_env)
         plain.wait_for(
-            lambda shown: "acme (acme-1): task pending" in self.flat(shown)
-            and "beta (beta-1): task pending" in self.flat(shown),
+            lambda shown: "acme (acme-1): queued 1, next: a-1 acme entry point"
+            in self.flat(shown)
+            and "beta (beta-1): queued 1, next: b-1 beta entry point"
+            in self.flat(shown),
             "the work of both projects never appeared",
         )
         plain.type_line("move one project's work")
         changed = plain.wait_for(
-            lambda shown: "acme (acme-1): task running" in self.flat(shown),
+            lambda shown: "acme (acme-1): in progress: a-1 acme entry point"
+            in self.flat(shown),
             "the moved work of one project never appeared",
         )
-        self.assertIn("beta (beta-1): task pending", self.flat(changed))
-        self.assertIn("acme (acme-1): task pending", self.flat(changed))
+        self.assertIn(
+            "beta (beta-1): queued 1, next: b-1 beta entry point",
+            self.flat(changed),
+        )
+        self.assertIn(
+            "acme (acme-1): queued 1, next: a-1 acme entry point",
+            self.flat(changed),
+        )
         self.assertIn("project: none (no project is set)", self.flat(changed))
         self.assertIn("no project selected", self.flat(changed))
         self.assertNotIn("project: acme", self.flat(changed))
+        # A change of one project's work arrives with no request of the owner's
+        # own: the session reads the report while the owner waits, that project's
+        # message changes and the other project's message stays where it was.
+        later = json.loads(moving.read_text(encoding="utf-8"))
+        later[0]["tasks"] = [
+            {"id": "a-2", "state": "running", "title": "acme settings"}
+        ]
+        moving.write_text(json.dumps(later), encoding="utf-8")
+        waited = plain.wait_for(
+            lambda shown: "acme (acme-1): in progress: a-2 acme settings"
+            in self.flat(shown),
+            "the work of one project that moved while the owner waited never appeared",
+        )
+        self.assertIn(
+            "beta (beta-1): queued 1, next: b-1 beta entry point",
+            self.flat(waited),
+        )
+        self.assertIn("project: none (no project is set)", self.flat(waited))
+        self.assertIn("no project selected", self.flat(waited))
+        self.assertNotIn("project: acme", self.flat(waited))
         plain.type_line("exit")
         self.assertEqual(plain.wait(), 0)
         self.leaves_the_terminal_as_it_found_it(plain)

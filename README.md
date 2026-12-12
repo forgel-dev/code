@@ -610,10 +610,12 @@ explicit project, or it has no project at all.
   the owner waits at the prompt — when the session opens, after each request the
   owner sends, and whenever the daemon reports something new — so the work of
   every project appears unfiltered as it arrives, and none of those projects
-  becomes the session's project. The report names every project with the work it
-  is in, and each project keeps its own message: when one project's work moves,
-  that project's message changes while the other projects' messages and the
-  earlier report stay where they were, so no project's message is dropped.
+  becomes the session's project. The report names every project the daemon
+  holds, and the work each of them is in is read on that project's own key, so
+  no project's state stands in for another's. Each project keeps its own
+  message: when one project's work moves, that project's message changes while
+  the other projects' messages and the earlier report stay where they were, so
+  no project's message is dropped.
 
 The project the engine is currently working on never becomes the session's
 project, neither at start nor later, and a daemon message that names a project

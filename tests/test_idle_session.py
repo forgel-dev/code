@@ -114,7 +114,23 @@ STUB_ENGINE = textwrap.dedent(
         payload = {"ok": True, "kind": "project_for", "project": None}
     else:
         with open(os.environ["IDLE_STUB_STATE"], encoding="utf-8") as handle:
-            payload = json.load(handle)
+            state = json.load(handle)
+        project = ""
+        if "--project" in argv:
+            project = argv[argv.index("--project") + 1]
+        if command == "projects":
+            # The daemon names the projects it holds; the work each of them is
+            # in is that project's own state, read on its own key.
+            payload = {
+                "ok": True,
+                "kind": "projects",
+                "text": str(state.get("text") or ""),
+                "projects": list(state.get("projects") or []),
+            }
+        elif project and isinstance(state.get("work"), dict):
+            payload = state["work"].get(project) or {"ok": True}
+        else:
+            payload = state
     if busy and os.path.exists(busy):
         os.unlink(busy)
     sys.stdout.write(json.dumps(payload, ensure_ascii=False) + chr(10))
@@ -184,14 +200,29 @@ SESSION_QUESTION = {
     ],
 }
 
-# Two projects the daemon holds and the work each of them is in, as one report.
+# The projects the daemon holds, as the engine names them, and the work each of
+# them is in, as that project's own state reports it.
 DAEMON_TWO = {
     "ok": True,
     "text": "Two projects hold work.",
     "projects": [
-        {"id": "acme-1", "name": "acme", "state": "task pending"},
-        {"id": "beta-1", "name": "beta", "state": "task pending"},
+        {"id": "acme-1", "name": "acme"},
+        {"id": "beta-1", "name": "beta"},
     ],
+    "work": {
+        "acme-1": {
+            "ok": True,
+            "tasks": [
+                {"id": "a-1", "state": "pending", "title": "acme entry point"},
+            ],
+        },
+        "beta-1": {
+            "ok": True,
+            "tasks": [
+                {"id": "b-1", "state": "pending", "title": "beta entry point"},
+            ],
+        },
+    },
 }
 
 
@@ -457,6 +488,21 @@ class IdleSessionTest(IdleCase):
         self.assertNotIn("project: acme", output())
         self.assertEqual(self.wait_for_exit(thread), 0)
 
+    def test_a_report_that_states_a_projects_work_is_shown_as_it_gave_it(self) -> None:
+        """Work the daemon states itself is shown in its own words."""
+
+        state = json.loads(json.dumps(DAEMON_TWO))
+        state["projects"][0]["state"] = "waiting for the review"
+        self.set_state(state)
+        _, thread = self.start()
+        output = self.out.getvalue
+        self.assertTrue(
+            wait_for(lambda: "acme (acme-1): waiting for the review" in output()),
+            "the work the daemon stated itself never appeared: %r" % output(),
+        )
+        self.assertIn("beta (beta-1): queued 1, next: b-1 beta entry point", output())
+        self.assertEqual(self.wait_for_exit(thread), 0)
+
     def test_a_change_of_one_projects_work_keeps_the_other_projects_message(
         self,
     ) -> None:
@@ -465,30 +511,79 @@ class IdleSessionTest(IdleCase):
         output = self.out.getvalue
         self.assertTrue(
             wait_for(
-                lambda: "acme (acme-1): task pending" in output()
-                and "beta (beta-1): task pending" in output(),
+                lambda: "acme (acme-1): queued 1, next: a-1 acme entry point"
+                in output()
+                and "beta (beta-1): queued 1, next: b-1 beta entry point" in output(),
             ),
             "the daemon's report of two projects never appeared: %r" % output(),
         )
+
+        # The daemon's listing names its projects; the work of each of them is
+        # read on that project's own key, so no project's state stands in for
+        # another's.
+        calls = self.calls()
+        self.assertIn(["tasks", "--project", "acme-1", "--json"], calls)
+        self.assertIn(["tasks", "--project", "beta-1", "--json"], calls)
 
         # One project's work moves: its message changes, while the other
         # project's message stays where the daemon reported it.
         moved = json.loads(json.dumps(DAEMON_TWO))
         moved["text"] = "acme moved on."
-        moved["projects"][0]["state"] = "task running"
+        moved["work"]["acme-1"]["tasks"][0]["state"] = "running"
         self.set_state(moved)
-        shown = wait_for(lambda: "acme (acme-1): task running" in output())
+        shown = wait_for(
+            lambda: "acme (acme-1): in progress: a-1 acme entry point" in output()
+        )
         text = output()
         self.assertTrue(shown, "the changed work of one project never appeared")
-        self.assertIn("beta (beta-1): task pending", text)
+        self.assertIn("beta (beta-1): queued 1, next: b-1 beta entry point", text)
         self.assertIn("Two projects hold work.", text)
         self.assertIn("project: none (no project is set)", text)
         self.assertLess(
-            text.index("acme (acme-1): task pending"), text.index("acme moved on.")
+            text.index("acme (acme-1): queued 1"), text.index("acme moved on.")
         )
         self.assertLess(
-            text.index("beta (beta-1): task pending"), text.index("acme moved on.")
+            text.index("beta (beta-1): queued 1"), text.index("acme moved on.")
         )
+        self.assertEqual(self.wait_for_exit(thread), 0)
+
+    def test_every_project_the_daemon_holds_is_shown_with_its_own_work(self) -> None:
+        """A report that names only its projects still shows each one's state."""
+
+        self.set_state(DAEMON_TWO)
+        _, thread = self.start()
+        output = self.out.getvalue
+        self.assertTrue(
+            wait_for(
+                lambda: "acme (acme-1): queued 1, next: a-1 acme entry point"
+                in output()
+                and "beta (beta-1): queued 1, next: b-1 beta entry point" in output(),
+            ),
+            "the work of every project the daemon holds never appeared: %r"
+            % output(),
+        )
+        text = output()
+        self.assertIn("project: none (no project is set)", text)
+        self.assertLess(
+            text.index("acme (acme-1):"), text.index("beta (beta-1):")
+        )
+        self.assertEqual(self.wait_for_exit(thread), 0)
+
+    def test_projects_the_daemon_holds_are_shown_from_their_own_keys(self) -> None:
+        """A project the listing names by a bare key is still shown with its work."""
+
+        state = json.loads(json.dumps(DAEMON_TWO))
+        state["projects"] = ["acme-1"]
+        self.set_state(state)
+        _, thread = self.start()
+        output = self.out.getvalue
+        self.assertTrue(
+            wait_for(
+                lambda: "acme-1: queued 1, next: a-1 acme entry point" in output()
+            ),
+            "the work of a project named by its key never appeared: %r" % output(),
+        )
+        self.assertNotIn("beta-1", output())
         self.assertEqual(self.wait_for_exit(thread), 0)
 
     def test_an_answer_never_runs_beside_a_read_of_the_state(self) -> None:

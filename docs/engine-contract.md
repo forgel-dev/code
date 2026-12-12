@@ -210,10 +210,12 @@ answer, or the fields the project object carries beyond its key and its name.
 
 `forgel projects --json` asks what the daemon holds without naming any project.
 Its answer carries the projects it holds in the top-level `projects` field, each
-at least its key in `id`, its name in `name` and the state its work is in, and
-states them in its `text` as well. Reading it selects nothing and changes
-nothing; a session on no project shows that report so the work of every project
-appears unfiltered.
+at least its key in `id` and its name in `name`, and names them in its `text` as
+well. Reading it selects nothing and changes nothing. The work each of those
+projects is in is the state that project itself reports when it is asked with
+its own key, so the work of a project is never read from another project or from
+the engine's current one, and a session on no project shows the work and the
+messages of every project the report names, unfiltered.
 
 `forgel session --json` reports the owner's session: the project it selects and
 the questions the engine still waits for. Reading that answer without a project

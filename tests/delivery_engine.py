@@ -152,7 +152,9 @@ def publish(tasks=None, stage=""):
     """State the work the running request is doing, for a read made meanwhile."""
     if not LIVE:
         return
-    value = {}
+    # The work belongs to the project the request being answered names, so a
+    # read of another project never reports it as its own.
+    value = {"project": REQUEST_PROJECT}
     if tasks is not None:
         value["tasks"] = list(tasks)
     if stage:
@@ -193,6 +195,26 @@ def load(path):
     except (OSError, ValueError):
         return []
     return loaded if isinstance(loaded, list) else []
+
+
+def project_entry(project):
+    """The entry the daemon holds for one project, when it holds one."""
+    for entry in load(PROJECTS):
+        if not isinstance(entry, dict):
+            continue
+        if project and project in (entry.get("id"), entry.get("name")):
+            return entry
+    return {}
+
+
+def project_tasks(project):
+    """The work one project holds, read on that project's own key."""
+    if not project:
+        return TASKS
+    entry = project_entry(project)
+    if entry:
+        return entry.get("tasks") or []
+    return TASKS_OF.get(project, TASKS)
 
 
 def save(path, value):
@@ -669,8 +691,20 @@ def start_the_new_work():
     save(
         PROJECTS,
         [
-            {"id": "acme-1", "name": "acme", "state": "task pending"},
-            {"id": "beta-1", "name": "beta", "state": "task pending"},
+            {
+                "id": "acme-1",
+                "name": "acme",
+                "tasks": [
+                    {"id": "a-1", "state": "pending", "title": "acme entry point"},
+                ],
+            },
+            {
+                "id": "beta-1",
+                "name": "beta",
+                "tasks": [
+                    {"id": "b-1", "state": "pending", "title": "beta entry point"},
+                ],
+            },
         ],
     )
     emit({"kind": "text", "text": "Two projects have new work."})
@@ -681,8 +715,20 @@ def move_one_projects_work():
     save(
         PROJECTS,
         [
-            {"id": "acme-1", "name": "acme", "state": "task running"},
-            {"id": "beta-1", "name": "beta", "state": "task pending"},
+            {
+                "id": "acme-1",
+                "name": "acme",
+                "tasks": [
+                    {"id": "a-1", "state": "running", "title": "acme entry point"},
+                ],
+            },
+            {
+                "id": "beta-1",
+                "name": "beta",
+                "tasks": [
+                    {"id": "b-1", "state": "pending", "title": "beta entry point"},
+                ],
+            },
         ],
     )
     emit({"kind": "text", "text": "acme moved on."})
@@ -832,7 +878,13 @@ def main(argv):
     if project and command not in PROJECT_COMMANDS:
         usage_error(command, "--project")
     if command == "tasks":
-        emit({"ok": True, "tasks": published().get("tasks") or TASKS_OF.get(project, TASKS)})
+        live = published()
+        owner = live.get("project") or ""
+        if project != owner:
+            # The work one project holds is that project's own; the work of the
+            # request being answered belongs to the project that request names.
+            live = {}
+        emit({"ok": True, "tasks": live.get("tasks") or project_tasks(project)})
         return
     if command == "session":
         emit(
@@ -850,16 +902,20 @@ def main(argv):
         entries = load(PROJECTS)
         lines = ["Projects: %d" % len(entries)]
         lines.extend(
-            "* %s (%s): %s"
-            % (entry["id"], entry["name"], entry.get("state") or "unknown")
+            "* %s (%s)" % (entry.get("id") or "?", entry.get("name") or "?")
             for entry in entries
+            if isinstance(entry, dict)
         )
         emit(
             {
                 "ok": True,
                 "kind": "projects",
                 "text": "\n".join(lines),
-                "projects": entries,
+                "projects": [
+                    {"id": entry.get("id"), "name": entry.get("name")}
+                    for entry in entries
+                    if isinstance(entry, dict)
+                ],
             }
         )
         return
@@ -868,9 +924,11 @@ def main(argv):
         return
     if command == "status":
         release = dict(RELEASE)
-        stage = published().get("stage")
-        if stage:
-            release["stage"] = stage
+        live = published()
+        if project == (live.get("project") or ""):
+            stage = live.get("stage")
+            if stage:
+                release["stage"] = stage
         emit({"ok": True, "release": release})
         return
     stall = os.environ.get("DELIVERY_STALL_COMMAND")

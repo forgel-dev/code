@@ -3058,15 +3058,22 @@ def entry_project(entry: Any) -> Optional[str]:
     return _field(entry, ("id", "key")) or _field(entry, ("name",))
 
 
-def project_report(entry: Any) -> Tuple[str, str]:
-    """One project the daemon holds, as a message that names it and its work.
+def project_label(name: str, key: str) -> str:
+    """One project as the owner tells it apart: its name and the key it is held by."""
+    return "%s (%s)" % (name, key) if name and key and name != key else key
+
+
+def project_report(entry: Any) -> Tuple[str, str, str]:
+    """One project the daemon holds: its key, its name and the work it reports.
 
     The key the report names first identifies the project, so a message that
     changes for it takes its own place and leaves the other projects' messages
-    where they are. A report that names no state of its own carries no message.
+    where they are. A report that carries the work of its project states it
+    here; a report that names only the project carries no message of its own,
+    and the work of that project is read on its own key instead.
     """
     if not isinstance(entry, dict):
-        return "", ""
+        return "", "", ""
     key = _field(entry, ("id", "key")) or _field(entry, ("name",)) or ""
     name = _field(entry, ("name", "title")) or key
     state = entry.get("state")
@@ -3074,9 +3081,8 @@ def project_report(entry: Any) -> Tuple[str, str]:
         state = " ".join(render_human(state))
     text = " ".join(str(state or "").split())
     if not key or not text:
-        return key, ""
-    label = "%s (%s)" % (name, key) if name and name != key else key
-    return key, "%s: %s" % (label, text)
+        return key, name, ""
+    return key, name, "%s: %s" % (project_label(name, key), text)
 
 
 def work_section(
@@ -4588,10 +4594,12 @@ class InteractiveSession:
     def read_daemon_state(self) -> Optional[Tuple[List[Tuple[Any, str]], set]]:
         """Read what the daemon reports about every project, with none set.
 
-        The daemon names every project it holds and the state each of them is
-        in, so the session shows the work of all of them without taking any of
-        them for its own. Every project's own state is read as a message under
-        that project, so a change of one project's work appears while the other
+        The daemon names every project it holds, so the session shows the work
+        of all of them without taking any of them for its own. The work each of
+        them is in is read on that project's own key, so no project's state
+        stands in for another's, and a report that states the work of a project
+        itself is shown as the engine gave it. Every message keeps the project
+        it belongs to, so a change of one project's work appears while the other
         projects' messages stay where they are. A question the daemon is waiting
         for is shown as well, and an engine that cannot answer reports nothing at
         all rather than emptying what the session already showed.
@@ -4608,12 +4616,35 @@ class InteractiveSession:
         for position, entry in enumerate(listing.get("projects") or []):
             if not entry:
                 continue
+            held, name, report = "", "", ""
             if isinstance(entry, dict):
                 questions |= self.collect_questions(entry, entry_project(entry))
-            key, report = project_report(entry)
+                held, name, report = project_report(entry)
+            elif isinstance(entry, str) and entry.strip():
+                held = name = entry.strip()
+            if not report and held:
+                report = self.project_work_report(held, name)
             if report:
-                reports.append((key or "project-%d" % position, report))
+                reports.append((held or "project-%d" % position, report))
         return reports, questions
+
+    def project_work_report(self, key: str, name: str) -> str:
+        """The work one project is in, read on that project's own key.
+
+        The daemon's listing names the projects it holds; the work each of them
+        is in is that project's own state, so it is read on the project's key
+        and is never taken from another project or from the engine's current
+        one. A read that fails leaves that project without a message rather
+        than giving it a state that is not its own.
+        """
+        try:
+            tasks = self.engine_read(commands.build("tasks", key))
+        except EngineError:
+            return ""
+        rows = work_section(task_entries(tasks), self.lang)
+        if not rows:
+            return ""
+        return "%s: %s" % (project_label(name, key), SECTION_SEPARATOR.join(rows))
 
     def remember_daemon_messages(
         self, reports: Sequence[Tuple[Any, str]]
