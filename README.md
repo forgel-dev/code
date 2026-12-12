@@ -422,7 +422,13 @@ the session reads the questions that wait from the state the engine reports whil
 you are at the prompt, so a decision the agent comes to need is drawn as it is
 asked, before you send anything. The
 answer is recorded against the question it was given for, so it reaches the agent
-that asked it even when the request that asked it has ended. While a
+that asked it even when the request that asked it has ended. A question the
+engine's session reports belongs to the project that session names, so the answer
+is delivered on that project even when the session is on no project itself; a
+state read that fails keeps the questions it last reported, so a question you
+never answered never leaves the list because the engine could not answer a read,
+and the session's short engine commands reach the engine one after another, so an
+answer is never recorded while the state it belongs to is being read. While a
 question is open the keyboard acts inside it, the message you already composed
 stays as it was and is sent afterwards, and the rest of the session keeps
 working: the dialog, the actions, the proposals, the working-state section and
@@ -604,7 +610,10 @@ explicit project, or it has no project at all.
   the owner waits at the prompt — when the session opens, after each request the
   owner sends, and whenever the daemon reports something new — so the work of
   every project appears unfiltered as it arrives, and none of those projects
-  becomes the session's project.
+  becomes the session's project. The report names every project with the work it
+  is in, and each project keeps its own message: when one project's work moves,
+  that project's message changes while the other projects' messages and the
+  earlier report stay where they were, so no project's message is dropped.
 
 The project the engine is currently working on never becomes the session's
 project, neither at start nor later, and a daemon message that names a project

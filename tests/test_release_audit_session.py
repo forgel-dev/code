@@ -47,11 +47,12 @@ has to see, and fails when any of them is withdrawn:
   answer is delivered nowhere and recorded against no other question;
 * the two project modes: with no project set the report the session opens with
   and the report a request produces both show the work of every project, the
-  daemon's own message appears whatever project it belongs to, and the session
-  still states that no project is set, while with a project set — selected
-  through the session or taken from the startup folder — only that project's
-  messages appear and a message of another project or of no project at all
-  never does.
+  daemon's own message appears whatever project it belongs to, a change of one
+  project's work leaves the other projects' messages and the earlier report
+  where they were, and the session still states that no project is set, while
+  with a project set — selected through the session or taken from the startup
+  folder — only that project's messages appear and a message of another project
+  or of no project at all never does.
 
 The client under test is the copy the real ``install.sh`` installed for ordinary
 use. It is started by name from a working place unrelated to the source tree, on
@@ -2192,6 +2193,43 @@ class WholeSessionProofTest(InstalledCase):
         self.assertIn("project: none (no project is set)", self.flat(arrived))
         self.assertIn("no project selected", self.flat(arrived))
         self.assertNotIn("project: acme", self.flat(arrived))
+        plain.type_line("exit")
+        self.assertEqual(plain.wait(), 0)
+        self.leaves_the_terminal_as_it_found_it(plain)
+
+        # -- no project set: one project's work moves -----------------------
+        # Both projects' work is on screen; one of them moves on. Its own
+        # message changes, while the other project's message and the earlier
+        # report stay where they were, so no project's message is dropped and
+        # no project becomes the session's own.
+        moving = self.base / "observation" / "moving-projects.json"
+        moving.write_text(
+            json.dumps(
+                [
+                    {"id": "acme-1", "name": "acme", "state": "task pending"},
+                    {"id": "beta-1", "name": "beta", "state": "task pending"},
+                ]
+            ),
+            encoding="utf-8",
+        )
+        moving_env = fresh("no-project-moving")
+        moving_env["DELIVERY_PROJECTS"] = str(moving)
+        plain = self.start_session(self.other_place, moving_env)
+        plain.wait_for(
+            lambda shown: "acme (acme-1): task pending" in self.flat(shown)
+            and "beta (beta-1): task pending" in self.flat(shown),
+            "the work of both projects never appeared",
+        )
+        plain.type_line("move one project's work")
+        changed = plain.wait_for(
+            lambda shown: "acme (acme-1): task running" in self.flat(shown),
+            "the moved work of one project never appeared",
+        )
+        self.assertIn("beta (beta-1): task pending", self.flat(changed))
+        self.assertIn("acme (acme-1): task pending", self.flat(changed))
+        self.assertIn("project: none (no project is set)", self.flat(changed))
+        self.assertIn("no project selected", self.flat(changed))
+        self.assertNotIn("project: acme", self.flat(changed))
         plain.type_line("exit")
         self.assertEqual(plain.wait(), 0)
         self.leaves_the_terminal_as_it_found_it(plain)

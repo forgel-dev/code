@@ -436,8 +436,9 @@ forgel answer --project <key> --question <id> --option <option> --text <words>
   recorded against a question the engine still reports as pending, and an
   identifier the engine does not wait for is refused;
 - `--project` names the project the question belongs to, when the question names
-  one, so the decision reaches the work that waits for it; it is absent when the
-  question names no project;
+  one, and otherwise the project the session that reported it names, so the
+  decision reaches the work that waits for it; it is absent when neither names a
+  project;
 - `--option` is given once for each option the owner chose, by the identifier
   the option carried, and is absent when the owner typed an answer instead of
   choosing one;

@@ -676,6 +676,18 @@ def start_the_new_work():
     emit({"kind": "text", "text": "Two projects have new work."})
 
 
+def move_one_projects_work():
+    """One project's work moves on; the other project's work stays as it is."""
+    save(
+        PROJECTS,
+        [
+            {"id": "acme-1", "name": "acme", "state": "task running"},
+            {"id": "beta-1", "name": "beta", "state": "task pending"},
+        ],
+    )
+    emit({"kind": "text", "text": "acme moved on."})
+
+
 def run_the_release():
     """A release whose stage advances while the request is open."""
     for stage in ("audit", "finalize", "publish"):
@@ -775,6 +787,8 @@ def answer(argv):
         leave_the_checks_with_the_engine()
     elif "start the new work" in message:
         start_the_new_work()
+    elif "move one project's work" in message:
+        move_one_projects_work()
     elif "run the release" in message:
         run_the_release()
     elif "move the work" in message:
@@ -835,7 +849,11 @@ def main(argv):
     if command == "projects":
         entries = load(PROJECTS)
         lines = ["Projects: %d" % len(entries)]
-        lines.extend("* %s  %s" % (entry["id"], entry["name"]) for entry in entries)
+        lines.extend(
+            "* %s (%s): %s"
+            % (entry["id"], entry["name"], entry.get("state") or "unknown")
+            for entry in entries
+        )
         emit(
             {
                 "ok": True,

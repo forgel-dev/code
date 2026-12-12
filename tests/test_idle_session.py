@@ -6,6 +6,13 @@ owner waits it reads the questions the agent waits for and, with no project set,
 the daemon's own report, so a decision the agent needs and a message of any
 project reach the owner without a request of theirs. A read that finds nothing
 new writes nothing at all.
+
+The read never costs the owner a decision or a message: a state the engine could
+not report keeps the questions it last reported, a question the engine's session
+reports is answered on the project that session names, each project of the
+daemon's report keeps its own message while the other projects' messages stay
+where they are, and the session's short engine commands reach the engine one
+after the other.
 """
 
 from __future__ import annotations
@@ -49,8 +56,32 @@ STUB_ENGINE = textwrap.dedent(
         with open(log, "a", encoding="utf-8") as handle:
             handle.write(json.dumps(argv, ensure_ascii=False) + chr(10))
     command = argv[0]
+    busy = os.environ.get("IDLE_STUB_BUSY")
+    if busy:
+        # A command that finds another one running records it: the session's
+        # own commands reach one engine whose session they share, so no two of
+        # them may run at the same time.
+        if os.path.exists(busy):
+            with open(busy + ".overlap", "a", encoding="utf-8") as handle:
+                handle.write(json.dumps(argv, ensure_ascii=False) + chr(10))
+        else:
+            with open(busy, "w", encoding="utf-8") as handle:
+                handle.write(json.dumps(argv, ensure_ascii=False))
+    slow = os.environ.get("IDLE_STUB_SLOW")
+    if slow and command == slow:
+        # A command that takes long enough for another one to be attempted
+        # while it runs.
+        time.sleep(float(os.environ.get("IDLE_STUB_SLOW_SECONDS") or 2.0))
     fail = os.environ.get("IDLE_STUB_FAIL")
     if command in ("tasks", "status") and fail and os.path.exists(fail):
+        sys.stderr.write("the engine is down" + chr(10))
+        raise SystemExit(3)
+    unreadable = os.environ.get("IDLE_STUB_FAIL_READ")
+    if (
+        command in ("session", "projects", "tasks", "status")
+        and unreadable
+        and os.path.exists(unreadable)
+    ):
         sys.stderr.write("the engine is down" + chr(10))
         raise SystemExit(3)
     stall = os.environ.get("IDLE_STUB_STALL")
@@ -78,9 +109,14 @@ STUB_ENGINE = textwrap.dedent(
         payload = {"ok": True, "text": "the work is resumed"}
     elif command == "say":
         payload = {"ok": True, "reply": "the agent answered"}
+    elif command == "project-for":
+        # The places these sessions run in belong to no project.
+        payload = {"ok": True, "kind": "project_for", "project": None}
     else:
         with open(os.environ["IDLE_STUB_STATE"], encoding="utf-8") as handle:
             payload = json.load(handle)
+    if busy and os.path.exists(busy):
+        os.unlink(busy)
     sys.stdout.write(json.dumps(payload, ensure_ascii=False) + chr(10))
     sys.stdout.flush()
     """
@@ -127,6 +163,34 @@ QUESTION_STATE = {
                 },
             ],
         }
+    ],
+}
+
+# A question the engine's own session reports: the session names the project the
+# question belongs to, and the question itself names none.
+SESSION_QUESTION = {
+    "ok": True,
+    "project": {"id": "acme-1", "name": "acme"},
+    "questions": [
+        {
+            "id": "q-database",
+            "question": "which database should the service use?",
+            "state": "pending",
+            "options": [
+                {"id": "postgres", "label": "Postgres"},
+                {"id": "sqlite", "label": "SQLite"},
+            ],
+        }
+    ],
+}
+
+# Two projects the daemon holds and the work each of them is in, as one report.
+DAEMON_TWO = {
+    "ok": True,
+    "text": "Two projects hold work.",
+    "projects": [
+        {"id": "acme-1", "name": "acme", "state": "task pending"},
+        {"id": "beta-1", "name": "beta", "state": "task pending"},
     ],
 }
 
@@ -185,11 +249,13 @@ class IdleCase(unittest.TestCase):
         self.state_file = self.home / "state.json"
         self.log = self.home / "argv.log"
         self.fail_marker = self.home / "engine-down"
+        self.read_fail = self.home / "read-down"
         self.store = Session(self.home / "session" / "session.json")
         self.env = dict(os.environ)
         self.env["IDLE_STUB_STATE"] = str(self.state_file)
         self.env["IDLE_STUB_LOG"] = str(self.log)
         self.env["IDLE_STUB_FAIL"] = str(self.fail_marker)
+        self.env["IDLE_STUB_FAIL_READ"] = str(self.read_fail)
         self.env["FORGEL_CODE_HOME"] = str(self.home / "session")
 
     def set_state(self, state) -> None:
@@ -337,6 +403,134 @@ class IdleSessionTest(IdleCase):
         )
         self.assertEqual(self.wait_for_exit(thread), 0)
         self.assertIn("session ended", output())
+
+    def test_a_question_keeps_its_place_when_the_state_cannot_be_read(self) -> None:
+        self.set_state(QUESTION_STATE)
+        _, thread = self.start()
+        output = self.out.getvalue
+        self.assertTrue(
+            wait_for(
+                lambda: "which database should the service use?" in output()
+            ),
+            "the question the engine keeps was never shown: %r" % output(),
+        )
+
+        # The engine stops answering the state read: the question the owner
+        # never answered still waits, and it can still be answered.
+        self.read_fail.write_text("down", encoding="utf-8")
+        time.sleep(3.0)
+        self.type("\r")
+        self.assertTrue(
+            wait_for(lambda: any(call[0] == "answer" for call in self.calls())),
+            "a read that failed took the question with it: %r" % self.calls(),
+        )
+        recorded = [call for call in self.calls() if call[0] == "answer"][-1]
+        self.assertEqual(recorded[recorded.index("--question") + 1], "q-database")
+        self.read_fail.unlink()
+        self.assertEqual(self.wait_for_exit(thread), 0)
+
+    def test_a_question_the_session_reports_is_answered_on_its_project(self) -> None:
+        self.set_state(SESSION_QUESTION)
+        _, thread = self.start()
+        output = self.out.getvalue
+        self.assertTrue(
+            wait_for(
+                lambda: "which database should the service use?" in output()
+            ),
+            "the question the session reported was never shown: %r" % output(),
+        )
+
+        # The question names no project of its own; the session that reports it
+        # names the project it belongs to, so the answer reaches that work.
+        self.type("\r")
+        self.assertTrue(
+            wait_for(lambda: any(call[0] == "answer" for call in self.calls())),
+            "the answer never reached the engine: %r" % self.calls(),
+        )
+        recorded = [call for call in self.calls() if call[0] == "answer"][-1]
+        self.assertEqual(recorded[recorded.index("--project") + 1], "acme-1")
+        self.assertEqual(recorded[recorded.index("--question") + 1], "q-database")
+        self.assertEqual(recorded[recorded.index("--option") + 1], "postgres")
+        # The project the engine's session named is where the decision went; the
+        # session itself is still on no project of its own.
+        self.assertIn("project: none (no project is set)", output())
+        self.assertNotIn("project: acme", output())
+        self.assertEqual(self.wait_for_exit(thread), 0)
+
+    def test_a_change_of_one_projects_work_keeps_the_other_projects_message(
+        self,
+    ) -> None:
+        self.set_state(DAEMON_TWO)
+        _, thread = self.start()
+        output = self.out.getvalue
+        self.assertTrue(
+            wait_for(
+                lambda: "acme (acme-1): task pending" in output()
+                and "beta (beta-1): task pending" in output(),
+            ),
+            "the daemon's report of two projects never appeared: %r" % output(),
+        )
+
+        # One project's work moves: its message changes, while the other
+        # project's message stays where the daemon reported it.
+        moved = json.loads(json.dumps(DAEMON_TWO))
+        moved["text"] = "acme moved on."
+        moved["projects"][0]["state"] = "task running"
+        self.set_state(moved)
+        shown = wait_for(lambda: "acme (acme-1): task running" in output())
+        text = output()
+        self.assertTrue(shown, "the changed work of one project never appeared")
+        self.assertIn("beta (beta-1): task pending", text)
+        self.assertIn("Two projects hold work.", text)
+        self.assertIn("project: none (no project is set)", text)
+        self.assertLess(
+            text.index("acme (acme-1): task pending"), text.index("acme moved on.")
+        )
+        self.assertLess(
+            text.index("beta (beta-1): task pending"), text.index("acme moved on.")
+        )
+        self.assertEqual(self.wait_for_exit(thread), 0)
+
+    def test_an_answer_never_runs_beside_a_read_of_the_state(self) -> None:
+        self.set_state(SESSION_QUESTION)
+        self.env["IDLE_STUB_BUSY"] = str(self.home / "busy")
+        self.env["IDLE_STUB_SLOW"] = "session"
+        self.env["IDLE_STUB_SLOW_SECONDS"] = "2.0"
+        _, thread = self.start()
+        output = self.out.getvalue
+        self.assertTrue(
+            wait_for(
+                lambda: "which database should the service use?" in output()
+            ),
+            "the question the session reported was never shown: %r" % output(),
+        )
+
+        # While the state is being read the owner gives the answer: the answer
+        # and the read are the same engine's, so they reach it one after the
+        # other and neither acts on what the other is half done with.
+        reads = len([call for call in self.calls() if call[0] == "session"])
+        self.assertTrue(
+            wait_for(
+                lambda: len(
+                    [call for call in self.calls() if call[0] == "session"]
+                )
+                > reads
+            ),
+            "the state was never read again beside the input: %r" % self.calls(),
+        )
+        self.type("\r")
+        self.assertTrue(
+            wait_for(lambda: any(call[0] == "answer" for call in self.calls())),
+            "the answer never reached the engine: %r" % self.calls(),
+        )
+        time.sleep(2.5)
+        overlap = self.home / "busy.overlap"
+        self.assertFalse(
+            overlap.exists(),
+            "an answer and a read of the state ran at the same time: %r"
+            % (overlap.read_text(encoding="utf-8") if overlap.exists() else ""),
+        )
+        self.assertEqual(self.wait_for_exit(thread), 0)
 
     def test_a_change_made_elsewhere_appears_with_the_next_request(self) -> None:
         self.set_state(STATE_ONE)

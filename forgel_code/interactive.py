@@ -31,6 +31,7 @@ from .project import (
     NONE,
     SELECTION,
     UNKNOWN,
+    project_key,
     resolve as resolve_project,
 )
 from .render import render_human
@@ -3047,6 +3048,37 @@ def task_name(entry: Dict[str, Any]) -> str:
     return " ".join(part for part in parts if part) or "?"
 
 
+def entry_project(entry: Any) -> Optional[str]:
+    """The project one object of an engine answer stands for, when it names one."""
+    if not isinstance(entry, dict):
+        return None
+    named = project_key(entry)
+    if named:
+        return named
+    return _field(entry, ("id", "key")) or _field(entry, ("name",))
+
+
+def project_report(entry: Any) -> Tuple[str, str]:
+    """One project the daemon holds, as a message that names it and its work.
+
+    The key the report names first identifies the project, so a message that
+    changes for it takes its own place and leaves the other projects' messages
+    where they are. A report that names no state of its own carries no message.
+    """
+    if not isinstance(entry, dict):
+        return "", ""
+    key = _field(entry, ("id", "key")) or _field(entry, ("name",)) or ""
+    name = _field(entry, ("name", "title")) or key
+    state = entry.get("state")
+    if isinstance(state, (dict, list)):
+        state = " ".join(render_human(state))
+    text = " ".join(str(state or "").split())
+    if not key or not text:
+        return key, ""
+    label = "%s (%s)" % (name, key) if name and name != key else key
+    return key, "%s: %s" % (label, text)
+
+
 def work_section(
     entries: Sequence[Dict[str, Any]],
     lang: str,
@@ -3335,6 +3367,10 @@ class InteractiveSession:
         # A read of the state and a request that changes what it reports never
         # overlap, so the state shown is never one the session already left.
         self.state_lock = threading.RLock()
+        # The short engine commands never overlap each other either: a read
+        # made beside the input and an answer the owner gives are separate
+        # processes of one engine, and the engine's own session is shared.
+        self.engine_lock = threading.RLock()
         self.queue_lock = threading.Lock()
         # The answer that is arriving and the messages accepted behind it.
         self.worker: Optional[stream.Runner] = None
@@ -3375,10 +3411,18 @@ class InteractiveSession:
         # shown, while one a request is still answering keeps its place.
         self.state_question_keys: set = set()
         self.question_lock = threading.RLock()
-        # The messages the daemon reported about every project, shown with no
-        # project set, and the ones already shown, so none is written twice.
+        # The latest message of every project the daemon reported, shown with no
+        # project set, the place each project's message holds so a change of one
+        # project's work leaves the other projects' messages where they are, and
+        # the ones already shown, so none is written twice.
         self.daemon_messages: List[str] = []
-        self.daemon_seen: set = set()
+        self.daemon_index: Dict[Any, int] = {}
+        # The questions the daemon's own report last named, so a report it
+        # could not give drops none of them.
+        self.daemon_question_keys: set = set()
+        # The message already shown for each project, so a report that says the
+        # same is not repeated while a changed one is written again.
+        self.daemon_shown: Dict[Any, str] = {}
         # Whether the engine answered a supported version. A session opened on
         # an engine that could not be confirmed still runs: the failure is
         # stated in the session, and every later request retries the
@@ -3873,6 +3917,10 @@ class InteractiveSession:
                     self.questions[position] = shown
                     if self.question_owners.get(key) is None and asked_by is not None:
                         self.question_owners[key] = asked_by
+                    if named and not self.question_projects.get(key):
+                        # A report that names the project after one that did not
+                        # makes the answer reach the work waiting for it.
+                        self.question_projects[key] = named
                     return True
             self.questions.append(shown)
             self.question_owners[key] = asked_by
@@ -4250,7 +4298,7 @@ class InteractiveSession:
             text=text,
         )
         try:
-            payload = self.engine.run(argv)
+            payload = self.engine_read(argv)
         except EngineError:
             return False
         return payload.get("ok") is not False
@@ -4411,11 +4459,22 @@ class InteractiveSession:
         if self.stopped or not self.confirm_engine():
             return None
         try:
-            return self.engine.run(argv)
+            return self.engine_read(argv)
         except EngineError as exc:
             if not quiet:
                 self.show_failure(exc)
             return None
+
+    def engine_read(self, argv: Sequence[str]) -> Dict[str, Any]:
+        """Run one short engine command without overlapping another one.
+
+        A read made beside the input and an answer the owner gives are separate
+        processes of one engine whose own session they share, so they reach it
+        one after the other and neither acts on what the other is half done
+        with.
+        """
+        with self.engine_lock:
+            return self.engine.run(argv)
 
     def command(self, name: str, **options: Any) -> List[str]:
         return commands.build(name, self.project, **options)
@@ -4438,29 +4497,47 @@ class InteractiveSession:
         selected, a plain statement that there is none, naming no task at all.
         """
         with self.state_lock:
-            reported: set = set()
-            reports: List[str] = []
+            # The questions this read found. A state the engine could not report
+            # keeps the questions it last reported, so no question the owner
+            # never answered is dropped by a read that failed.
+            found: set = set()
+            reports = None
             if self.project:
-                tasks = self.engine.run(self.command("tasks"))
-                status = self.engine.run(self.command("status"))
-                self.daemon_messages = []
+                tasks = self.engine_read(self.command("tasks"))
+                status = self.engine_read(self.command("status"))
+                self.forget_daemon_messages()
             else:
                 # With no project set the daemon reports every project it
                 # holds, whatever project its work belongs to.
-                reports, questions = self.read_daemon_state()
-                self.daemon_messages = reports
-                reported |= questions
+                daemon = self.read_daemon_state()
+                if daemon is None:
+                    # A report the engine could not give keeps the questions it
+                    # last named, so nothing it reported is dropped.
+                    found |= self.daemon_question_keys
+                else:
+                    reports, questions = daemon
+                    self.remember_daemon_messages(reports)
+                    self.daemon_question_keys = set(questions)
+                    found |= questions
                 try:
-                    tasks = self.engine.run(self.command("tasks"))
-                    status = self.engine.run(self.command("status"))
+                    tasks = self.engine_read(self.command("tasks"))
+                    status = self.engine_read(self.command("status"))
                 except EngineError:
                     if not reports:
                         raise
                     tasks, status = None, None
-            reported |= self.collect_questions(tasks, self.project)
-            reported |= self.collect_questions(status, self.project)
-            reported |= self.collect_questions(self.read_session_state())
-            self.settle_state_questions(reported)
+            found |= self.collect_questions(tasks, self.project)
+            found |= self.collect_questions(status, self.project)
+            session = self.read_session_state()
+            if session is None:
+                # A session the engine could not report keeps the questions it
+                # last named, so nothing it reported is dropped.
+                found |= self.state_question_keys
+            else:
+                found |= self.collect_questions(session, self.session_project(session))
+            # Every read settles on what it found: a source that could not
+            # report keeps the questions it last reported above.
+            self.settle_state_questions(found)
 
         entries = task_entries(tasks) if tasks is not None else []
         self.work_entries = entries
@@ -4494,43 +4571,90 @@ class InteractiveSession:
         nothing.
         """
         try:
-            return self.engine.run(["session"])
+            return self.engine_read(["session"])
         except EngineError:
             return None
 
-    def read_daemon_state(self) -> Tuple[List[str], set]:
+    def session_project(self, session: Dict[str, Any]) -> Optional[str]:
+        """The project the engine's session reports, when this one names none.
+
+        The questions the engine's session reports belong to the project it
+        selects, so the answer given to one of them reaches the work waiting for
+        it even when this session is on no project. Reading that name selects
+        nothing for this session: it stays on no project.
+        """
+        return self.project or project_key(session)
+
+    def read_daemon_state(self) -> Optional[Tuple[List[Tuple[Any, str]], set]]:
         """Read what the daemon reports about every project, with none set.
 
         The daemon names every project it holds and the state each of them is
         in, so the session shows the work of all of them without taking any of
-        them for its own. A question the daemon is waiting for is shown as well,
-        and an engine that cannot answer leaves the report empty rather than
-        filling it in.
+        them for its own. Every project's own state is read as a message under
+        that project, so a change of one project's work appears while the other
+        projects' messages stay where they are. A question the daemon is waiting
+        for is shown as well, and an engine that cannot answer reports nothing at
+        all rather than emptying what the session already showed.
         """
-        reports: List[str] = []
-        questions: set = set()
         try:
-            listing = self.engine.run(["projects"])
+            listing = self.engine_read(["projects"])
         except EngineError:
-            return reports, questions
-        questions |= self.collect_questions(listing)
-        entries = [entry for entry in listing.get("projects") or [] if entry]
-        if not entries:
-            # A daemon holding no work of any project has nothing to report:
-            # the session states that it is on no project and names no work.
-            return reports, questions
+            return None
+        questions = self.collect_questions(listing, project_key(listing))
+        reports: List[Tuple[Any, str]] = []
         message = " ".join(str(listing.get("text") or "").split())
         if message:
-            reports.append(message)
+            reports.append(("text", message))
+        for position, entry in enumerate(listing.get("projects") or []):
+            if not entry:
+                continue
+            if isinstance(entry, dict):
+                questions |= self.collect_questions(entry, entry_project(entry))
+            key, report = project_report(entry)
+            if report:
+                reports.append((key or "project-%d" % position, report))
         return reports, questions
 
+    def remember_daemon_messages(
+        self, reports: Sequence[Tuple[Any, str]]
+    ) -> None:
+        """Keep every project's latest message, in the order first reported.
+
+        A message that changed for one project takes that project's place, so a
+        change of its work appears while every other project's message stays as
+        it is; a message that already holds its place is kept once.
+        """
+        for key, message in reports:
+            position = self.daemon_index.get(key)
+            if position is None:
+                self.daemon_index[key] = len(self.daemon_messages)
+                self.daemon_messages.append(message)
+            else:
+                self.daemon_messages[position] = message
+
+    def forget_daemon_messages(self) -> None:
+        """Forget the daemon's report of every project: a project is set."""
+        self.daemon_messages = []
+        self.daemon_index = {}
+        self.daemon_shown = {}
+        self.daemon_question_keys = set()
+
     def show_daemon_messages(self) -> None:
-        """Write each message the daemon reported, once, as it is reported."""
-        for message in self.daemon_messages:
-            if message in self.daemon_seen:
+        """Write the messages the daemon reported, once, in the order reported.
+
+        A message is written when it differs from the one already shown for its
+        project, so a report that says the same is not repeated while a project
+        whose work moved — or moved back — is written again.
+        """
+        fresh = []
+        for key, position in self.daemon_index.items():
+            message = self.daemon_messages[position]
+            if self.daemon_shown.get(key) == message:
                 continue
-            self.daemon_seen.add(message)
-            self.notice(redact(message), masked=False)
+            self.daemon_shown[key] = message
+            fresh.append(redact(message))
+        if fresh:
+            self.notice("\n".join(fresh), masked=False)
 
     def section_lines(self) -> List[str]:
         """The working-state section for the work the session last read.
@@ -4594,8 +4718,8 @@ class InteractiveSession:
         if self.stopped or not self.project:
             return
         try:
-            tasks = self.engine.run(self.command("tasks"))
-            status = self.engine.run(self.command("status"))
+            tasks = self.engine_read(self.command("tasks"))
+            status = self.engine_read(self.command("status"))
         except EngineError:
             return
         entries = task_entries(tasks)
@@ -4682,7 +4806,8 @@ class InteractiveSession:
         The state is read when the session starts and after a request the owner
         made, so what the owner sees of the project is what their own request
         produced, and a change made elsewhere appears with the next request. A
-        session nobody is asking anything of reads nothing.
+        session nobody is asking anything of reads beside the input what the
+        engine waits to say.
         """
         if self.stopped:
             return
@@ -4730,13 +4855,30 @@ class InteractiveSession:
         if self.stopped or not self.engine_ready:
             return
         with self.state_lock:
-            reported: set = set()
+            # A state the engine could not report keeps the questions it last
+            # reported, so no question the owner never answered is dropped.
+            found: set = set()
             if not self.project:
-                reports, questions = self.read_daemon_state()
-                self.daemon_messages = reports
-                reported |= questions
-            reported |= self.collect_questions(self.read_session_state(), self.project)
-            self.settle_state_questions(reported)
+                daemon = self.read_daemon_state()
+                if daemon is None:
+                    # A report the engine could not give keeps the questions it
+                    # last named, so nothing it reported is dropped.
+                    found |= self.daemon_question_keys
+                else:
+                    reports, questions = daemon
+                    self.remember_daemon_messages(reports)
+                    self.daemon_question_keys = set(questions)
+                    found |= questions
+            session = self.read_session_state()
+            if session is None:
+                # A session the engine could not report keeps the questions it
+                # last named, so nothing it reported is dropped.
+                found |= self.state_question_keys
+            else:
+                found |= self.collect_questions(session, self.session_project(session))
+            # Every read settles on what it found: a source that could not
+            # report keeps the questions it last reported above.
+            self.settle_state_questions(found)
         if self.stopped:
             # The session ended while the read was beside the input.
             return
@@ -5232,6 +5374,7 @@ class InteractiveSession:
         self.last_state = None
         self.state_journal = []
         self.section = []
+        self.forget_daemon_messages()
         self.sync_work()
         self.notice(self.project_line())
 
@@ -5250,6 +5393,7 @@ class InteractiveSession:
         self.section = []
         self.work_entries = []
         self.release_stage = None
+        self.forget_daemon_messages()
         self.sync_work()
         self.notice(self.project_line())
 
