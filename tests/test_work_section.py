@@ -131,16 +131,21 @@ def _write_engine(directory: Path) -> Path:
 
 
 class Watched(Display):
-    """A display that keeps the row each erase of the screen starts on."""
+    """A display that keeps the rows it erases from and the rows it writes on."""
 
     def __init__(self, columns: int = 60, lines: int = 20) -> None:
         super().__init__(columns, lines)
         self.erased: list = []
+        self.written: list = []
 
     def _control(self, parameters: str, final: str) -> None:
         if final == "J":
             self.erased.append(self.row)
         super()._control(parameters, final)
+
+    def _put(self, character: str) -> None:
+        self.written.append(len(self.history) + self.row)
+        super()._put(character)
 
 
 class Screen(io.StringIO):
@@ -576,6 +581,7 @@ class MovingWorkTest(SectionCase):
             )
         )
         self.screen.display.erased.clear()
+        self.screen.display.written.clear()
         self.read()
 
         journal_after, section_after, input_after = self.layout()
@@ -592,13 +598,21 @@ class MovingWorkTest(SectionCase):
         shown = "\n".join(rows_after)
         self.assertNotIn("in progress: t-1", shown)
         self.assertNotIn("next: t-3", shown)
-        # Only the section's own rows were written again; the journal above it
-        # kept every row it had.
-        self.assertTrue(self.screen.display.erased, "the section was never drawn")
+        # Only the section's own rows were written again: no row above it and no
+        # row below it — the input window included — was written at all.
+        written = sorted(set(self.screen.display.written))
+        self.assertTrue(written, "the section was never drawn")
         self.assertTrue(
-            all(row >= len(journal_before) for row in self.screen.display.erased),
-            "a row above the section was rewritten: %r"
-            % (self.screen.display.erased,),
+            all(
+                len(journal_before) <= row < len(journal_before) + len(section_before)
+                for row in written
+            ),
+            "a row outside the section was written: %r, the section starts on %d:\n%s"
+            % (written, len(journal_before), self.screen.text()),
+        )
+        self.assertFalse(
+            [row for row in self.screen.display.erased if row < len(journal_before)],
+            "a row above the section was erased: %r" % (self.screen.display.erased,),
         )
 
     def test_a_read_that_finds_the_same_work_writes_nothing(self) -> None:

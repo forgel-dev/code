@@ -210,16 +210,21 @@ def _write_engine(directory: Path) -> Path:
 
 
 class Watched(Display):
-    """A terminal that keeps the row each erase of the screen starts on."""
+    """A terminal that keeps the rows it erases from and the rows it writes on."""
 
     def __init__(self, columns: int = 80, lines: int = 24) -> None:
         super().__init__(columns, lines)
         self.erased: list = []
+        self.written: list = []
 
     def _control(self, parameters: str, final: str) -> None:
         if final == "J":
             self.erased.append(self.row)
         super()._control(parameters, final)
+
+    def _put(self, character: str) -> None:
+        self.written.append(len(self.history) + self.row)
+        super()._put(character)
 
 
 class Screen(io.StringIO):
@@ -587,6 +592,7 @@ class TerminalStaysUsableTest(LiveCase):
         journal_before, _section, input_before = self.layout()
         self.assertTrue(input_before.startswith(screen.INPUT_SIDE + " " + PROMPT + "abc"))
         self.screen.display.erased.clear()
+        self.screen.display.written.clear()
 
         self.wait_for_section("in progress: t-2 record the decision")
 
@@ -594,14 +600,20 @@ class TerminalStaysUsableTest(LiveCase):
         self.assertEqual(input_after, input_before)
         self.assertIn(PROMPT + "abc", input_after)
         self.assertEqual(journal_after, journal_before)
-        # Only the rows of the section were written again, never a row of the
-        # conversation above them.
-        self.assertTrue(self.screen.display.erased, "the section was never drawn")
-        first = self.section_start_row()
+        # Only the rows of the section were written again: no row of the
+        # conversation above them and no row of the input window below them.
+        written = sorted(set(self.screen.display.written))
+        self.assertTrue(written, "the section was never drawn")
+        first = len(self.screen.display.history) + self.section_start_row()
+        last = first + len(self.section())
         self.assertTrue(
-            all(row >= first for row in self.screen.display.erased),
-            "a row above the section was rewritten: %r, the section starts on %d:\n%s"
-            % (self.screen.display.erased, first, self.screen.text()),
+            all(first <= row < last for row in written),
+            "a row outside the section was written: %r, the section is on %d..%d:\n%s"
+            % (written, first, last, self.screen.text()),
+        )
+        self.assertFalse(
+            [row for row in self.screen.display.erased if row < first],
+            "a row above the section was erased: %r" % (self.screen.display.erased,),
         )
         self.wait_for_idle()
 

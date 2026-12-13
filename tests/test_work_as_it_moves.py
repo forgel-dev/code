@@ -28,6 +28,7 @@ sys.path.insert(0, str(ROOT))
 
 from forgel_code import interactive, markup, screen  # noqa: E402
 from forgel_code.engine import Engine  # noqa: E402
+from forgel_code.keys import Key  # noqa: E402
 from forgel_code.session import Session  # noqa: E402
 from forgel_code.terminal import Terminal  # noqa: E402
 from tests.display import Display  # noqa: E402
@@ -99,7 +100,8 @@ STUB_ENGINE = textwrap.dedent(
             release["stage"] = stage
         emit({"ok": True, "release": release})
     elif command == "projects":
-        emit({"ok": True, "projects": [], "text": ""})
+        emit({"ok": True, "projects": [],
+              "text": "other: in progress: t-9 work of another project"})
     elif command == "session":
         emit({"ok": True, "project": project or None})
     else:
@@ -128,16 +130,21 @@ def _write_engine(directory: Path) -> Path:
 
 
 class Watched(Display):
-    """A terminal that keeps the row each erase of the screen starts on."""
+    """A terminal that keeps the rows it erases from and the rows it writes on."""
 
     def __init__(self, columns: int = 70, lines: int = 24) -> None:
         super().__init__(columns, lines)
         self.erased: list = []
+        self.written: list = []
 
     def _control(self, parameters: str, final: str) -> None:
         if final == "J":
             self.erased.append(self.row)
         super()._control(parameters, final)
+
+    def _put(self, character: str) -> None:
+        self.written.append(len(self.history) + self.row)
+        super()._put(character)
 
 
 class Screen(io.StringIO):
@@ -243,7 +250,7 @@ class MovingCase(unittest.TestCase):
 
     def layout(self):
         """The screen as the rows above the live part, the section and the input."""
-        rows = [row.rstrip() for row in self.screen.text().split("\n")]
+        rows = self.screen_rows()
         top = len(rows) - 1
         while top >= 0 and not rows[top].startswith(screen.INPUT_TOP_LEFT):
             top -= 1
@@ -257,6 +264,21 @@ class MovingCase(unittest.TestCase):
         while index >= 0 and rows[index].strip() and is_live_row(rows[index]):
             index -= 1
         return rows[: index + 1], section_rows, input_row
+
+    def screen_rows(self) -> list:
+        """Every row the terminal shows, the rows that scrolled off first."""
+        return [row.rstrip() for row in self.screen.text().split("\n")]
+
+    def section_span(self) -> tuple:
+        """The first and the last row the work area takes, as row numbers."""
+        rows = self.screen_rows()
+        indexes = [
+            index for index, row in enumerate(rows)
+            if row.startswith(SECTION_PREFIXES)
+        ]
+        if not indexes:
+            return (len(rows), len(rows))
+        return (indexes[0], indexes[-1] + 1)
 
 
 class MovingWorkTest(MovingCase):
@@ -313,9 +335,10 @@ class MovingWorkTest(MovingCase):
             )
         )
         self.wait()
-        above = self.layout()[0]
-        top = len(above)
+        before = self.screen_rows()
+        start, end = self.section_span()
         self.screen.display.erased.clear()
+        self.screen.display.written.clear()
 
         self.set_state(
             state(
@@ -328,16 +351,103 @@ class MovingWorkTest(MovingCase):
         )
         self.wait()
 
-        self.assertTrue(self.screen.display.erased, "the work area was never drawn")
+        written = sorted(set(self.screen.display.written))
+        self.assertTrue(written, "the work area was never drawn")
         self.assertTrue(
-            all(row >= top for row in self.screen.display.erased),
-            "a row above the work area was rewritten: %r"
-            % (self.screen.display.erased,),
+            all(start <= row < end for row in written),
+            "a row outside the work area was written: %r, the work area takes "
+            "rows %d..%d of:\n%s"
+            % (written, start, end, self.screen.text()),
         )
-        # A terminal keeps a selection while nothing above the work area is
-        # written and the screen does not scroll: no row left the screen.
-        self.assertEqual(self.layout()[0], above)
-        self.assertEqual(self.screen.display.history, [])
+        # No row outside the work area changed its content, the input window
+        # under it included, so a selection made there stays and copies as it
+        # was, and no row left the screen.
+        after = self.screen_rows()
+        self.assertEqual(after[:start], before[:start], "\n".join(after))
+        self.assertEqual(after[end:], before[end:], "\n".join(after))
+        self.assertEqual(self.screen.display.history, [], "the screen scrolled")
+
+    def test_the_work_area_copies_as_what_stands_there_when_it_is_copied(self) -> None:
+        self.open()
+        self.set_state(
+            state(
+                [
+                    {"id": "t-1", "state": "running", "title": "add the login screen"},
+                    {"id": "t-2", "state": "ready", "title": "write the release notes"},
+                ]
+            )
+        )
+        self.wait()
+        replaced = list(self.session.section)
+
+        self.set_state(
+            state(
+                [
+                    {"id": "t-1", "state": "done", "title": "add the login screen"},
+                    {"id": "t-2", "state": "running", "title": "write the release notes"},
+                    {"id": "t-3", "state": "ready", "title": "publish the release"},
+                ]
+            )
+        )
+        self.wait()
+
+        _journal, section, _input = self.layout()
+        self.assertNotEqual(section, replaced)
+        # What the work area shows is what it holds now, not a history of what
+        # it showed: its rows read as the work as it stands, once each.
+        self.assertEqual(section, list(self.session.section))
+        shown = self.screen.text()
+        for line in section:
+            self.assertEqual(shown.count(line), 1, shown)
+        for line in replaced:
+            self.assertNotIn(line, shown)
+
+    def test_an_update_leaves_the_rows_of_the_input_window_as_they_are(self) -> None:
+        self.open()
+        self.set_state(
+            state(
+                [
+                    {"id": "t-1", "state": "running", "title": "add the login screen"},
+                    {"id": "t-2", "state": "ready", "title": "write the release notes"},
+                ]
+            )
+        )
+        self.wait()
+        for character in "abc":
+            self.session.dispatch(Key("char", character))
+        self.session.dispatch(Key("left"))
+        before = self.screen_rows()
+        start, end = self.section_span()
+        self.assertTrue(
+            end <= len(before) - 1 and before[end].startswith(screen.INPUT_TOP_LEFT),
+            "\n".join(before),
+        )
+        caret_before = (self.screen.display.row, self.screen.display.column)
+        self.screen.display.written.clear()
+
+        self.set_state(
+            state(
+                [
+                    {"id": "t-1", "state": "done", "title": "add the login screen"},
+                    {"id": "t-2", "state": "running", "title": "write the release notes"},
+                ]
+            )
+        )
+        self.wait()
+
+        written = sorted(set(self.screen.display.written))
+        self.assertTrue(written, "the work area was never drawn")
+        self.assertTrue(
+            all(start <= row < end for row in written),
+            "a row outside the work area was written: %r" % (written,),
+        )
+        after = self.screen_rows()
+        self.assertEqual(after[end:], before[end:], "\n".join(after))
+        self.assertIn(PROMPT + "abc", after[end + 1])
+        # The caret stays where the owner left it inside the message.
+        self.assertEqual(
+            (self.screen.display.row, self.screen.display.column), caret_before
+        )
 
     def test_a_read_that_finds_the_same_work_writes_nothing(self) -> None:
         self.open()
@@ -360,9 +470,14 @@ class MovingWorkTest(MovingCase):
         self.log.unlink()
         self.wait()
 
+        # The folder set no project and none is taken from the engine.
+        self.assertIsNone(self.session.project)
+        self.assertEqual(self.session.origin, interactive.NONE)
         _journal, section, _input = self.layout()
         self.assertEqual(section, ["no project selected"])
         self.assertNotIn("another project's work", self.screen.text())
+        # What the daemon reports is shown unfiltered and taken for no project.
+        self.assertIn("work of another project", self.screen.text())
         for call in self.calls():
             self.assertNotIn(
                 "tasks",
@@ -372,6 +487,9 @@ class MovingWorkTest(MovingCase):
 
     def test_only_the_active_projects_work_is_read_and_shown(self) -> None:
         self.open()
+        # The session started in a folder the engine attaches to this project.
+        self.assertEqual(self.session.project, "acme")
+        self.assertEqual(self.session.origin, interactive.FOLDER)
         self.log.unlink()
         self.set_state(
             state([{"id": "t-1", "state": "running", "title": "acme's work"}])
@@ -383,6 +501,7 @@ class MovingWorkTest(MovingCase):
             if "tasks" in call:
                 self.assertEqual(call[:3], ["tasks", "--project", "acme"], call)
         self.assertIn("in progress: t-1 acme's work", self.screen.text())
+        self.assertNotIn("work of another project", self.screen.text())
 
     def test_a_task_the_engine_reports_as_over_leaves_the_running_work(self) -> None:
         self.open()

@@ -1784,9 +1784,11 @@ class LogPainter:
 # written and nothing above that line is touched, so the terminal keeps its own
 # scrollback, its own selection and its own clipboard.
 UP_ROW = "\x1b[%dA"
+DOWN_ROW = "\x1b[%dB"
 FORWARD = "\x1b[%dC"
 START_OF_ROW = "\r"
 ERASE_BELOW = "\x1b[J"
+ERASE_ROW = "\x1b[K"
 NEXT_ROW = "\r\n"
 
 # The styling a written piece carries, which takes no cells of its own.
@@ -1808,10 +1810,12 @@ class ScreenPainter:
     state of the work, the working-state section, the question waiting for the
     owner and the framed input window under them, and they are drawn again only
     when what they hold changed: an idle session, a scrolled or selected screen
-    and a window that kept its size write nothing at all. A window that changed
-    size lays the whole of them out again for the size it now has, from their
-    first row down to the bottom of the screen, so no row of the previous layout
-    stays on the screen.
+    and a window that kept its size write nothing at all. A change that stays
+    inside the working-state section is drawn in the section's own rows, with
+    nothing above or below it written, so a selection outside it is untouched.
+    A window that changed size lays the whole of them out again for the size it
+    now has, from their first row down to the bottom of the screen, so no row of
+    the previous layout stays on the screen.
     """
 
     def __init__(
@@ -1895,6 +1899,8 @@ class ScreenPainter:
             state = state[max(0, len(state) - state_room):] if state_room else []
         rows = min(MAX_INPUT_ROWS + 2, spare - len(state))
         region, place = composition.input_lines(width, text, prompt, caret, rows)
+        first = len(state)
+        last = first + len(section)
         region = state + section + question + suggestions + region
         place = (
             len(state) + len(section) + len(question) + len(suggestions) + place[0],
@@ -1910,7 +1916,73 @@ class ScreenPainter:
             # what it held: the screen stays as it is, with a selection on it
             # untouched.
             return
+        if not self.pending and not resized and 0 <= place[0] < len(region):
+            # Only the work area says something else: it is drawn again in its
+            # own rows, so no row outside it is written at all.
+            span = self.changed_work_rows(region, first, last)
+            if span is not None:
+                self.redraw_work(span, region, place)
+                return
         self.draw(open_row, region, place, resized)
+
+    def changed_work_rows(
+        self, region: List[str], first: int, last: int
+    ) -> Optional[Tuple[int, int]]:
+        """The rows the work area changed, or ``None`` when it cannot stand alone.
+
+        The work area can be drawn again by itself when the live part keeps its
+        rows and only rows of the work area differ: it then changes in place
+        while every row outside it stays untouched.
+        """
+        if not self.region or len(region) != len(self.region):
+            return None
+        if not (0 <= self.caret[0] < len(region)):
+            return None
+        changed = [
+            index
+            for index in range(len(region))
+            if region[index] != self.region[index]
+        ]
+        if not changed:
+            return None
+        start, end = changed[0], changed[-1] + 1
+        if start < first or end > last:
+            return None
+        return start, end
+
+    def redraw_work(
+        self, span: Tuple[int, int], region: List[str], caret: Tuple[int, int]
+    ) -> None:
+        """Draw the work area's rows again where they stand, and nothing else.
+
+        The cursor goes up to the first row that changed, each changed row is
+        written and cleared to its end, and the cursor is put back where the
+        owner is typing. No row above the work area and no row below it is
+        written, nothing is erased below it and the screen does not scroll, so
+        text outside the work area — and a selection made over it — stays as it
+        was, while a copy of the work area's rows is what stands there now.
+        """
+        start, end = span
+        out: List[str] = []
+        if start < self.caret[0]:
+            out.append(UP_ROW % (self.caret[0] - start))
+        for index in range(start, end):
+            out.append(START_OF_ROW)
+            out.append(region[index])
+            # The row may be shorter than the one it replaces: its old end is
+            # cleared with it rather than left beside the new text.
+            out.append(ERASE_ROW)
+            if index < end - 1:
+                out.append(NEXT_ROW)
+        down = caret[0] - (end - 1)
+        if down > 0:
+            out.append(DOWN_ROW % down)
+        out.append(START_OF_ROW)
+        if caret[1] > 0:
+            out.append(FORWARD % caret[1])
+        self.region = list(region)
+        self.caret = caret
+        self.write("".join(out))
 
     def draw(
         self,

@@ -282,10 +282,14 @@ completed-task history is no longer printed as a list — only the last complete
 task appears — so the section takes the same room whether one task or a hundred
 are finished. When the work moves — while your request runs and while you are
 only watching — those same rows are updated in place: the task now in progress,
-the newly last completed task and the new next task with their counts, with no
-line added, no row above them written again and nothing else on the screen
-moving; a section that would say what it already says is not shown again. The
-same applies to the state of the work above it: the project, the release and
+the newly last completed task and the new next task with their counts. An
+update that changes only the section writes only those rows: no line is added,
+no row above it is written, no row below it — the input window included — is
+written or erased, and the screen does not scroll, so a selection made anywhere
+outside the section stays exactly as it was and copies unchanged, while a copy
+of the section's own rows is what stands there at that moment. A section that
+would say what it already says is not shown again. The same applies to the
+state of the work above it: the project, the release and
 what the session is doing stand once, in their own row of the live part, and are
 replaced where they stand as they change, so no copy of an earlier state is left
 on the screen and the screen does not scroll.
