@@ -11,6 +11,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import shlex
 import stat
 import sys
@@ -30,6 +31,7 @@ from forgel_code.screen import (  # noqa: E402
     ACTION_DONE,
     DONE,
     INTERRUPTED,
+    NOTICE,
     PROPOSAL,
     TEXT,
     Block,
@@ -94,8 +96,23 @@ STUB_ENGINE = textwrap.dedent(
         scripted = replies()
         position = said_so_far() - 1
         answer = scripted[position] if position < len(scripted) else {}
+        for action in answer.get("actions") or []:
+            emit(dict(action))
         for piece in answer.get("pieces") or [answer.get("reply", "the agent answered")]:
             emit({"kind": "text", "text": piece})
+        proposal = answer.get("proposal")
+        if proposal:
+            # The request stays open until the owner answers on its own input.
+            emit(dict(proposal))
+            line = sys.stdin.readline() if sys.stdin is not None else ""
+            try:
+                recorded = json.loads(line)
+            except ValueError:
+                recorded = line
+            answers = os.environ.get("CONVERSATION_ANSWERS")
+            if answers:
+                with open(answers, "a", encoding="utf-8") as handle:
+                    handle.write(json.dumps(recorded, ensure_ascii=False) + chr(10))
         if answer.get("sleep") is not None:
             time.sleep(float(answer["sleep"]))
         emit({"ok": True})
@@ -133,6 +150,7 @@ class ConversationCase(unittest.TestCase):
             self.engine_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
         )
         self.log = self.home / "argv.log"
+        self.answers_log = self.home / "answers.log"
         self.replies_file = self.home / "replies.json"
         self.write_replies([])
         self.store = Session(self.home / "config" / "session.json")
@@ -144,6 +162,7 @@ class ConversationCase(unittest.TestCase):
             {
                 "CONVERSATION_LOG": str(self.log),
                 "CONVERSATION_REPLIES": str(self.replies_file),
+                "CONVERSATION_ANSWERS": str(self.answers_log),
                 "FORGEL_CODE_HOME": str(self.home / "config"),
                 "FORGEL_ENGINE": str(self.engine_path),
             }
@@ -190,6 +209,24 @@ class ConversationCase(unittest.TestCase):
 
     def requests(self):
         return [call["text"] for call in self.calls() if call["command"] == "say"]
+
+    def answers(self):
+        if not self.answers_log.exists():
+            return []
+        return [
+            json.loads(line)
+            for line in self.answers_log.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+
+    def notes(self, session):
+        """The session's own wording kept in the conversation so far."""
+        return [
+            item.data.get("text")
+            for block in session.composition.blocks
+            for item in block.items
+            if item.kind == NOTICE
+        ]
 
     def restored_text(self, session, width: int = 80) -> str:
         return "\n".join(
@@ -337,6 +374,172 @@ class RestoreTest(ConversationCase):
 
 
 class ContinuityTest(ConversationCase):
+    def test_a_second_message_in_one_session_continues_the_first_exchange(self) -> None:
+        self.write_replies([{"reply": "the first answer"}, {"reply": "the second answer"}])
+        session = self.session()
+        session.submit("the first question")
+        self.assertTrue(session.wait_for_idle(30))
+        session.submit("the follow-up")
+        self.assertTrue(session.wait_for_idle(30))
+
+        # The first message opened the conversation: nothing came before it.
+        self.assertEqual(self.requests()[0], "the first question")
+        # The second one is answered from the first exchange, in the order the
+        # two turns happened, while its own message travels first and whole.
+        request = self.requests()[-1]
+        self.assertTrue(request.startswith("the follow-up"))
+        self.assertIn("you: the first question", request)
+        self.assertIn("agent: the first answer", request)
+        self.assertLess(
+            request.index("you: the first question"),
+            request.index("agent: the first answer"),
+        )
+        # Both turns stay in view in the session, in their order, each once.
+        shown = self.restored_text(session)
+        self.assertEqual(shown.count("the first question"), 1)
+        self.assertEqual(shown.count("the first answer"), 1)
+        self.assertLess(shown.index("the first question"), shown.index("the first answer"))
+        self.assertLess(shown.index("the first answer"), shown.index("the follow-up"))
+
+    def test_an_action_of_an_earlier_answer_travels_within_the_same_session(self) -> None:
+        self.write_replies(
+            [
+                {
+                    "reply": "I read it.",
+                    "actions": [
+                        {
+                            "kind": "action",
+                            "tool": "read_file",
+                            "target": "src/app.py",
+                            "state": "running",
+                            "id": "a-1",
+                        },
+                        {
+                            "kind": "action",
+                            "tool": "read_file",
+                            "target": "src/app.py",
+                            "state": "failed",
+                            "reason": "no such file",
+                            "id": "a-1",
+                        },
+                    ],
+                },
+                {"reply": "so it is"},
+            ]
+        )
+        session = self.session()
+        session.submit("read the file")
+        self.assertTrue(session.wait_for_idle(30))
+        session.submit("and now")
+        self.assertTrue(session.wait_for_idle(30))
+        request = self.requests()[-1]
+        # What the agent did while answering the first message is still part of
+        # what the next message is answered from, with its result.
+        self.assertTrue(request.startswith("and now"))
+        self.assertIn("action: read_file src/app.py [failed] no such file", request)
+        self.assertIn("I read it.", request)
+        self.assertLess(
+            request.index("you: read the file"),
+            request.index("action: read_file src/app.py"),
+        )
+
+    def test_a_decision_taken_in_the_session_travels_with_the_next_message(self) -> None:
+        self.write_replies(
+            [
+                {
+                    "reply": "here is the change",
+                    "proposal": {
+                        "kind": "proposal",
+                        "id": "p-1",
+                        "files": [
+                            {"file": "src/app.py", "added": ["a line"], "removed": ["an old line"]}
+                        ],
+                    },
+                },
+                {"reply": "so it is"},
+            ]
+        )
+        session = self.session()
+        session.submit("change the file")
+        self.assertTrue(
+            wait_for(lambda: session.pending_proposal() is not None),
+            "the proposed change was never offered for a decision",
+        )
+        session.decide(True)
+        self.assertTrue(session.wait_for_idle(30))
+        self.assertEqual(
+            self.answers(), [{"proposal": "p-1", "decision": "accept"}]
+        )
+
+        session.submit("and now")
+        self.assertTrue(session.wait_for_idle(30))
+        request = self.requests()[-1]
+        self.assertTrue(request.startswith("and now"))
+        # The proposal and the decision taken on it are still part of what the
+        # next message is answered from.
+        self.assertIn(
+            "proposes changes to: src/app.py (+1 -1) [accept]", request
+        )
+        self.assertLess(
+            request.index("you: change the file"),
+            request.index("proposes changes to:"),
+        )
+
+    def test_the_owner_is_told_how_many_earlier_turns_were_left_out(self) -> None:
+        self.keep_turns(
+            [
+                turn
+                for index in range(400)
+                for turn in (
+                    Block("owner", text=("question %03d " % index) + "x" * 200),
+                    Block(
+                        "agent",
+                        items=[Item(TEXT, {"text": ("answer %03d " % index) + "y" * 200})],
+                        state=DONE,
+                    ),
+                )
+            ]
+        )
+        session = self.session()
+        session.submit("the next message")
+        self.assertTrue(session.wait_for_idle(30))
+        request = self.requests()[-1]
+        self.assertTrue(request.startswith("the next message"))
+        left_out = int(
+            re.search(r"(\d+) earlier turn\(s\)", request).group(1)
+        )
+        self.assertGreater(left_out, 0)
+        # The owner is told the same number the agent is: the picture the answer
+        # relies on is incomplete, and by how much.
+        self.assertIn(
+            interactive._message("earlier_left_out", "en") % left_out,
+            self.notes(session),
+        )
+
+    def test_a_message_too_large_for_the_turns_is_whole_and_still_counted(self) -> None:
+        self.keep_turns(
+            [
+                Block("owner", text="an earlier question"),
+                Block(
+                    "agent",
+                    items=[Item(TEXT, {"text": "an earlier answer"})],
+                    state=DONE,
+                ),
+            ]
+        )
+        message = "a very long message " * 8000
+        self.assertGreater(len(message.encode("utf-8")), interactive.CONTEXT_BUDGET_BYTES)
+        session = self.session()
+        session.submit(message)
+        self.assertTrue(session.wait_for_idle(30))
+        # No room is taken from the message: it travels exactly as written, and
+        # the two turns it could not carry are stated to the owner.
+        self.assertEqual(self.requests()[-1], message)
+        self.assertIn(
+            interactive._message("earlier_left_out", "en") % 2,
+            self.notes(session),
+        )
+
     def test_the_next_message_carries_the_earlier_dialogue_in_order(self) -> None:
         self.write_replies([{"reply": "the first answer"}])
         first_run = self.session()
@@ -525,6 +728,23 @@ class InterruptionTest(ConversationCase):
         self.assertEqual(answer.state, INTERRUPTED)
         self.assertIn("the shown part", self.restored_text(session))
         self.assertIn("(interrupted", self.restored_text(session))
+
+    def test_the_following_message_continues_from_the_part_that_arrived(self) -> None:
+        session = self.interrupted_run(
+            [
+                {"reply": "the shown part", "sleep": 10.0},
+                {"reply": "the next answer"},
+            ]
+        )
+        session.submit("carry on")
+        self.assertTrue(session.wait_for_idle(30))
+        request = self.requests()[-1]
+        # The part that was already delivered is part of the conversation the
+        # next message is answered from, and it is there as interrupted.
+        self.assertTrue(request.startswith("carry on"))
+        self.assertIn("agent: the shown part", request)
+        self.assertIn("(interrupted", request)
+        self.assertIn("the next answer", self.restored_text(session))
 
     def test_the_interruption_survives_a_restart_and_the_conversation_goes_on(self) -> None:
         session = self.interrupted_run(

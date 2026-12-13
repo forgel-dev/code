@@ -37,7 +37,6 @@ from .project import (
 from .render import render_human
 from .screen import (
     ACTION,
-    ACTION_DONE,
     DONE,
     FAILED,
     INTERRUPTED,
@@ -1819,6 +1818,24 @@ MESSAGES = {
         "ru": "(прервано, показанная часть остаётся)",
         "fr": "(interrompu, la partie affichée reste)",
         "es": "(interrumpido, la parte mostrada permanece)",
+    },
+    "earlier_left_out": {
+        "en": (
+            "note: %d earlier turn(s) of this conversation are not carried with "
+            "this message."
+        ),
+        "ru": (
+            "примечание: в этом запросе не передано более ранних ходов "
+            "разговора: %d."
+        ),
+        "fr": (
+            "note : %d tour(s) plus ancien(s) de cette conversation ne sont pas "
+            "transmis avec ce message."
+        ),
+        "es": (
+            "nota: %d turno(s) anterior(es) de esta conversación no se envían "
+            "con este mensaje."
+        ),
     },
     "state_idle": {
         "en": "state: ready for the next message",
@@ -3605,7 +3622,7 @@ class InteractiveSession:
         target = str(data.get("target") or "")
         if target:
             line += " " + target
-        line += " [" + str(data.get("outcome") or ACTION_DONE) + "]"
+        line += " [" + self.composition.action_outcome(data) + "]"
         reason = str(data.get("reason") or "")
         if reason:
             line += " " + reason
@@ -3627,16 +3644,62 @@ class InteractiveSession:
             line += " [" + decision + "]"
         return line
 
-    def request_text(self, earlier: Sequence[Block], text: str) -> str:
-        """The request the agent receives for one message.
+    def composed(self, earlier: Sequence[Block], text: str) -> Tuple[str, int]:
+        """The request for one message, and how many earlier turns it left out.
 
-        The owner's message is the whole request: the engine owns the one
-        continuous conversation stream, so the client never resends turns it
-        has already delivered. Earlier turns stay on the client's screen for
-        the owner; they are not part of the request.
+        The owner's message comes first and whole. The earlier turns of the
+        conversation follow it in the order they happened, each as everything it
+        held — the words, the actions with their results, the changes proposed
+        with the decision taken on each — so the next answer is given inside
+        that same conversation instead of opening a fresh one. A conversation
+        longer than one request can hold carries the turns nearest the message:
+        the message itself is never shortened, and the request states how many
+        earlier turns it left out.
         """
+        turns = [
+            line
+            for line in (self.context_lines(block) for block in earlier)
+            if line
+        ]
+        if not turns:
+            return text, 0
+        opening = "\n\n" + CONTEXT_OPENING + "\n"
+        room = (
+            CONTEXT_BUDGET_BYTES
+            - CONTEXT_ENVELOPE_BYTES
+            - len(text.encode("utf-8"))
+            - len(opening.encode("utf-8"))
+            - len(CONTEXT_LEFT_OUT.encode("utf-8"))
+            # Room for the count itself, whatever its number of digits.
+            - len("\n999999")
+        )
+        carried: List[str] = []
+        carried_bytes = 0
+        # The turns nearest the message are the ones that are carried; the
+        # reading stops at the first turn that does not fit, so what is carried
+        # is always a run of the most recent turns in their own order.
+        for line in reversed(turns):
+            size = len(line.encode("utf-8")) + 1
+            if carried_bytes + size > room:
+                break
+            carried.append(line)
+            carried_bytes += size
+        carried.reverse()
+        left_out = len(turns) - len(carried)
+        parts = [text, "", CONTEXT_OPENING]
+        parts.extend(carried)
+        if left_out:
+            parts.append(CONTEXT_LEFT_OUT % left_out)
+        request = "\n".join(parts)
+        if len(request.encode("utf-8")) > CONTEXT_BUDGET_BYTES - CONTEXT_ENVELOPE_BYTES:
+            # Nothing fits beside a message of that size: it travels whole and
+            # alone, and the owner is told what did not come with it.
+            return text, left_out
+        return request, left_out
 
-        return text
+    def note_left_out(self, count: int) -> None:
+        """Tell the owner how many earlier turns this request could not carry."""
+        self.notice(_message("earlier_left_out", self.lang) % count, masked=False)
 
     def write(self, text: str = "", end: str = "\n", masked: bool = True) -> None:
         """Show text to the owner, masking key material unless it is our own."""
@@ -5293,7 +5356,10 @@ class InteractiveSession:
         self.work_outcome = None
         earlier = list(self.composition.blocks)
         self.composition.add_answer(LIVE)
-        state = self.settle(self.answer(self.request_text(earlier, text)))
+        request, left_out = self.composed(earlier, text)
+        if left_out:
+            self.note_left_out(left_out)
+        state = self.settle(self.answer(request))
         self.finish_actions()
         self.composition.finish(state)
         self.settle_section(state)
@@ -5571,11 +5637,12 @@ class InteractiveSession:
         try:
             kind = intent.get("kind")
             if kind == "say":
-                state = self.settle(
-                    self.answer(
-                        self.request_text(earlier, str(intent.get("text") or ""))
-                    )
+                request, left_out = self.composed(
+                    earlier, str(intent.get("text") or "")
                 )
+                if left_out:
+                    self.note_left_out(left_out)
+                state = self.settle(self.answer(request))
             elif kind == "switch":
                 self.switch_project(str(intent.get("key") or ""))
             elif kind == "clear":

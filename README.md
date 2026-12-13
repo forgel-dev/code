@@ -514,7 +514,8 @@ An earlier turn reaches the agent as everything it held: the words, the actions
 that were taken, the changes that were proposed and the decisions you took on
 them. Your message always travels whole and unaltered; when a conversation is
 longer than one request can hold, the turns carried are the ones nearest your
-message and the request states how many earlier turns it left out.
+message, your message is never shortened to make room, and the session states
+how many earlier turns were not carried with it.
 A reply you cut short stays in the conversation, is shown as interrupted rather
 than as a completed or a failed answer, and the conversation goes on after it
 with the interrupted reply still among the turns the agent receives. Each

@@ -982,17 +982,52 @@ class WholeSessionProofTest(InstalledCase):
         self.assertIn("rejected: 1 file(s)", restored)
         self.assertIn(HEADING_MARK + "Release notes", restored)
 
-        again.type_line("keep going")
+        # -- a message of several lines arrives whole ----------------------
+        # The block fills the input window and sends nothing by itself; the
+        # owner's own Enter delivers exactly the lines that were pasted, in
+        # their order and untrimmed, with the earlier turns behind them.
+        message = "\n".join(
+            [
+                "keep going",
+                "the second line of the message",
+                "the third line, kept whole",
+            ]
+        )
+        again.send("\x1b[200~" + message + "\x1b[201~")
+        filled = again.wait_for(
+            lambda shown: "the third line, kept whole" in shown,
+            "the pasted block never filled the input window",
+        )
+        self.assertNotIn(
+            "you keep going", again.raw(), "the paste sent the message itself"
+        )
+        self.assertIn("state: ready for the next message", filled)
+        again.send("\r")
         again.wait_for_text("Continuing the same conversation after the restart.")
         handed = self.starts()[-1]["text"]
-        self.assertTrue(handed.startswith("keep going"))
-        self.assertNotIn("Earlier turns of this conversation", handed)
+        # The next message is answered inside the same conversation: the
+        # message travels first and whole, and the earlier turns come with it
+        # in the order they happened, each with what it held — the words, the
+        # actions with their results and the decision taken on each proposal.
+        self.assertTrue(
+            handed.startswith(message + "\n\nEarlier turns of this conversation,"),
+            "the many-lined message did not reach the engine whole and in order",
+        )
+        positions = []
         for turn in turns:
-            self.assertNotIn(
-                turn,
-                handed,
-                "the client resent an earlier turn the engine already holds",
+            self.assertIn(
+                turn, handed, "an earlier turn of the conversation was not carried"
             )
+            positions.append(handed.index(turn))
+        self.assertEqual(
+            positions, sorted(positions), "the carried turns are out of order"
+        )
+        self.assertIn("action: read_file src/entry.py [done]", handed)
+        self.assertIn("action: search docs [not completed]", handed)
+        self.assertIn("proposes changes to: src/app.py", handed)
+        self.assertIn("[accept]", handed)
+        self.assertIn("proposes changes to: notes.md", handed)
+        self.assertIn("[reject]", handed)
 
         again.type_line("exit")
         self.assertEqual(again.wait(), 0)
