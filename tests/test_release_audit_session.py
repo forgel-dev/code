@@ -139,6 +139,37 @@ SECTION_PREFIXES = (
 # How long the proof waits for one visible step before it fails.
 WAIT = 60.0
 
+# How long a check waits for the question state it asserts, and how often it
+# reads it again. A state that is already there is taken at once; one that never
+# appears fails the check at this limit instead of passing quietly or waiting
+# without end.
+QUESTION_STATE_WAIT = 20.0
+QUESTION_STATE_INTERVAL = 0.02
+
+
+def wait_for_question_states(
+    states_of, expected, description: str, timeout: float = QUESTION_STATE_WAIT
+):
+    """The question states once they are exactly ``expected``.
+
+    The engine records an answer before it settles the question it was given
+    for, so the state a check asserts is waited for and then reported as it was
+    observed. A state that does not appear within the bound fails the check and
+    names the state that was waited for beside the state that was observed.
+    """
+    deadline = time.monotonic() + timeout
+    observed = states_of()
+    while observed != expected:
+        if time.monotonic() >= deadline:
+            raise AssertionError(
+                "%s\nThe question state waited for: %r\n"
+                "The question state observed instead: %r"
+                % (description, expected, observed)
+            )
+        time.sleep(QUESTION_STATE_INTERVAL)
+        observed = states_of()
+    return observed
+
 
 def _record(path: Path):
     """The JSON records a log holds, ignoring a line still being written."""
@@ -427,6 +458,19 @@ class WholeSessionProofTest(InstalledCase):
 
     def decisions(self):
         return _record(self.answer_log)
+
+    def question_states(self):
+        """The state of every question the engine keeps, as it is right now.
+
+        The engine records an answer before it settles the question it was given
+        for, so the two are read one after the other and never at once.
+        """
+        return [
+            question.get("state")
+            for question in json.loads(
+                self.questions_state.read_text(encoding="utf-8")
+            )
+        ]
 
     # -- reading the screen ----------------------------------------------
 
@@ -2063,9 +2107,13 @@ class WholeSessionProofTest(InstalledCase):
             "the delivered answer was not exactly the marked entries and the "
             "typed words",
         )
-        kept = json.loads(self.questions_state.read_text(encoding="utf-8"))
+        observed = wait_for_question_states(
+            self.question_states,
+            ["answered"],
+            "the engine still waited for the question the owner had answered",
+        )
         self.assertEqual(
-            [question.get("state") for question in kept],
+            observed,
             ["answered"],
             "the engine still waited for the question the owner had answered",
         )

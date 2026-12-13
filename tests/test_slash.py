@@ -261,8 +261,18 @@ class SessionCase(unittest.TestCase):
             self.screen,
             terminal=Terminal(self.screen, self.screen, size=self.size),
         )
+        # The session is ended before the home it writes in is removed, exactly
+        # as leaving ends it: a request still arriving when the test returns
+        # would otherwise keep writing into a directory the test cleaned up.
+        self.addCleanup(self.end)
         self.session.paint()
         return self.session
+
+    def end(self) -> None:
+        """End the session the way the client does when its owner leaves."""
+        self.session.join_state_reader()
+        self.session.end_requests()
+        self.session.stopped = True
 
     def type(self, text: str) -> None:
         for character in text:
