@@ -986,12 +986,13 @@ class WholeSessionProofTest(InstalledCase):
         again.wait_for_text("Continuing the same conversation after the restart.")
         handed = self.starts()[-1]["text"]
         self.assertTrue(handed.startswith("keep going"))
-        self.assertIn("Earlier turns of this conversation, in order:", handed)
-        carried_turns = ["you: " + message for message in turns]
-        for turn in carried_turns:
-            self.assertIn(turn, handed, "the next message did not carry an earlier turn")
-        carried = [handed.index(turn) for turn in carried_turns]
-        self.assertEqual(carried, sorted(carried), "the earlier turns were carried out of order")
+        self.assertNotIn("Earlier turns of this conversation", handed)
+        for turn in turns:
+            self.assertNotIn(
+                turn,
+                handed,
+                "the client resent an earlier turn the engine already holds",
+            )
 
         again.type_line("exit")
         self.assertEqual(again.wait(), 0)

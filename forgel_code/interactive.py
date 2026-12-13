@@ -3630,39 +3630,13 @@ class InteractiveSession:
     def request_text(self, earlier: Sequence[Block], text: str) -> str:
         """The request the agent receives for one message.
 
-        The owner's message comes first and unaltered. The turns that came
-        before it follow in order, so an answer given after a restart relies on
-        the same dialogue the owner saw. The turns nearest the message are
-        carried within the size one request can hold — the whole conversation
-        where it fits — and the turns left out are counted, so a long
-        conversation keeps taking the next message instead of becoming a
-        request the client cannot send.
+        The owner's message is the whole request: the engine owns the one
+        continuous conversation stream, so the client never resends turns it
+        has already delivered. Earlier turns stay on the client's screen for
+        the owner; they are not part of the request.
         """
-        turns = [
-            line
-            for line in (self.context_lines(block) for block in earlier)
-            if line
-        ]
-        if not turns:
-            return text
-        room = (
-            CONTEXT_BUDGET_BYTES
-            - len(text.encode("utf-8"))
-            - CONTEXT_ENVELOPE_BYTES
-        )
-        kept: List[str] = []
-        for line in reversed(turns):
-            cost = len(line.encode("utf-8")) + 1
-            if cost > room:
-                break
-            room -= cost
-            kept.append(line)
-        kept.reverse()
-        opening = [CONTEXT_OPENING]
-        left_out = len(turns) - len(kept)
-        if left_out:
-            opening.append(CONTEXT_LEFT_OUT % left_out)
-        return "\n".join([text, ""] + opening + kept)
+
+        return text
 
     def write(self, text: str = "", end: str = "\n", masked: bool = True) -> None:
         """Show text to the owner, masking key material unless it is our own."""
