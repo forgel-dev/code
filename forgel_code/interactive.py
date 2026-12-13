@@ -4847,6 +4847,45 @@ class InteractiveSession:
             self.running_task = None
         self.show_section()
 
+    def follow_project_work(self) -> bool:
+        """Read the active project's work while the owner waits and follow it.
+
+        The engine works a project while the owner sits at the prompt as well,
+        so the task in progress, the task just completed and the next queued
+        task are read on the active project and the section is composed again
+        for them: the work area shows the work of that project as it moves, with
+        no request of the owner's own. Only the active project's work is read,
+        and a session on no project reads none, so no other project's task is
+        ever named. A read that fails leaves the section as it stands. ``True``
+        when the section says something it did not say before.
+        """
+        if self.stopped or not self.project:
+            return False
+        try:
+            with self.state_lock:
+                tasks = self.engine_read(self.command("tasks"))
+                status = self.engine_read(self.command("status"))
+        except EngineError:
+            return False
+        entries = task_entries(tasks)
+        working = next(
+            (entry for entry in entries if task_state(entry) in TASK_WORKING_STATES),
+            None,
+        )
+        self.work_entries = entries
+        self.release_stage = release_stage(status)
+        if working is not None:
+            # Work that started takes the place of what the work area showed.
+            self.running_task = task_name(working)
+            self.work_outcome = None
+        elif self.work_outcome is None:
+            self.running_task = None
+        kept = [redact(line) for line in self.section_lines()]
+        if kept == self.section:
+            return False
+        self.section = kept
+        return True
+
     def follow_work(self) -> None:
         """Follow the work of the running request in the working-state section.
 
@@ -4991,8 +5030,10 @@ class InteractiveSession:
         A decision the agent needs and a daemon message may reach the engine
         while the owner sits at the prompt: the questions it still waits for are
         read from the state it reports, and with no project set so is the work
-        every project holds. The task and release state stays with the owner's
-        own requests, so a read that finds nothing new draws nothing.
+        every project holds. The work of the active project is read as well, so
+        the work area follows the engine's work as it moves from one task to the
+        next while the session stays open, wherever the engine does that work. A
+        read that finds nothing new draws nothing.
         """
         if self.stopped or not self.engine_ready:
             return
@@ -5021,6 +5062,9 @@ class InteractiveSession:
             # Every read settles on what it found: a source that could not
             # report keeps the questions it last reported above.
             self.settle_state_questions(found)
+            # The engine works the active project while the owner waits, so the
+            # work area follows that project's work as it moves.
+            self.follow_project_work()
         if self.stopped:
             # The session ended while the read was beside the input.
             return

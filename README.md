@@ -267,8 +267,9 @@ project it is working on and how it found it, and reads the task and release
 state from the engine when it opens, while one of your requests runs and after
 each of them, so what a request produced — including a change made elsewhere in
 the meantime — is shown with that request and never earlier. While you are not
-asking anything, the session asks the engine for nothing and writes nothing of
-its own.
+asking anything the session keeps following the work of the project it is on, so
+work the engine moves from one task to the next appears as it happens; a read
+that finds nothing new writes nothing at all.
 
 The session summarises the task state beside the input line as one compact
 working-state section of at most two rows, for the project you are working on:
@@ -279,10 +280,15 @@ says so instead of borrowing another project's work. When no project is selected
 the section says that plainly and names no task of any project. The
 completed-task history is no longer printed as a list — only the last completed
 task appears — so the section takes the same room whether one task or a hundred
-are finished. When the work moves, those same rows are updated in place: the
-task now in progress, the newly last completed task and the new next task with
-their counts, with no line added and nothing else on the screen moving; a
-section that would say what it already says is not shown again.
+are finished. When the work moves — while your request runs and while you are
+only watching — those same rows are updated in place: the task now in progress,
+the newly last completed task and the new next task with their counts, with no
+line added, no row above them written again and nothing else on the screen
+moving; a section that would say what it already says is not shown again. The
+same applies to the state of the work above it: the project, the release and
+what the session is doing stand once, in their own row of the live part, and are
+replaced where they stand as they change, so no copy of an earlier state is left
+on the screen and the screen does not scroll.
 
 While one of your requests runs, the same section shows the work as it happens
 instead of waiting for the answer: it names the task the engine reports as being

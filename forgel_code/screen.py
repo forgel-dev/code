@@ -1129,6 +1129,24 @@ class Composition:
                 )
         return out
 
+    def live_state_lines(self, width: int) -> List[str]:
+        """The state area as the live part of a drawn screen carries it.
+
+        A screen that draws its live part in place keeps the state area there
+        with it: the title of the area and its own rows, so the state is drawn
+        where it stands instead of being written into the journal beside it. A
+        state taller than the room it is given keeps its last rows, which are
+        the ones nearest the work it describes.
+        """
+        state = self.state_lines(width)
+        if len(state) > MAX_STATE_ROWS:
+            state = state[-MAX_STATE_ROWS:]
+        # The title is cut to the display like every other row of the live part,
+        # so it never wraps into a row the live part does not count and the rows
+        # under it keep their place.
+        title = shorten(_title(self.labels["state"], width), width)
+        return [region_styled(title, WORK_REGION, self.coloured())] + state
+
     def section_lines(self, width: int) -> List[str]:
         """The working-state section as rows: one row per line, at most two.
 
@@ -1427,8 +1445,9 @@ class LogPainter:
     growing is written where it has reached and continues where it stopped, so
     no row is ever written twice and no character is written over. An action
     whose outcome is not known yet is written once it is known, so a starting
-    entry is never shown as its final one. The state of the work is written
-    where it changed and is not repeated while it says the same.
+    entry is never shown as its final one. A run read as text has the state of
+    the work written where it changed and not repeated while it says the same;
+    a screen that draws in place keeps the state in its live part instead.
     """
 
     def __init__(
@@ -1521,15 +1540,14 @@ class LogPainter:
     def _work(self, lines: Sequence[str], title: str) -> None:
         """Write the state of the work where it changed.
 
-        The state is written once, under its own title the first time, so the
-        session shows what it is doing beside the conversation. Every row is
-        already drawn in the colour of its region — the project beside the
-        current work — so the areas stay apart however often the state changes.
-        A state that says what the one already written says is not written
-        again, so an idle session adds nothing; a state that changed while a row
-        was still being written is stated once that row has ended.
+        A surface that captures text writes the state once, under its own title
+        the first time, so a run read as text shows what the work is doing
+        beside the conversation. A surface that draws in place keeps the state
+        in its live part instead, where it is replaced as it changes: written
+        into the journal as well it would stand twice on the screen and grow
+        with every change.
         """
-        if self.row_text:
+        if self.drawn or self.row_text:
             return
         stated = "\n".join(lines)
         if stated == self.work:
@@ -1783,17 +1801,17 @@ def visible_width(text: str) -> int:
 class ScreenPainter:
     """The session drawn on a terminal: a journal above, the live part below.
 
-    Everything the session has to say — the turns of the conversation, the
-    agent's answers as they arrive and the state of the work — is written once,
-    in the order it happened, so the terminal's own scrollback keeps it, its own
-    pointer selects it and its own clipboard copies it. The only parts drawn
-    again in place are the question waiting for the owner, the working-state
-    section and the framed input window under them, and they are drawn again
-    only when what they hold changed: an idle session, a scrolled or selected
-    screen and a window that kept its size write nothing at all. A window that
-    changed size lays the whole of them out again for the size it now has, from
-    their first row down to the bottom of the screen, so no row of the previous
-    layout stays on the screen.
+    Everything the session has to say — the turns of the conversation and the
+    agent's answers as they arrive — is written once, in the order it happened,
+    so the terminal's own scrollback keeps it, its own pointer selects it and
+    its own clipboard copies it. The only parts drawn again in place are the
+    state of the work, the working-state section, the question waiting for the
+    owner and the framed input window under them, and they are drawn again only
+    when what they hold changed: an idle session, a scrolled or selected screen
+    and a window that kept its size write nothing at all. A window that changed
+    size lays the whole of them out again for the size it now has, from their
+    first row down to the bottom of the screen, so no row of the previous layout
+    stays on the screen.
     """
 
     def __init__(
@@ -1847,14 +1865,17 @@ class ScreenPainter:
             # its own pointer selects it.
             self.identity_written = True
             self.pending = "\n".join(self.identity) + "\n" + self.pending
+        state = composition.live_state_lines(width)
         section = composition.section_lines(width)
         question = composition.question_lines(width)
         suggestions = composition.suggestion_lines(width)
-        # The input window is drawn whole; the question, the section and the
-        # commands offered after a slash keep the rows the display has left
-        # above it, so the frame around the text is never cut. The question
-        # comes before the section: it is what the keyboard is acting on, and
-        # the commands offered stand nearest the input window they belong to.
+        # The input window is drawn whole; the state of the work, the section,
+        # the question and the commands offered after a slash keep the rows the
+        # display has left above it, so the frame around the text is never cut.
+        # The question comes before the section: it is what the keyboard is
+        # acting on, the commands offered stand nearest the input window they
+        # belong to, and the state area above them gives way first, so what the
+        # owner acts on keeps its place on a display with little room.
         limit = max(0, height - 1)
         room = max(0, limit - INPUT_MIN_ROWS)
         if len(question) > room:
@@ -1864,17 +1885,19 @@ class ScreenPainter:
         rest = max(0, room - len(question) - len(section))
         if len(suggestions) > rest:
             suggestions = suggestions[:rest]
-        rows = max(
-            0,
-            min(
-                MAX_INPUT_ROWS + 2,
-                limit - len(section) - len(question) - len(suggestions),
-            ),
-        )
+        # The state area takes only the rows left over once the input window has
+        # the room it can use, so a display too short for everything shows the
+        # window and what the owner acts on rather than cutting the text being
+        # edited away.
+        spare = max(0, limit - len(question) - len(section) - len(suggestions))
+        state_room = max(0, spare - (MAX_INPUT_ROWS + 2))
+        if len(state) > state_room:
+            state = state[max(0, len(state) - state_room):] if state_room else []
+        rows = min(MAX_INPUT_ROWS + 2, spare - len(state))
         region, place = composition.input_lines(width, text, prompt, caret, rows)
-        region = section + question + suggestions + region
+        region = state + section + question + suggestions + region
         place = (
-            len(section) + len(question) + len(suggestions) + place[0],
+            len(state) + len(section) + len(question) + len(suggestions) + place[0],
             place[1],
         )
         if (
@@ -1899,14 +1922,14 @@ class ScreenPainter:
         """Write what is new above, then draw the live part under it.
 
         What the journal grew is written where the session stopped writing, and
-        only the rows of the section and the framed input window are written
-        again, from the row the first of them starts on. Every row the session
-        has finished keeps its content, so a selection made over it stays while
-        the pointer moves and after it is released, and the terminal's own copy
-        of the text is never destroyed. A window that changed size is laid out
-        again in full: the whole live part is drawn from its own first row and
-        everything below it is cleared, so no row of the previous layout stays
-        on the screen.
+        only the rows of the state of the work, the section and the framed input
+        window are written again, from the row the first of them starts on.
+        Every row the session has finished keeps its content, so a selection
+        made over it stays while the pointer moves and after it is released, and
+        the terminal's own copy of the text is never destroyed. A window that
+        changed size is laid out again in full: the whole live part is drawn from
+        its own first row and everything below it is cleared, so no row of the
+        previous layout stays on the screen.
         """
         out: List[str] = []
         if self.pending:
