@@ -3103,6 +3103,23 @@ def project_report(entry: Any) -> Tuple[str, str, str]:
     return key, name, "%s: %s" % (project_label(name, key), text)
 
 
+def report_rows(text: str) -> str:
+    """A report's text with the rows the daemon wrote it in.
+
+    A project of a report stands on the row that names it by its own key, and
+    the work it is in follows on the row beneath it, so the report keeps those
+    rows instead of being run together into one. Each project's identity then
+    stands whole on a row of its own wherever the screen breaks the text, and
+    the row beneath it belongs to that project alone: no wrap can carry one
+    project's state beside another project's identity. Only empty rows are
+    dropped, and a row keeps its own alignment, so the state of a project
+    stays where the report put it.
+    """
+    return "\n".join(
+        row.rstrip() for row in str(text).split("\n") if row.strip()
+    )
+
+
 def lists_its_projects(text: str, entries: Sequence[Any]) -> bool:
     """Whether a report's own text already states every project it holds.
 
@@ -4657,10 +4674,13 @@ class InteractiveSession:
         questions = self.collect_questions(listing, project_key(listing))
         reports: List[Tuple[Any, str]] = []
         entries = list(listing.get("projects") or [])
-        # The report stays one line: a list the daemon wrote is a row the
-        # owner reads whole, and a listing that already states every project
-        # is not repeated as one row per project below itself.
-        message = " ".join(str(listing.get("text") or "").split())
+        # The report keeps the rows the daemon wrote it in: each project stands
+        # whole on the row naming it by its own key, with its own work on the
+        # row beneath, so a screen that breaks the text never splits an
+        # identity or carries a state beside another project's identity — and
+        # a listing that already states every project is not repeated as one
+        # row per project below itself.
+        message = report_rows(listing.get("text") or "")
         listed = lists_its_projects(message, entries)
         if message:
             reports.append(("text", message))

@@ -34,6 +34,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from forgel_code import interactive  # noqa: E402
+from forgel_code import screen  # noqa: E402
 from forgel_code.engine import Engine  # noqa: E402
 from forgel_code.session import Session  # noqa: E402
 
@@ -621,14 +622,80 @@ class IdleSessionTest(IdleCase):
             "the list the daemon wrote never appeared: %r" % output(),
         )
         text = output()
-        # The list states every project at its own key with its own state.
-        self.assertIn("acme-1 acme gen 1 task paused", text)
-        self.assertIn("beta-1 beta gen 1 task paused", text)
+        # The list states every project at its own key with its own state, and
+        # keeps the rows the daemon wrote it in: an identity stands whole on
+        # its row with its own state on the row beneath it.
+        self.assertIn("acme-1  acme\n    gen 1  task paused", text)
+        self.assertIn("beta-1  beta\n    gen 1  task paused", text)
         # It is not repeated as a row per project below itself, and the work
         # of a project the list already states is not read again.
         self.assertNotIn("acme (acme-1):", text)
         self.assertNotIn("beta (beta-1):", text)
         self.assertNotIn(["tasks", "--project", "acme-1", "--json"], self.calls())
+        self.assertEqual(self.wait_for_exit(thread), 0)
+
+    def test_a_projects_identity_stays_whole_on_a_narrow_screen(self) -> None:
+        """A narrow screen never cuts an identity or moves its state away."""
+
+        state = json.loads(json.dumps(DAEMON_TWO))
+        # Two projects as the daemon reports them, the second named so that
+        # its own key and name carry the first one's as their beginning: run
+        # together into one row, a screen too narrow for the whole text breaks
+        # that name apart and leaves its state beside nothing.
+        state["text"] = (
+            "Projects: 2\n"
+            "  terminal-e2e  terminal e2e\n"
+            "    gen 1  task paused\n"
+            "  terminal-e2e-second  terminal e2e second\n"
+            "    gen 1  task paused"
+        )
+        state["projects"] = [
+            {
+                "id": "terminal-e2e",
+                "name": "terminal e2e",
+                "generation": 1,
+                "state": "task paused",
+            },
+            {
+                "id": "terminal-e2e-second",
+                "name": "terminal e2e second",
+                "generation": 1,
+                "state": "task paused",
+            },
+        ]
+        self.set_state(state)
+        _, thread = self.start()
+        output = self.out.getvalue
+        self.assertTrue(
+            wait_for(lambda: "Projects: 2" in output()),
+            "the list the daemon wrote never appeared: %r" % output(),
+        )
+        rows = [row.strip() for row in screen.plain_lines(output(), 60)]
+        for identity, name in (
+            ("terminal-e2e", "terminal e2e"),
+            ("terminal-e2e-second", "terminal e2e second"),
+        ):
+            naming = [
+                index for index, row in enumerate(rows) if row.startswith(identity)
+            ]
+            self.assertTrue(
+                naming,
+                "no row of a screen 60 cells wide names %r whole: %r"
+                % (identity, rows),
+            )
+            row = naming[0]
+            self.assertIn(
+                name,
+                rows[row],
+                "the row naming %r does not hold its whole name: %r"
+                % (identity, rows[row]),
+            )
+            self.assertEqual(
+                rows[row + 1],
+                "gen 1  task paused",
+                "the row beneath %r does not hold its own state: %r"
+                % (identity, rows[row + 1]),
+            )
         self.assertEqual(self.wait_for_exit(thread), 0)
 
     def test_a_listing_that_only_names_its_projects_shows_their_work(
