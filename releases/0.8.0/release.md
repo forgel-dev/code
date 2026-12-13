@@ -6,7 +6,7 @@
 - Release train: `20261210101346434206_make-the-forgel-code-terminal-client-redraw-clea`
 - Preset: python
 - Version files: none
-- GitHub release: pending
+- GitHub release: https://github.com/forgel-dev/code/releases/tag/v0.8.0
 
 ## Tasks
 
