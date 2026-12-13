@@ -1440,12 +1440,17 @@ class WholeSessionProofTest(InstalledCase):
             "the waiting questions were not in the order they were asked",
         )
 
-        # The owner types the answer to the first question only.
+        # The owner types the answer to the first question only. The screen is
+        # read as it is drawn, so the whole list is waited for: the typed answer
+        # and the questions that still wait are shown by one and the same list.
         session.send("the port my colleague reserved")
         typed = session.wait_for(
             lambda shown: "your own answer: the port my colleague reserved"
-            in self.flat(shown),
-            "the typed answer was not shown in the question it was typed for",
+            in self.flat(shown)
+            and "1 of 3 · 2 still waiting" in self.flat(shown)
+            and "which host should it bind to?" in self.flat(shown),
+            "the typed answer was not shown in the question it was typed for "
+            "with the questions that still wait",
         )
         self.assertIn("1 of 3 · 2 still waiting", self.flat(typed))
         self.assertIn("which host should it bind to?", self.flat(typed))

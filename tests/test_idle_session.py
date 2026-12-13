@@ -631,6 +631,148 @@ class IdleSessionTest(IdleCase):
         self.assertNotIn(["tasks", "--project", "acme-1", "--json"], self.calls())
         self.assertEqual(self.wait_for_exit(thread), 0)
 
+    def test_a_listing_that_only_names_its_projects_shows_their_work(
+        self,
+    ) -> None:
+        """A list that names its projects never stands in for their work."""
+
+        state = json.loads(json.dumps(DAEMON_TWO))
+        # The daemon's text is the list of the projects it holds and nothing
+        # more: what each of them is doing is carried by the project's own
+        # entry, and that work reaches the screen under its own key.
+        state["text"] = "Projects: 2\n* acme-1  acme\n* beta-1  beta"
+        state["projects"] = [
+            {"id": "acme-1", "name": "acme", "state": "waiting for the review"},
+            {"id": "beta-1", "name": "beta", "state": "running the audit"},
+        ]
+        self.set_state(state)
+        _, thread = self.start()
+        output = self.out.getvalue
+        self.assertTrue(
+            wait_for(
+                lambda: "acme (acme-1): waiting for the review" in output()
+                and "beta (beta-1): running the audit" in output(),
+            ),
+            "the work each project states itself never appeared: %r" % output(),
+        )
+        text = output()
+        self.assertIn("Projects: 2", text)
+        self.assertIn("project: none (no project is set)", text)
+        self.assertLess(text.index("acme (acme-1):"), text.index("beta (beta-1):"))
+
+        # One project's work moves on: its own message changes while the other
+        # project's message keeps its place on the screen.
+        moved = json.loads(json.dumps(state))
+        moved["projects"][0]["state"] = "finished the review"
+        self.set_state(moved)
+        self.assertTrue(
+            wait_for(lambda: "acme (acme-1): finished the review" in output()),
+            "the moved work of one project never appeared: %r" % output(),
+        )
+        text = output()
+        self.assertIn("beta (beta-1): running the audit", text)
+        self.assertIn("project: none (no project is set)", text)
+        self.assertEqual(self.wait_for_exit(thread), 0)
+
+    def test_work_that_moved_past_the_reports_text_still_appears(
+        self,
+    ) -> None:
+        """A project whose state moved on is shown, though the text says the old one."""
+
+        state = json.loads(json.dumps(DAEMON_TWO))
+        # The daemon's text is the list it wrote earlier, with the work each
+        # project was in at that moment; the projects themselves carry what
+        # they are doing now.
+        state["text"] = (
+            "Projects: 2\n"
+            "* acme-1  acme\n"
+            "    gen 1  task paused\n"
+            "* beta-1  beta\n"
+            "    gen 1  task paused"
+        )
+        state["projects"] = [
+            {"id": "acme-1", "name": "acme", "generation": 1, "state": "task paused"},
+            {"id": "beta-1", "name": "beta", "generation": 1, "state": "task paused"},
+        ]
+        self.set_state(state)
+        _, thread = self.start()
+        output = self.out.getvalue
+        self.assertTrue(
+            wait_for(lambda: "Projects: 2" in output()),
+            "the list the daemon wrote never appeared: %r" % output(),
+        )
+
+        # Both projects are listed as paused; one of them moves on and the
+        # list the daemon wrote for them is not rewritten, so the work that
+        # moved is shown from the project's own state while the other
+        # project's state keeps its place on the screen.
+        moved = json.loads(json.dumps(state))
+        moved["projects"][0]["generation"] = 2
+        moved["projects"][0]["state"] = "running the audit"
+        self.set_state(moved)
+        self.assertTrue(
+            wait_for(lambda: "acme (acme-1): running the audit" in output()),
+            "the work of a project that moved past the report never appeared: %r"
+            % output(),
+        )
+        text = output()
+        self.assertIn("beta (beta-1): task paused", text)
+        self.assertIn("Projects: 2", text)
+        self.assertIn("project: none (no project is set)", text)
+        self.assertEqual(self.wait_for_exit(thread), 0)
+
+    def test_a_project_that_states_its_work_in_its_own_words_is_shown(
+        self,
+    ) -> None:
+        """A project whose message is written as its text is shown with it."""
+
+        state = json.loads(json.dumps(DAEMON_TWO))
+        state["projects"] = [
+            {"id": "acme-1", "name": "acme", "text": "the review is waiting"},
+            {"id": "beta-1", "name": "beta", "text": "the audit is running"},
+        ]
+        self.set_state(state)
+        _, thread = self.start()
+        output = self.out.getvalue
+        self.assertTrue(
+            wait_for(
+                lambda: "acme (acme-1): the review is waiting" in output()
+                and "beta (beta-1): the audit is running" in output(),
+            ),
+            "the message each project states itself never appeared: %r" % output(),
+        )
+        self.assertIn("project: none (no project is set)", output())
+        self.assertEqual(self.wait_for_exit(thread), 0)
+
+    def test_a_listing_states_its_projects_only_when_it_states_their_work(
+        self,
+    ) -> None:
+        """A report's own text counts as their work only when it carries it."""
+
+        entries = [
+            {"id": "acme-1", "name": "acme", "state": "task paused"},
+            {"id": "beta-1", "name": "beta", "state": "running the audit"},
+        ]
+        self.assertFalse(
+            interactive.lists_its_projects(
+                "Projects: 2\n* acme-1  acme\n* beta-1  beta", entries
+            ),
+            "a list that only names its projects was taken for their work",
+        )
+        self.assertTrue(
+            interactive.lists_its_projects(
+                "Projects: 2\n* acme-1  acme  task paused\n"
+                "* beta-1  beta  running the audit",
+                entries,
+            )
+        )
+        self.assertFalse(
+            interactive.lists_its_projects(
+                "Projects: 2\n* acme-1  acme  task paused\n* beta-1  beta", entries
+            ),
+            "a list that states one project's work was taken for every project's",
+        )
+
     def test_an_answer_never_runs_beside_a_read_of_the_state(self) -> None:
         self.set_state(SESSION_QUESTION)
         self.env["IDLE_STUB_BUSY"] = str(self.home / "busy")

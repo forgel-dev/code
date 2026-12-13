@@ -615,13 +615,14 @@ explicit project, or it has no project at all.
   owner sends, and whenever the daemon reports something new — so the work of
   every project appears unfiltered as it arrives, and none of those projects
   becomes the session's project. The report names every project the daemon
-  holds together with the work each of them is in, so each project appears
-  once, under its own key, with its own state; a report that only names its
-  projects has the work of each of them read on that project's own key, so no
-  project's state stands in for another's. Each project keeps its own
-  message: when one project's work moves, that project's message changes while
-  the other projects' messages and the earlier report stay where they were, so
-  no project's message is dropped.
+  holds. A report whose own text states the work each of them is in is shown as
+  the daemon wrote it, once; a report that only names its projects, or states
+  the work of only some of them, has the work of the other projects read or
+  taken under each project's own key, so every project's state reaches the
+  screen and no project's state stands in for another's. Each project keeps its
+  own message: when one project's work moves, that project's message changes
+  while the other projects' messages and the earlier report stay where they
+  were, so no project's message is dropped.
 
 The project the engine is currently working on never becomes the session's
 project, neither at start nor later, and a daemon message that names a project

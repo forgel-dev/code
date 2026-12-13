@@ -3063,6 +3063,27 @@ def project_label(name: str, key: str) -> str:
     return "%s (%s)" % (name, key) if name and key and name != key else key
 
 
+def report_state_text(entry: Any) -> str:
+    """The work one project of a report states, as the report writes it.
+
+    A project of the daemon's report states what it is doing in its state; a
+    report that puts that in its own words carries them in the project's text.
+    Either way the work is the one that project reports of itself, and a
+    project that states neither carries no message of its own.
+    """
+    if not isinstance(entry, dict):
+        return ""
+    stated = None
+    for name in ("state", "text", "message"):
+        value = entry.get(name)
+        if value not in (None, "", [], {}):
+            stated = value
+            break
+    if isinstance(stated, (dict, list)):
+        stated = " ".join(render_human(stated))
+    return " ".join(str(stated or "").split())
+
+
 def project_report(entry: Any) -> Tuple[str, str, str]:
     """One project the daemon holds: its key, its name and the work it reports.
 
@@ -3076,10 +3097,7 @@ def project_report(entry: Any) -> Tuple[str, str, str]:
         return "", "", ""
     key = _field(entry, ("id", "key")) or _field(entry, ("name",)) or ""
     name = _field(entry, ("name", "title")) or key
-    state = entry.get("state")
-    if isinstance(state, (dict, list)):
-        state = " ".join(render_human(state))
-    text = " ".join(str(state or "").split())
+    text = report_state_text(entry)
     if not key or not text:
         return key, name, ""
     return key, name, "%s: %s" % (project_label(name, key), text)
@@ -3091,20 +3109,22 @@ def lists_its_projects(text: str, entries: Sequence[Any]) -> bool:
     A report that writes the list itself names each project it holds by its own
     key and states the work that project is in, so that text is the whole
     listing and is shown as the daemon reported it. A report that only names
-    its projects goes on to state their work, and the work of each of them is
-    read on that project's own key instead.
+    its projects does not say what any of them is doing, whoever carries that
+    work: the work of each project is then read on that project's own key, so
+    it reaches the screen instead of being taken for already stated.
     """
-    if not text.strip() or not entries:
+    stated = " ".join(text.split())
+    if not stated or not entries:
         return False
     for entry in entries:
         if isinstance(entry, dict):
             key = entry_project(entry) or ""
-            stated = bool(entry.get("state"))
+            work = report_state_text(entry)
         elif isinstance(entry, str):
-            key, stated = entry.strip(), False
+            key, work = entry.strip(), ""
         else:
             return False
-        if not key or key not in text or not stated:
+        if not key or key not in stated or not work or work not in stated:
             return False
     return True
 
