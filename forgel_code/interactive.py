@@ -1600,12 +1600,6 @@ MESSAGES = {
         "fr": "aucune tâche en cours, rien de terminé et rien en attente",
         "es": "ninguna tarea en curso, nada completado y nada en cola",
     },
-    "section_no_project": {
-        "en": "no project selected",
-        "ru": "проект не выбран",
-        "fr": "aucun projet sélectionné",
-        "es": "ningún proyecto seleccionado",
-    },
     "plan": {
         "en": "plan:",
         "ru": "план:",
@@ -4597,8 +4591,9 @@ class InteractiveSession:
         work in progress — the task, the stage a running release reached and the
         outcome the last work reached — the last completed task with the number
         of completed tasks and the next queued task with the number of tasks
-        still queued, for the selected project only — or, with no project
-        selected, a plain statement that there is none, naming no task at all.
+        still queued, for the selected project only. With no project selected
+        the section shows the work the daemon reports for every project it
+        holds, unfiltered and attributed to no project of this session.
         """
         with self.state_lock:
             # The questions this read found. A state the engine could not report
@@ -4606,6 +4601,7 @@ class InteractiveSession:
             # never answered is dropped by a read that failed.
             found: set = set()
             reports = None
+            daemon_work = None
             if self.project:
                 tasks = self.engine_read(self.command("tasks"))
                 status = self.engine_read(self.command("status"))
@@ -4619,7 +4615,7 @@ class InteractiveSession:
                     # last named, so nothing it reported is dropped.
                     found |= self.daemon_question_keys
                 else:
-                    reports, questions = daemon
+                    reports, questions, daemon_work = daemon
                     self.remember_daemon_messages(reports)
                     self.daemon_question_keys = set(questions)
                     found |= questions
@@ -4644,8 +4640,18 @@ class InteractiveSession:
             self.settle_state_questions(found)
 
         entries = task_entries(tasks) if tasks is not None else []
-        self.work_entries = entries
-        self.release_stage = release_stage(status) if status is not None else None
+        if self.project:
+            self.work_entries = entries
+            self.release_stage = (
+                release_stage(status) if status is not None else None
+            )
+        else:
+            # The work area shows the work the daemon reported for every
+            # project it holds; a report it could not give leaves the work
+            # area as it stands.
+            if daemon_work is not None:
+                self.work_entries = daemon_work
+            self.release_stage = None
         if status is None:
             release = _message("release_unknown", self.lang)
         else:
@@ -4689,20 +4695,25 @@ class InteractiveSession:
         """
         return self.project or project_key(session)
 
-    def read_daemon_state(self) -> Optional[Tuple[List[Tuple[Any, str]], set]]:
+    def read_daemon_state(
+        self,
+    ) -> Optional[Tuple[List[Tuple[Any, str]], set, List[Dict[str, Any]]]]:
         """Read what the daemon reports about every project, with none set.
 
         The daemon names every project it holds together with the state each
         of them is in, so the session shows that list as the daemon reported
         it, each project named by its own key and ending with its own state,
-        and none of them taken for its own. A report that only names its
-        projects has the work of each of them read on that project's own key,
-        so no project's state stands in for another's and no project is shown
-        twice. Every message keeps the project it belongs to, so a change of
-        one project's work appears while the other projects' messages stay
-        where they are. A question the daemon waits for is shown as well, and
-        an engine that cannot answer reports nothing at all rather than
-        emptying what the session already showed.
+        and none of them taken for its own. The work of each project is read
+        on that project's own key, so no project's state stands in for another's
+        and the work area can show all of them unfiltered without attributing
+        any of it to a project of this session. A report that only names its
+        projects shows the work read for each of them, and a listing that
+        already states every project is not shown twice. Every message keeps
+        the project it belongs to, so a change of one project's work appears
+        while the other projects' messages stay where they are. A question the
+        daemon waits for is shown as well, and an engine that cannot answer
+        reports nothing at all rather than emptying what the session already
+        showed.
         """
         try:
             listing = self.engine_read(["projects"])
@@ -4710,6 +4721,7 @@ class InteractiveSession:
             return None
         questions = self.collect_questions(listing, project_key(listing))
         reports: List[Tuple[Any, str]] = []
+        work: List[Dict[str, Any]] = []
         entries = list(listing.get("projects") or [])
         # The report keeps the rows the daemon wrote it in: each project stands
         # whole on the row naming it by its own key, with its own work on the
@@ -4730,32 +4742,71 @@ class InteractiveSession:
                 held, name, report = project_report(entry)
             elif isinstance(entry, str) and entry.strip():
                 held = name = entry.strip()
+            project_entries = self.project_work_entries(held) if held else None
+            if project_entries is not None:
+                work.extend(project_entries)
             if listed:
                 # The list the daemon wrote states each whole project already.
                 continue
-            if not report and held:
-                report = self.project_work_report(held, name)
+            if not report and held and project_entries is not None:
+                report = self.project_work_report(held, name, project_entries)
             if report:
                 reports.append((held or "project-%d" % position, report))
-        return reports, questions
+        return reports, questions, work
 
-    def project_work_report(self, key: str, name: str) -> str:
-        """The work one project is in, read on that project's own key.
+    def project_work_entries(self, key: str) -> Optional[List[Dict[str, Any]]]:
+        """The tasks one project holds, read on that project's own key.
 
         The daemon's listing names the projects it holds; the work each of them
         is in is that project's own state, so it is read on the project's key
         and is never taken from another project or from the engine's current
-        one. A read that fails leaves that project without a message rather
-        than giving it a state that is not its own.
+        one. A read that fails leaves that project without work rather than
+        giving it a state that is not its own.
         """
         try:
             tasks = self.engine_read(commands.build("tasks", key))
         except EngineError:
-            return ""
-        rows = work_section(task_entries(tasks), self.lang)
+            return None
+        return task_entries(tasks)
+
+    def project_work_report(
+        self,
+        key: str,
+        name: str,
+        entries: Sequence[Dict[str, Any]],
+    ) -> str:
+        """The work one project is in, as the message of that project."""
+        rows = work_section(entries, self.lang)
         if not rows:
             return ""
         return "%s: %s" % (project_label(name, key), SECTION_SEPARATOR.join(rows))
+
+    def read_daemon_work(self) -> Optional[List[Dict[str, Any]]]:
+        """Read the work of every project the daemon holds, with none set.
+
+        The daemon names the projects it holds and the work each of them is in
+        is read on that project's own key, so the work area shows all of it
+        unfiltered and attributes none of it to a project of this session. A
+        read that fails gives nothing, so the work area is left as it stands.
+        """
+        try:
+            listing = self.engine_read(["projects"])
+        except EngineError:
+            return None
+        work: List[Dict[str, Any]] = []
+        for entry in listing.get("projects") or []:
+            if isinstance(entry, dict):
+                key = entry_project(entry) or ""
+            elif isinstance(entry, str):
+                key = entry.strip()
+            else:
+                key = ""
+            if not key:
+                continue
+            project_entries = self.project_work_entries(key)
+            if project_entries is not None:
+                work.extend(project_entries)
+        return work
 
     def remember_daemon_messages(
         self, reports: Sequence[Tuple[Any, str]]
@@ -4801,17 +4852,20 @@ class InteractiveSession:
     def section_lines(self) -> List[str]:
         """The working-state section for the work the session last read.
 
-        A section with no project selected names no task of any project, and a
-        session whose project could not be determined states that instead of
-        presenting itself as having no project. The work the session is running
-        is named as in progress — with the stage the release has reached beside
-        it — and settles on the outcome it reached once it ends, so the section
-        says what the work is doing instead of standing still on what it did.
+        A section with no project selected shows the work the daemon reports —
+        the work of every project it holds — unfiltered and without attributing
+        it to a project of this session; a session whose project could not be
+        determined states that instead of presenting itself as having no
+        project. With a project set the section names that project's work only.
+        The work the session is running is named as in progress — with the
+        stage the release has reached beside it — and settles on the outcome it
+        reached once it ends, so the section says what the work is doing
+        instead of standing still on what it did.
         """
         if not self.project:
             if self.origin == UNKNOWN:
                 return [_message("project_unknown", self.lang)]
-            return [_message("section_no_project", self.lang)]
+            return work_section(self.work_entries, self.lang)
         return work_section(
             self.work_entries,
             self.lang,
@@ -4847,20 +4901,37 @@ class InteractiveSession:
             self.running_task = None
         self.show_section()
 
+    def update_section(self) -> bool:
+        """Compose the section for the work last read; ``True`` when it changed."""
+        kept = [redact(line) for line in self.section_lines()]
+        if kept == self.section:
+            return False
+        self.section = kept
+        return True
+
     def follow_project_work(self) -> bool:
-        """Read the active project's work while the owner waits and follow it.
+        """Read the work the session follows while the owner waits and follow it.
 
         The engine works a project while the owner sits at the prompt as well,
         so the task in progress, the task just completed and the next queued
         task are read on the active project and the section is composed again
         for them: the work area shows the work of that project as it moves, with
         no request of the owner's own. Only the active project's work is read,
-        and a session on no project reads none, so no other project's task is
-        ever named. A read that fails leaves the section as it stands. ``True``
-        when the section says something it did not say before.
+        so no other project's task is ever named. A session on no project
+        follows the work the daemon reports for every project it holds, read on
+        each project's own key and shown unfiltered and attributed to no
+        project of this session. A read that fails leaves the section as it
+        stands. ``True`` when the section says something it did not say before.
         """
-        if self.stopped or not self.project:
+        if self.stopped:
             return False
+        if not self.project:
+            work = self.read_daemon_work()
+            if work is None:
+                return False
+            self.work_entries = work
+            self.release_stage = None
+            return self.update_section()
         try:
             with self.state_lock:
                 tasks = self.engine_read(self.command("tasks"))
@@ -4880,11 +4951,7 @@ class InteractiveSession:
             self.work_outcome = None
         elif self.work_outcome is None:
             self.running_task = None
-        kept = [redact(line) for line in self.section_lines()]
-        if kept == self.section:
-            return False
-        self.section = kept
-        return True
+        return self.update_section()
 
     def follow_work(self) -> None:
         """Follow the work of the running request in the working-state section.
@@ -4894,9 +4961,18 @@ class InteractiveSession:
         and the stage the release reached and follows them as they move. A read
         that fails leaves the section as it stands: a quiet moment keeps the
         running work visible instead of emptying the section. A session on no
-        project has no work of its own to name, so it stays as it is.
+        project follows the work the daemon reports for every project it holds,
+        unfiltered and attributed to no project of this session.
         """
-        if self.stopped or not self.project:
+        if self.stopped:
+            return
+        if not self.project:
+            work = self.read_daemon_work()
+            if work is None:
+                return
+            self.work_entries = work
+            self.release_stage = None
+            self.show_section()
             return
         try:
             tasks = self.engine_read(self.command("tasks"))
@@ -5048,10 +5124,15 @@ class InteractiveSession:
                     # last named, so nothing it reported is dropped.
                     found |= self.daemon_question_keys
                 else:
-                    reports, questions = daemon
+                    reports, questions, entries = daemon
                     self.remember_daemon_messages(reports)
                     self.daemon_question_keys = set(questions)
                     found |= questions
+                    # The work area follows the work the daemon reported for
+                    # every project it holds, with none of it taken for this
+                    # session's own.
+                    self.work_entries = entries
+                    self.release_stage = None
             session = self.read_session_state()
             if session is None:
                 # A session the engine could not report keeps the questions it
@@ -5063,8 +5144,12 @@ class InteractiveSession:
             # report keeps the questions it last reported above.
             self.settle_state_questions(found)
             # The engine works the active project while the owner waits, so the
-            # work area follows that project's work as it moves.
-            self.follow_project_work()
+            # work area follows that project's work as it moves; with no project
+            # set it follows the daemon's work reported above.
+            if self.project:
+                self.follow_project_work()
+            else:
+                self.update_section()
         if self.stopped:
             # The session ended while the read was beside the input.
             return

@@ -267,9 +267,10 @@ project it is working on and how it found it, and reads the task and release
 state from the engine when it opens, while one of your requests runs and after
 each of them, so what a request produced — including a change made elsewhere in
 the meantime — is shown with that request and never earlier. While you are not
-asking anything the session keeps following the work of the project it is on, so
-work the engine moves from one task to the next appears as it happens; a read
-that finds nothing new writes nothing at all.
+asking anything the session keeps following the work of the project it is on —
+or, with no project selected, the work the daemon reports for every project it
+holds — so work the engine moves from one task to the next appears as it
+happens; a read that finds nothing new writes nothing at all.
 
 The session summarises the task state beside the input line as one compact
 working-state section of at most two rows, for the project you are working on:
@@ -277,8 +278,12 @@ the task in progress, the last completed task with the number of completed tasks
 and the next queued task with the number still queued. A part with nothing to
 count is left out rather than shown as a zero, and a project with no task at all
 says so instead of borrowing another project's work. When no project is selected
-the section says that plainly and names no task of any project. The
-completed-task history is no longer printed as a list — only the last completed
+the section shows the work the daemon reports for every project it holds,
+unfiltered and without attributing any of it to a project of the session's own:
+the task in progress, the last completed task with the number of completed
+tasks across those projects and the next queued task with the number still
+queued, each named without a project label. The completed-task history is no
+longer printed as a list — only the last completed
 task appears — so the section takes the same room whether one task or a hundred
 are finished. When the work moves — while your request runs and while you are
 only watching — those same rows are updated in place: the task now in progress,

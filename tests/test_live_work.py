@@ -174,6 +174,9 @@ STUB_ENGINE = textwrap.dedent(
               "project": {"id": project, "name": project} if project else None})
     elif command == "active":
         emit({"ok": True, "text": "active", "project": None})
+    elif command == "projects":
+        emit({"ok": True, "kind": "projects", "text": "",
+              "projects": [{"id": "acme-1", "name": "acme"}]})
     elif command == "tasks":
         state = read_state()
         emit({"ok": True, "tasks": state.get("tasks")
@@ -525,16 +528,26 @@ class RunningWorkTest(LiveCase):
         self.assertTrue(self.open_marker.exists(), "the work had already ended")
         self.wait_for_idle()
 
-    def test_the_section_of_a_session_with_no_project_names_no_task(self) -> None:
+    def test_the_section_of_a_session_with_no_project_shows_the_daemons_work(
+        self,
+    ) -> None:
         self.open(project=None)
         self.send("watch the work")
         self.wait_for(
             lambda: self.open_marker.exists(),
             "the request never started",
         )
-        self.assertEqual(self.section(), ["no project selected"])
-        self.assertNotIn("t-1", self.screen.text())
+        self.wait_for_section("in progress: t-1 open the entry point")
+        rows = self.section()
+        self.assertLessEqual(len(rows), 2, rows)
+        # The work the daemon reports is shown unfiltered and attributed to no
+        # project of this session.
+        self.assertNotIn("acme", "\n".join(rows))
+        self.assertIn("project: none (no project is set)", self.screen.text())
         self.wait_for_idle()
+        self.assertIn(
+            "completed 2, last: t-2 record the decision", self.section()
+        )
 
     def test_the_running_work_is_masked_before_it_is_shown(self) -> None:
         self.open()

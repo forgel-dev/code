@@ -2,7 +2,9 @@
 
 While the engine works a project the working-state section names the task in
 progress, the task just completed and the next queued task with the counts of
-each, for the project the session is on and for no other. Work that moves while
+each, for the project the session is on and for no other. With no project set
+the same compact section shows the work the daemon reports for every project it
+holds, unfiltered and attributed to no project of the session's own. Work that moves while
 the owner is at the prompt moves the section in the same rows on the screen: no
 line is added, nothing above the section is written again, the screen does not
 scroll, and the state of the work stands once, in its own place, instead of
@@ -60,7 +62,6 @@ SECTION_PREFIXES = (
     "completed ",
     "queued ",
     "no task in progress",
-    "no project selected",
 )
 
 # The stand-in engine reads the work of the project it is asked about from a
@@ -547,10 +548,28 @@ class MovingWorkTest(MovingCase):
         self.assertEqual(self.screen.getvalue(), before)
         self.assertEqual(self.screen.display.erased, [])
 
-    def test_the_work_area_of_no_project_names_no_task_and_reads_no_project(self) -> None:
+    def test_the_work_area_of_no_project_shows_the_daemons_work_unfiltered(self) -> None:
+        projects = [
+            {"id": "acme-1", "name": "acme"},
+            {"id": "beta-1", "name": "beta"},
+        ]
         self.open(project=None)
         self.set_state(
-            state([{"id": "t-1", "state": "running", "title": "another project's work"}])
+            state(
+                [],
+                projects=projects,
+                projects_text="",
+                work={
+                    "acme-1": [
+                        {"id": "a-1", "state": "running", "title": "acme's work"},
+                        {"id": "a-2", "state": "ready", "title": "acme's next"},
+                    ],
+                    "beta-1": [
+                        {"id": "b-1", "state": "done", "title": "beta's finished"},
+                        {"id": "b-2", "state": "ready", "title": "beta's next"},
+                    ],
+                },
+            )
         )
         self.log.unlink()
         self.wait()
@@ -559,16 +578,114 @@ class MovingWorkTest(MovingCase):
         self.assertIsNone(self.session.project)
         self.assertEqual(self.session.origin, interactive.NONE)
         _journal, section, _input = self.layout()
-        self.assertEqual(section, ["no project selected"])
-        self.assertNotIn("another project's work", self.screen.text())
-        # What the daemon reports is shown unfiltered and taken for no project.
-        self.assertIn("work of another project", self.screen.text())
+        self.assertLessEqual(len(section), 2, section)
+        # Every project's work reaches the work area, unfiltered and attributed
+        # to no project of the session's own: the work in progress, the counts
+        # across the daemon's projects and the next queued task.
+        self.assertEqual(section[0], "in progress: a-1 acme's work")
+        self.assertIn("completed 1, last: b-1 beta's finished", section[1])
+        self.assertIn("queued 2, next: a-2 acme's next", section[1])
+        self.assertNotIn("acme (", "\n".join(section))
+        self.assertNotIn("beta (", "\n".join(section))
+        self.assertIn("project: none (no project is set)", self.screen.text())
+        # The work of every project the daemon reports is read on that
+        # project's own key and never attributed to the session.
+        for key in ("acme-1", "beta-1"):
+            self.assertIn(["tasks", "--project", key, "--json"], self.calls())
         for call in self.calls():
-            self.assertNotIn(
-                "tasks",
-                call,
-                "a session on no project read the work of a project: %r" % (call,),
+            if call[:1] == ["tasks"] and "--project" in call:
+                self.assertIn(
+                    call[call.index("--project") + 1], ("acme-1", "beta-1")
+                )
+
+        # The daemon's work moves while the owner sends nothing: the work area
+        # follows it, unfiltered and attributed to no project.
+        self.set_state(
+            state(
+                [],
+                projects=projects,
+                projects_text="",
+                work={
+                    "acme-1": [
+                        {"id": "a-1", "state": "done", "title": "acme's work"},
+                        {"id": "a-2", "state": "running", "title": "acme's next"},
+                    ],
+                    "beta-1": [
+                        {"id": "b-1", "state": "done", "title": "beta's finished"},
+                        {"id": "b-2", "state": "ready", "title": "beta's next"},
+                    ],
+                },
             )
+        )
+        self.wait()
+        _journal, section, _input = self.layout()
+        self.assertLessEqual(len(section), 2, section)
+        self.assertEqual(section[0], "in progress: a-2 acme's next")
+        self.assertIn("completed 2, last: b-1 beta's finished", section[1])
+        self.assertIn("queued 1, next: b-2 beta's next", section[1])
+
+        # The daemon's work empties: the work area states that no work is in
+        # progress instead of keeping the last task presented as running.
+        self.set_state(state([], projects=projects, projects_text="", work={}))
+        self.wait()
+        _journal, section, _input = self.layout()
+        self.assertEqual(
+            section, ["no task in progress, nothing completed and nothing queued"]
+        )
+
+    def test_another_projects_movement_leaves_the_work_area_unchanged(self) -> None:
+        projects = [
+            {"id": "acme-1", "name": "acme"},
+            {"id": "beta-1", "name": "beta"},
+        ]
+        self.open()
+        self.assertEqual(self.session.project, "acme")
+        self.set_state(
+            state(
+                [],
+                projects=projects,
+                projects_text="",
+                work={
+                    "acme": [
+                        {"id": "t-1", "state": "running", "title": "acme's work"},
+                        {"id": "t-2", "state": "ready", "title": "acme's next"},
+                    ],
+                    "beta-1": [
+                        {"id": "b-1", "state": "running", "title": "beta's work"},
+                    ],
+                },
+            )
+        )
+        self.wait()
+        _journal, section, _input = self.layout()
+        self.assertEqual(section[0], "in progress: t-1 acme's work")
+        self.assertIn("queued 1, next: t-2 acme's next", section[1])
+        before = list(section)
+
+        # Another project's work moves while this session is on its own
+        # project: the work area keeps the set project's entries unchanged.
+        self.set_state(
+            state(
+                [],
+                projects=projects,
+                projects_text="",
+                work={
+                    "acme": [
+                        {"id": "t-1", "state": "running", "title": "acme's work"},
+                        {"id": "t-2", "state": "ready", "title": "acme's next"},
+                    ],
+                    "beta-1": [
+                        {"id": "b-1", "state": "done", "title": "beta's work"},
+                        {"id": "b-2", "state": "running", "title": "beta's next"},
+                    ],
+                },
+            )
+        )
+        self.wait()
+        _journal, section, _input = self.layout()
+        self.assertEqual(section, before)
+        self.assertNotIn("beta's work", "\n".join(section))
+        self.assertNotIn("beta's next", "\n".join(section))
 
     def test_only_the_active_projects_work_is_read_and_shown(self) -> None:
         self.open()
@@ -989,7 +1106,7 @@ class RealTerminalNoProjectTest(RealTerminalCase):
         # Both projects' own work is shown, and the session names no project of
         # its own: the engine's current project is neither named nor taken.
         self.assertIn("project: none (no project is set)", shown)
-        self.assertIn("no project selected", shown)
+        self.assertIn("queued 2, next: a-1 acme entry point", shown)
         self.assertNotIn("project: acme", shown)
         self.assertNotIn("project: beta", shown)
         # Each project's work is read on that project's own key, never from the
@@ -1013,8 +1130,12 @@ class RealTerminalNoProjectTest(RealTerminalCase):
         self.assertIn(
             "beta (beta-1): queued 1, next: b-1 beta entry point", moved
         )
-        self.assertIn("no project selected", moved)
+        # The work area shows the moved work combined with the other project's
+        # queued work, attributed to no project of its own.
+        self.assertIn("in progress: a-2 acme settings", moved)
+        self.assertIn("queued 1, next: b-1 beta entry point", moved)
         self.assertNotIn("project: acme", moved)
+        self.assertNotIn("project: beta", moved)
         # The moved project's own message is written, and the other project's
         # state is left where it stands instead of being written again.
         movement = self.buffer[mark:]

@@ -2,10 +2,12 @@
 
 The first screen carries one section of at most two rows: the task in progress,
 the last completed task with the number of completed tasks and the next queued
-task with the number still queued, of the selected project only — or a plain
-statement that no project is selected. The whole completed-task history is no
-longer printed, and work that moves changes the section's own rows in place
-without adding a line or repeating a section that says what it already says.
+task with the number still queued, of the selected project only — or, with no
+project selected, the work the daemon reports for every project it holds,
+unfiltered and attributed to no project of the session's own. The whole
+completed-task history is no longer printed, and work that moves changes the
+section's own rows in place without adding a line or repeating a section that
+says what it already says.
 """
 
 from __future__ import annotations
@@ -416,17 +418,37 @@ class OpeningScreenTest(SectionCase):
         self.assertNotIn("queued", "\n".join(section))
         self.assertNotIn("0", "\n".join(section))
 
-    def test_with_no_project_selected_the_section_names_no_task(self) -> None:
+    def test_with_no_project_selected_the_section_shows_the_daemons_work(self) -> None:
         self.set_state(
-            state([{"id": "t-1", "state": "running", "title": "another project's task"}])
+            {
+                "": {
+                    "ok": True,
+                    "kind": "projects",
+                    "text": "",
+                    "projects": [{"id": "acme-1", "name": "acme"}],
+                },
+                "acme-1": state(
+                    [
+                        {
+                            "id": "t-1",
+                            "state": "running",
+                            "title": "the daemon's task",
+                        },
+                        {"id": "t-2", "state": "ready", "title": "the next task"},
+                    ]
+                ),
+            }
         )
         self.open(project=None)
         self.assertFalse(self.store.selected())
         _journal, section, _input = self.layout()
-        self.assertEqual(section, ["no project selected"])
-        shown = self.screen.text()
-        self.assertNotIn("t-1", shown)
-        self.assertNotIn("another project's task", shown)
+        self.assertLessEqual(len(section), 2, section)
+        # The work the daemon reports is shown unfiltered, with no project of
+        # the session's own named.
+        self.assertEqual(section[0], "in progress: t-1 the daemon's task")
+        self.assertIn("queued 1, next: t-2 the next task", section[1])
+        self.assertNotIn("acme", "\n".join(section))
+        self.assertIn("project: none (no project is set)", self.screen.text())
 
     def test_only_the_selected_projects_tasks_are_shown(self) -> None:
         self.set_state(

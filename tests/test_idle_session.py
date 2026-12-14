@@ -627,11 +627,15 @@ class IdleSessionTest(IdleCase):
         # its row with its own state on the row beneath it.
         self.assertIn("acme-1  acme\n    gen 1  task paused", text)
         self.assertIn("beta-1  beta\n    gen 1  task paused", text)
-        # It is not repeated as a row per project below itself, and the work
-        # of a project the list already states is not read again.
+        # It is not repeated as a row per project below itself. The work of
+        # each project is read on its own key for the work area, so the
+        # daemon's work is shown unfiltered and attributed to no project of
+        # this session's own.
         self.assertNotIn("acme (acme-1):", text)
         self.assertNotIn("beta (beta-1):", text)
-        self.assertNotIn(["tasks", "--project", "acme-1", "--json"], self.calls())
+        calls = self.calls()
+        for key in ("acme-1", "beta-1"):
+            self.assertIn(["tasks", "--project", key, "--json"], calls)
         self.assertEqual(self.wait_for_exit(thread), 0)
 
     def test_a_projects_identity_stays_whole_on_a_narrow_screen(self) -> None:

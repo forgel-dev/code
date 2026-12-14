@@ -580,7 +580,8 @@ class OrdinaryInputTest(SessionCase):
         self.press("enter")
         self.assertTrue(wait_for(lambda: self.forwarded() != []), self.drawn())
         self.assertEqual(
-            self.forwarded()[-1], ["say", "--text", "a plain message", "--json"]
+            [entry for entry in self.forwarded() if entry[:1] == ["say"]],
+            [["say", "--text", "a plain message", "--json"]],
         )
         self.wait_idle()
 
@@ -605,8 +606,8 @@ class OrdinaryInputTest(SessionCase):
         self.press("enter")
         self.assertTrue(wait_for(lambda: self.forwarded() != []), self.drawn())
         self.assertEqual(
-            self.forwarded()[-1],
-            ["say", "--text", "read /etc/hosts for me", "--json"],
+            [entry for entry in self.forwarded() if entry[:1] == ["say"]],
+            [["say", "--text", "read /etc/hosts for me", "--json"]],
         )
 
 
