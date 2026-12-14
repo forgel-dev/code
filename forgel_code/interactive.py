@@ -3749,6 +3749,10 @@ class InteractiveSession:
         # the section is drawn again for the project the session is now on.
         self.last_state = None
         self.state_journal = []
+        self.work_entries = []
+        self.release_stage = None
+        self.running_task = None
+        self.work_outcome = None
         self.section = []
         self.sync_work()
 
@@ -4004,7 +4008,7 @@ class InteractiveSession:
         key = question_key(shown)
         # The project the question names comes first: a question the engine
         # reports in its own state is answered on the work waiting for it.
-        named = project or str(shown.get("project") or "").strip() or None
+        named = str(shown.get("project") or "").strip() or (project or "").strip() or None
         with self.question_lock:
             if key in self.answered_questions:
                 return False
@@ -4740,6 +4744,10 @@ class InteractiveSession:
             if isinstance(entry, dict):
                 questions |= self.collect_questions(entry, entry_project(entry))
                 held, name, report = project_report(entry)
+                if not held:
+                    held = entry_project(entry) or ""
+                if not name:
+                    name = held
             elif isinstance(entry, str) and entry.strip():
                 held = name = entry.strip()
             project_entries = self.project_work_entries(held) if held else None
@@ -5647,6 +5655,10 @@ class InteractiveSession:
         self.folder_failure = None
         self.last_state = None
         self.state_journal = []
+        self.work_entries = []
+        self.release_stage = None
+        self.running_task = None
+        self.work_outcome = None
         self.section = []
         self.forget_daemon_messages()
         self.sync_work()
@@ -5664,9 +5676,11 @@ class InteractiveSession:
         self.folder_failure = None
         self.last_state = None
         self.state_journal = []
-        self.section = []
         self.work_entries = []
         self.release_stage = None
+        self.running_task = None
+        self.work_outcome = None
+        self.section = []
         self.forget_daemon_messages()
         self.sync_work()
         self.notice(self.project_line())

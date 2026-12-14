@@ -489,6 +489,31 @@ class IdleSessionTest(IdleCase):
         self.assertNotIn("project: acme", output())
         self.assertEqual(self.wait_for_exit(thread), 0)
 
+    def test_a_question_naming_its_project_is_answered_on_that_project(self) -> None:
+        state = json.loads(json.dumps(SESSION_QUESTION))
+        state["questions"][0]["project"] = "beta-1"
+        self.set_state(state)
+        _, thread = self.start()
+        output = self.out.getvalue
+        self.assertTrue(
+            wait_for(
+                lambda: "which database should the service use?" in output()
+            ),
+            "the question the session reported was never shown: %r" % output(),
+        )
+
+        # The question names its own project, which decides where its answer
+        # reaches even when the session that reports it names another.
+        self.type("\r")
+        self.assertTrue(
+            wait_for(lambda: any(call[0] == "answer" for call in self.calls())),
+            "the answer never reached the engine: %r" % self.calls(),
+        )
+        recorded = [call for call in self.calls() if call[0] == "answer"][-1]
+        self.assertEqual(recorded[recorded.index("--project") + 1], "beta-1")
+        self.assertEqual(recorded[recorded.index("--question") + 1], "q-database")
+        self.assertEqual(self.wait_for_exit(thread), 0)
+
     def test_a_report_that_states_a_projects_work_is_shown_as_it_gave_it(self) -> None:
         """Work the daemon states itself is shown in its own words."""
 

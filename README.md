@@ -658,8 +658,12 @@ and neither is one that names no project at all, since it cannot belong to the
 active project — the header, the
 working-state section and the task list speak about it, and everything the
 session asks the engine concerns it, so tasks of another project never appear.
-With no project active the working-state section shows no task of any project
-and states that no project is set.
+With no project active the working-state section shows the work the daemon
+reports for every project it holds, unfiltered and without attributing any of
+it to a project of the session's own: the task in progress, the last completed
+task with the number of completed tasks across those projects and the next
+queued task with the number still queued, each named without a project label,
+while the header states that no project is set.
 
 `switch to <key>` sets the active project for the rest of the session, and the
 top of the screen then shows it as your own selection. The switch belongs to

@@ -687,6 +687,46 @@ class MovingWorkTest(MovingCase):
         self.assertNotIn("beta's work", "\n".join(section))
         self.assertNotIn("beta's next", "\n".join(section))
 
+    def test_switching_from_no_project_drops_the_daemons_work_area(self) -> None:
+        projects = [
+            {"id": "acme-1", "name": "acme"},
+            {"id": "beta-1", "name": "beta"},
+        ]
+        self.open(project=None)
+        self.set_state(
+            state(
+                [],
+                projects=projects,
+                projects_text="",
+                work={
+                    "acme-1": [
+                        {"id": "a-1", "state": "running", "title": "acme's work"}
+                    ],
+                    "beta-1": [
+                        {"id": "b-1", "state": "running", "title": "beta's work"}
+                    ],
+                },
+            )
+        )
+        self.wait()
+        self.assertIn("beta's work", self.screen.text())
+
+        self.set_state(
+            state(
+                [{"id": "t-1", "state": "running", "title": "acme's task"}]
+            )
+        )
+        self.session.switch_project("acme")
+        # The work area of the previous mode is dropped at once instead of
+        # showing another project's task while the selected project is read.
+        self.assertEqual(self.session.section, [])
+        self.wait()
+
+        _journal, section, _input = self.layout()
+        self.assertEqual(section[0], "in progress: t-1 acme's task")
+        self.assertNotIn("beta's work", "\n".join(section))
+        self.assertNotIn("acme's work", "\n".join(section))
+
     def test_only_the_active_projects_work_is_read_and_shown(self) -> None:
         self.open()
         # The session started in a folder the engine attaches to this project.
