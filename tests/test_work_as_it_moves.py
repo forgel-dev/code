@@ -624,7 +624,7 @@ class MovingWorkTest(MovingCase):
 
 
 class StateInPlaceTest(unittest.TestCase):
-    """The state of the work stands once and is replaced where it stands."""
+    """The state of the work is written once for each state it states."""
 
     def test_the_state_is_not_written_again_beside_itself(self) -> None:
         comp = screen.Composition(dict(LABELS), markup.RAW)
@@ -635,12 +635,13 @@ class StateInPlaceTest(unittest.TestCase):
 
         comp.set_work(["state: the agent is working"], ["project: one"])
         painter.paint(comp, 50, 20, "", PROMPT, 0)
+        # A state the screen already states is not written a second time, so
+        # each state stands once in the journal and the area keeps one title.
         painter.paint(comp, 50, 20, "", PROMPT, 0)
 
         shown = display.text()
         self.assertEqual(shown.count("── state"), 1, shown)
-        self.assertEqual(shown.count("project: one"), 1, shown)
-        self.assertEqual(shown.count("state: ready for the next message"), 0, shown)
+        self.assertEqual(shown.count("state: ready for the next message"), 1, shown)
         self.assertEqual(shown.count("state: the agent is working"), 1, shown)
         self.assertEqual(display.history, [], "the state scrolled the screen")
 
@@ -659,9 +660,10 @@ class StateInPlaceTest(unittest.TestCase):
         self.assertEqual("".join("".join(row) for row in display.rows), before)
 
     def test_the_state_keeps_its_own_row_on_a_display_with_little_room(self) -> None:
-        # The work area the state stands above takes its two rows; the input
-        # window takes the row its empty text needs. The state keeps the rest,
-        # so a read that finds it does not leave it written nowhere.
+        # The state is written into the journal above the work area, which takes
+        # its two rows; the input window takes the rows its empty text needs.
+        # The state keeps its own row, so a read that finds it does not leave it
+        # written nowhere.
         comp = screen.Composition(dict(LABELS), markup.RAW)
         comp.set_work(["state: idle"], ["project: one"])
         display = Watched(50, 10)
@@ -935,6 +937,12 @@ class RealTerminalWorkTest(RealTerminalCase):
         self.assertNotIn(PROMPT, movement, movement)
         self.assertNotIn("\n", movement.replace("\r\n", ""), movement)
         self.assertLessEqual(movement.count("\r\n"), 2, movement)
+        # The state of the work already says what it says: the movement writes
+        # neither it nor the project it names again.
+        self.assertIn("state: ready for the next message", self.buffer[:mark])
+        self.assertNotIn("state: ready for the next message", movement, movement)
+        self.assertNotIn("state: the agent is working", movement, movement)
+        self.assertNotIn("project: acme", movement, movement)
 
         # The session ends as a normal completion, not a terminal failure.
         self.send("\x04")
@@ -991,6 +999,7 @@ class RealTerminalNoProjectTest(RealTerminalCase):
 
         # One project's work moves on while the owner sends nothing: its own
         # message changes and the other project's message stays as it was.
+        mark = len(self.buffer)
         self.set_state(
             self.work(
                 {"id": "a-2", "state": "running", "title": "acme settings"},
@@ -1006,6 +1015,11 @@ class RealTerminalNoProjectTest(RealTerminalCase):
         )
         self.assertIn("no project selected", moved)
         self.assertNotIn("project: acme", moved)
+        # The moved project's own message is written, and the other project's
+        # state is left where it stands instead of being written again.
+        movement = self.buffer[mark:]
+        self.assertIn("acme (acme-1): in progress: a-2 acme settings", movement)
+        self.assertNotIn("beta (beta-1)", movement)
 
         self.send("\x04")
         self.read_until(

@@ -291,10 +291,10 @@ written or erased, and the screen does not scroll, so a selection made anywhere
 outside the section stays exactly as it was and copies unchanged, while a copy
 of the section's own rows is what stands there at that moment. A section that
 would say what it already says is not shown again. The same applies to the
-state of the work above it: the project, the release and
-what the session is doing stand once, in their own row of the live part, and are
-replaced where they stand as they change, so no copy of an earlier state is left
-on the screen and the screen does not scroll.
+state of the work above it: the project, the release and what the session is
+doing are written once where they changed, a state that says what it already
+says is not written again, so an idle session adds nothing, and the screen does
+not scroll.
 
 While one of your requests runs, the same section shows the work as it happens
 instead of waiting for the answer: it names the task the engine reports as being

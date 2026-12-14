@@ -1,12 +1,10 @@
-"""Only the live part is drawn again; every finished row is written once.
+"""Only the input line is drawn again; every finished row is written once.
 
 The client is observed through a terminal that keeps every row it has shown,
 including the rows that scrolled off the top, and that records the row each
 erase of the screen starts on. A finished row that is erased or written over
 shows up as a row whose content changed, and an erase that starts above the
-live part shows where the session rewrote something it had finished. The live
-part is the state of the work, the working-state section and the input window:
-those are drawn where they stand, and they are never left beside themselves.
+input line shows where the session rewrote something it had finished.
 """
 
 from __future__ import annotations
@@ -68,24 +66,9 @@ class Watched(Display):
         ]
         return starts[-1] if starts else len(rows)
 
-    def live_top(self) -> int:
-        """The row the live part starts on: the title of the state of the work.
-
-        The state area opens the live part, so no row of it is one the session
-        has finished writing: it is drawn where it stands and replaced as the
-        work changes, exactly like the working-state section under it.
-        """
-        rows = ["".join(row).rstrip() for row in self.rows]
-        starts = [
-            index
-            for index, row in enumerate(rows)
-            if row.startswith("── " + LABELS["state"])
-        ]
-        return starts[-1] if starts else self.input_top()
-
     def finished(self) -> list:
         """Every row the session finished writing, in the order it wrote them."""
-        cut = len(self.history) + self.live_top()
+        cut = len(self.history) + self.input_top()
         return [row for row in self._rows()[:cut] if row.strip()]
 
 
@@ -211,12 +194,12 @@ class RedrawScopeTest(Painted):
         comp.set_work(["state: ready for the next message"])
         self.draw(display, painter, comp, 40, 16)
 
-        top = display.live_top()
+        top = display.input_top()
         erased = self.draw(display, painter, comp, 40, 16, "a", 1)
         self.assertTrue(erased, "the typed character was never drawn")
         self.assertTrue(
             all(row >= top for row in erased),
-            "a row above the live part was rewritten: %r" % (erased,),
+            "a row above the input line was rewritten: %r" % (erased,),
         )
         self.assertIn("forgel> a", "\n".join(display._rows()))
 
@@ -230,7 +213,7 @@ class RedrawScopeTest(Painted):
         comp.finish(screen.DONE)
         comp.set_work(["state: ready for the next message"])
         self.draw(display, painter, comp, 40, 24)
-        top = display.live_top()
+        top = display.input_top()
 
         text = "\n".join(
             "line %d of the message being written" % index for index in range(4)
@@ -239,7 +222,7 @@ class RedrawScopeTest(Painted):
             erased = self.draw(display, painter, comp, 40, 24, text[:size], size)
             self.assertTrue(
                 all(row >= top for row in erased),
-                "a row above the live part was rewritten: %r" % (erased,),
+                "a row above the input line was rewritten: %r" % (erased,),
             )
         self.assertIn("line 3 of the message", "\n".join(display._rows()))
 
@@ -251,7 +234,7 @@ class RedrawScopeTest(Painted):
         comp.add_answer()
         comp.set_work(["state: ready for the next message"])
         self.draw(display, painter, comp, 40, 16)
-        top = display.live_top()
+        top = display.input_top()
 
         for piece in (
             "The entry point opens ",
@@ -282,25 +265,22 @@ class RedrawScopeTest(Painted):
         self.assertEqual(display.erased, [])
         self.assertEqual(display._rows(), before)
 
-    def test_the_state_of_the_work_is_shown_once_and_replaced_as_it_changes(self) -> None:
+    def test_the_state_of_the_work_is_written_once_per_change(self) -> None:
         comp = composition()
         display = Watched(40, 16)
         painter = screen.ScreenPainter(display.write, 40)
         comp.set_work(["state: ready for the next message"])
         self.draw(display, painter, comp, 40, 16)
         self.draw(display, painter, comp, 40, 16)
-        shown = "\n".join(display._rows())
-        self.assertEqual(shown.count("state: ready for the next message"), 1, shown)
+        shown = "\n".join(display.finished())
+        self.assertEqual(shown.count("state: ready for the next message"), 1)
 
         comp.set_work(["state: the agent is working"])
         self.draw(display, painter, comp, 40, 16)
         self.draw(display, painter, comp, 40, 16)
-        shown = "\n".join(display._rows())
-        # The state is replaced where it stands: the state it left is gone, the
-        # state it is in stands once, and no second copy of either is written.
-        self.assertEqual(shown.count("state: ready for the next message"), 0, shown)
+        shown = "\n".join(display.finished())
+        self.assertEqual(shown.count("state: ready for the next message"), 1, shown)
         self.assertEqual(shown.count("state: the agent is working"), 1, shown)
-        self.assertEqual(display.live_top(), len(display.history))
 
 
 class TerminalActionsTest(Painted):
@@ -318,7 +298,7 @@ class TerminalActionsTest(Painted):
         self.draw(display, painter, comp, 50, 20)
 
         display.columns = 30
-        top = display.live_top()
+        top = display.input_top()
         erased = self.draw(display, painter, comp, 30, 20, "a longer message", 16)
         self.assertTrue(
             all(row >= top for row in erased),
@@ -391,7 +371,7 @@ class SessionRedrawTest(unittest.TestCase):
         self.session.composition.add_answer()
         self.session.composition.append_text("an answer that was already written")
         self.session.paint()
-        top = self.display.live_top()
+        top = self.display.input_top()
 
         self.display.erased.clear()
         self.session.dispatch(Key("char", "a"))
