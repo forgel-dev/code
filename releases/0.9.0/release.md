@@ -6,7 +6,7 @@
 - Release train: `20261213103725905113_size-a-large-product-request-by-volume-into-a-li`
 - Preset: python
 - Version files: `forgel_code/__init__.py`
-- GitHub release: pending
+- GitHub release: https://github.com/forgel-dev/code/releases/tag/v0.9.0
 
 ## Tasks
 
