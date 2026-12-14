@@ -289,30 +289,31 @@ are finished. When the work moves — while your request runs and while you are
 only watching — those same rows are updated in place: the task now in progress,
 the newly last completed task and the new next task with their counts. The
 section keeps its two rows even when a part has nothing to say, that row staying
-empty, so the area never changes size or place as the work moves. An update that
-changes only the section writes only those rows: no line is added,
-no row above it is written, no row below it — the input window included — is
-written or erased, and the screen does not scroll, so a selection made anywhere
-outside the section stays exactly as it was and copies unchanged, while a copy
-of the section's own rows is what stands there at that moment. A section that
+empty, so the area never changes size or place as the work moves. Every task
+status the engine reports changing and every release stage the engine reports
+moving to is also written into the dialog as its own activity entry, in the
+order the engine reports them, marked so it stays apart from the ordinary
+dialogue text and from an action entry. Each entry keeps its place in the
+scrollback as later activity and the answer arrive, so you can scroll back to
+it, and a report that says what it already says adds no entry. A section that
 would say what it already says is not shown again. The same applies to the
 state of the work above it: the project, the release and what the session is
 doing are written once where they changed, a state that says what it already
-says is not written again, so an idle session adds nothing, and the screen does
-not scroll.
+says is not written again, so an idle session adds nothing.
 
 While one of your requests runs, the same section shows the work as it happens
 instead of waiting for the answer: it names the task the engine reports as being
 worked on, and, while a release runs, the stage that release has reached. The
-name changes as the work moves from one task or stage to the next, the section
-keeps its place and its at-most-two rows, and nothing outside it is written — so
-the conversation above stays in the terminal's own scrollback, a selection on it
-survives until you copy it, and the message you are typing is never taken away.
-A moment in which the engine reports nothing new keeps the running work named
-rather than emptying the section, and when the work ends the section settles on
-the outcome it actually reached: work that fails reads as failed, work you
-interrupt reads as interrupted, and a completed result is shown as it always
-was. A run whose output is captured as text is unchanged.
+name changes as the work moves from one task or stage to the next and the
+section keeps its place and its at-most-two rows, while the reported changes
+join the dialog as activity entries in the order they happen and the message
+you are typing is never taken away. A moment in which the engine reports
+nothing new keeps the running work named rather than emptying the section, and
+when the work ends the section settles on the outcome it actually reached: work
+that fails reads as failed, work you interrupt reads as interrupted, and a
+completed result is shown as it always was. A run whose output is captured as
+text states the same activity entries as plain lines, without the section drawn
+in place.
 
 The areas of the screen are drawn apart from each other. The project you are
 working on, the task list beside it, the current work and the input window each

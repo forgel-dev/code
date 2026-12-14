@@ -367,7 +367,9 @@ carries no stage the caller may read. Not guaranteed: the wording of a stage, or
 any field of the release beyond its version, its state and its stage.
 
 The client reads that stage and nothing else of it: it states the stage in its
-working-state section while the release runs and holds no stage of its own.
+working-state section while the release runs, shows each stage the release
+moves to as an activity entry of the session, and holds no stage the engine did
+not report.
 
 ## 10. Answering a proposal
 

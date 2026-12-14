@@ -37,6 +37,7 @@ from .project import (
 from .render import render_human
 from .screen import (
     ACTION,
+    ACTIVITY,
     DONE,
     FAILED,
     INTERRUPTED,
@@ -1583,6 +1584,12 @@ MESSAGES = {
         "fr": "étape de publication : %s",
         "es": "etapa de la publicación: %s",
     },
+    "activity_task_change": {
+        "en": "task %s: %s → %s",
+        "ru": "задача %s: %s → %s",
+        "fr": "tâche %s : %s → %s",
+        "es": "tarea %s: %s → %s",
+    },
     "section_completed": {
         "en": "completed %d, last: %s",
         "ru": "завершено %d, последняя: %s",
@@ -3060,6 +3067,15 @@ def task_name(entry: Dict[str, Any]) -> str:
     return " ".join(part for part in parts if part) or "?"
 
 
+def task_key(entry: Dict[str, Any]) -> str:
+    """What tells one reported task apart from another across reads."""
+    return (
+        _field(entry, ("id", "task_id"))
+        or _field(entry, ("title", "name", "summary"))
+        or ""
+    )
+
+
 def entry_project(entry: Any) -> Optional[str]:
     """The project one object of an engine answer stands for, when it names one."""
     if not isinstance(entry, dict):
@@ -3415,6 +3431,11 @@ class InteractiveSession:
         # last read, so the section can be composed again as the work moves.
         self.work_entries: List[Dict[str, Any]] = []
         self.release_stage: Optional[str] = None
+        # The task states and release stages the session last saw for each
+        # project, so only the changes the engine reports are shown as activity
+        # entries and nothing is repeated while the report stays the same.
+        self.activity_tasks: Dict[str, Dict[str, Dict[str, str]]] = {}
+        self.activity_stages: Dict[str, Optional[str]] = {}
         # The task the session watched as in progress while a request ran, and
         # the outcome that request reached. They are what the section settles on
         # when the work ends, and they are cleared when the next work starts.
@@ -3757,6 +3778,8 @@ class InteractiveSession:
         self.state_journal = []
         self.work_entries = []
         self.release_stage = None
+        self.activity_tasks = {}
+        self.activity_stages = {}
         self.running_task = None
         self.work_outcome = None
         self.section = [""] * MAX_SECTION_ROWS
@@ -4652,9 +4675,17 @@ class InteractiveSession:
         entries = task_entries(tasks) if tasks is not None else []
         if self.project:
             self.work_entries = entries
-            self.release_stage = (
-                release_stage(status) if status is not None else None
-            )
+            activity: List[str] = []
+            if tasks is not None:
+                activity.extend(self.observe_tasks(entries, self.project))
+            if status is not None:
+                self.release_stage = release_stage(status)
+                stage_entry = self.observe_stage(self.release_stage, self.project)
+                if stage_entry:
+                    activity.append(stage_entry)
+            else:
+                self.release_stage = None
+            self.report_activity(activity)
         else:
             # The work area shows the work the daemon reported for every
             # project it holds; a report it could not give leaves the work
@@ -4781,7 +4812,9 @@ class InteractiveSession:
             tasks = self.engine_read(commands.build("tasks", key))
         except EngineError:
             return None
-        return task_entries(tasks)
+        entries = task_entries(tasks)
+        self.report_activity(self.observe_tasks(entries, key))
+        return entries
 
     def project_work_report(
         self,
@@ -4923,6 +4956,86 @@ class InteractiveSession:
         self.section = kept
         return True
 
+    def observe_tasks(
+        self, entries: Sequence[Dict[str, Any]], scope: str
+    ) -> List[str]:
+        """The entries for the task states that changed since the last read.
+
+        The first read of a project establishes what the engine reported, so a
+        session opens without replaying the state it already joins; a task read
+        for the first time joins that baseline without an entry, so a long task
+        list is never printed as activity. Every later read reports only a state
+        that differs from the one before it, in the engine's own order, and a
+        report that says the same writes nothing.
+        """
+        current: Dict[str, Dict[str, str]] = {}
+        order: List[str] = []
+        for entry in entries or []:
+            if not isinstance(entry, dict):
+                continue
+            key = task_key(entry)
+            if not key or key in current:
+                continue
+            current[key] = {
+                "state": task_state(entry),
+                "shown": _field(entry, ("state", "status", "phase")) or "",
+                "name": task_name(entry),
+            }
+            order.append(key)
+        previous = self.activity_tasks.get(scope)
+        self.activity_tasks[scope] = current
+        if previous is None:
+            return []
+        reported: List[str] = []
+        for key in order:
+            now = current[key]
+            before = previous.get(key)
+            if before is not None and before.get("state") != now["state"]:
+                old = before.get("shown") or before.get("state") or ""
+                reported.append(
+                    _message("activity_task_change", self.lang)
+                    % (now["name"], old, now["shown"])
+                )
+        return reported
+
+    def observe_stage(self, stage: Optional[str], scope: str) -> Optional[str]:
+        """The entry for a release stage that changed since the last read.
+
+        The first stage a project reports is its starting point, and a later
+        report of a different stage is one transition. A release that names no
+        stage is not a stage the client may invent, so no entry is written for
+        it; the section still follows the engine's report.
+        """
+        if scope not in self.activity_stages:
+            self.activity_stages[scope] = stage
+            return None
+        if self.activity_stages[scope] == stage:
+            return None
+        self.activity_stages[scope] = stage
+        if not stage:
+            return None
+        return _message("section_stage", self.lang) % stage
+
+    def report_activity(self, entries: Sequence[str]) -> bool:
+        """Add reported activity entries to the session, in the order given.
+
+        An entry joins the answer being written when one is open and otherwise
+        starts an entry of its own that is complete at once, so an activity that
+        arrives while the owner waits keeps its place in the dialog and stays in
+        the scrollback. Everything a reported action, status or stage names is
+        masked before it is shown, as everywhere else.
+        """
+        texts = [redact(str(entry)) for entry in entries if entry]
+        if not texts:
+            return False
+        if self.composition.live() is not None:
+            for text in texts:
+                self.composition.add(Item(ACTIVITY, {"text": text}))
+        else:
+            self.composition.add_activity(texts)
+        self.keep()
+        return True
+
     def follow_project_work(self) -> bool:
         """Read the work the session follows while the owner waits and follow it.
 
@@ -4959,6 +5072,11 @@ class InteractiveSession:
         )
         self.work_entries = entries
         self.release_stage = release_stage(status)
+        activity = self.observe_tasks(entries, self.project)
+        stage_entry = self.observe_stage(self.release_stage, self.project)
+        if stage_entry:
+            activity.append(stage_entry)
+        self.report_activity(activity)
         if working is not None:
             # Work that started takes the place of what the work area showed.
             self.running_task = task_name(working)
@@ -4987,6 +5105,7 @@ class InteractiveSession:
             self.work_entries = work
             self.release_stage = None
             self.show_section()
+            self.paint()
             return
         try:
             tasks = self.engine_read(self.command("tasks"))
@@ -5002,7 +5121,13 @@ class InteractiveSession:
             self.running_task = task_name(working)
         self.work_entries = entries
         self.release_stage = release_stage(status)
+        activity = self.observe_tasks(entries, self.project)
+        stage_entry = self.observe_stage(self.release_stage, self.project)
+        if stage_entry:
+            activity.append(stage_entry)
+        self.report_activity(activity)
         self.show_section()
+        self.paint()
 
     def state_snapshot(
         self, quiet: bool = False
@@ -5093,6 +5218,8 @@ class InteractiveSession:
         # With no project set the daemon reports the work of every project: each
         # message it reports appears once, in the order it reports them.
         self.show_daemon_messages()
+        # Activity entries the read reported are shown with the state it gave.
+        self.paint()
 
     def read_state_beside_input(self) -> None:
         """Read the state of the session's first moment beside the input.
@@ -5675,6 +5802,8 @@ class InteractiveSession:
         self.state_journal = []
         self.work_entries = []
         self.release_stage = None
+        self.activity_tasks = {}
+        self.activity_stages = {}
         self.running_task = None
         self.work_outcome = None
         self.section = [""] * MAX_SECTION_ROWS
@@ -5696,6 +5825,8 @@ class InteractiveSession:
         self.state_journal = []
         self.work_entries = []
         self.release_stage = None
+        self.activity_tasks = {}
+        self.activity_stages = {}
         self.running_task = None
         self.work_outcome = None
         self.section = [""] * MAX_SECTION_ROWS

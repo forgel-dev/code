@@ -1213,28 +1213,35 @@ class WholeSessionProofTest(InstalledCase):
         self.assert_compact(audit, "the section grew while a release ran")
         journal, section, _input = self.parts(audit)
         self.assertIn("release stage: audit", section[0])
+        self.assertIn("▸ release stage: audit", audit)
 
         finalize = self.wait_for_section(session, "release stage: finalize")
         self.assert_compact(finalize, "the section grew while a release ran")
+        final_section = self.parts(finalize)[1]
         self.assertNotIn(
             "release stage: audit",
-            finalize,
-            "the stage the release left behind stayed on the screen",
+            "\n".join(final_section),
+            "the stage the release left behind stayed in the section",
         )
-        self.assertEqual(
-            self.parts(finalize)[0],
-            journal,
-            "the progress of the release was written outside its section",
-        )
+        # The stage the release left stays in the scrollback as the activity
+        # entry it was reported as, and the new stage joins it in order.
+        journal_after = self.parts(finalize)[0]
+        self.assertEqual(journal_after[: len(journal)], journal)
+        self.assertIn("▸ release stage: finalize", "\n".join(journal_after))
+        self.assertIn("▸ release stage: audit", finalize)
 
         publishing = self.wait_for_section(session, "release stage: publish")
         self.assert_compact(publishing, "the section grew while a release ran")
-        self.assertNotIn("release stage: audit", publishing)
-        self.assertNotIn("release stage: finalize", publishing)
+        publish_section = self.parts(publishing)[1]
+        self.assertNotIn("release stage: audit", "\n".join(publish_section))
+        self.assertNotIn("release stage: finalize", "\n".join(publish_section))
+        self.assertIn("▸ release stage: publish", publishing)
+        self.assertIn("▸ release stage: audit", publishing)
+        self.assertIn("▸ release stage: finalize", publishing)
         self.assertEqual(
-            self.parts(publishing)[0],
-            journal,
-            "the progress of the release was written outside its section",
+            self.parts(publishing)[0][: len(journal_after)],
+            journal_after,
+            "the earlier activity entries were overwritten by later progress",
         )
 
         settled = session.wait_for(
@@ -1282,10 +1289,13 @@ class WholeSessionProofTest(InstalledCase):
         )
         self.assertIn("notes", input_after)
         self.assertEqual(
-            journal_after,
+            journal_after[: len(journal)],
             journal,
-            "the progress of the work was written outside its section",
+            "an earlier row of the journal was overwritten by the progress",
         )
+        progress = "\n".join(journal_after[len(journal):])
+        self.assertIn("▸ task a-1 acme entry point: running → done", progress)
+        self.assertIn("▸ task a-3 acme release notes: queued → running", progress)
 
         # -- a long request: scrolling writes nothing, and it settles ------
         session.type_line("wait for the lock")

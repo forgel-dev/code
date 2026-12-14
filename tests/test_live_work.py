@@ -494,13 +494,18 @@ class RunningWorkTest(LiveCase):
         self.send("run the release")
         self.wait_for_section("release stage: audit")
         # The release the stage belongs to is stated in its own area; the
-        # progress of the release adds no line beside it.
+        # reported stage is also an activity entry of the session.
         before = self.screen.text()
         self.assertEqual(before.count("release: 0.4.0 open"), before.count("release:"))
+        self.assertIn("▸ release stage: audit", before)
         self.wait_for_section("release stage: finalize")
         shown = self.screen.text()
-        self.assertNotIn("release stage: audit", shown)
-        self.assertEqual(shown.count("release stage:"), 1, shown)
+        # The section names the current stage only; the stage the release left
+        # stays in the scrollback as the activity entry it was reported as.
+        self.assertIn("release stage: finalize", self.session.section)
+        self.assertNotIn("release stage: audit", self.session.section)
+        self.assertIn("▸ release stage: audit", shown)
+        self.assertIn("▸ release stage: finalize", shown)
         self.assertEqual(
             shown.count("release: 0.4.0 open"),
             before.count("release: 0.4.0 open"),
@@ -512,6 +517,8 @@ class RunningWorkTest(LiveCase):
             "the section kept naming a stage after the release ended",
         )
         self.assertIn("The release is published.", self.screen.text())
+        self.assertIn("▸ release stage: audit", self.screen.text())
+        self.assertIn("▸ release stage: finalize", self.screen.text())
 
     def test_a_quiet_period_keeps_the_running_work_and_writes_nothing(self) -> None:
         self.open()
@@ -646,22 +653,15 @@ class TerminalStaysUsableTest(LiveCase):
         journal_after, _section_after, input_after = self.layout()
         self.assertEqual(input_after, input_before)
         self.assertIn(PROMPT + "abc", input_after)
-        self.assertEqual(journal_after, journal_before)
-        # Only the rows of the section were written again: no row of the
-        # conversation above them and no row of the input window below them.
-        written = sorted(set(self.screen.display.written))
-        self.assertTrue(written, "the section was never drawn")
-        first = len(self.screen.display.history) + self.section_start_row()
-        last = first + len(self.section())
-        self.assertTrue(
-            all(first <= row < last for row in written),
-            "a row outside the section was written: %r, the section is on %d..%d:\n%s"
-            % (written, first, last, self.screen.text()),
-        )
-        self.assertFalse(
-            [row for row in self.screen.display.erased if row < first],
-            "a row above the section was erased: %r" % (self.screen.display.erased,),
-        )
+        # The earlier journal stays exactly as it was, and the reported status
+        # changes joined it in the order the engine reported them.
+        self.assertEqual(journal_after[: len(journal_before)], journal_before)
+        added = "\n".join(journal_after[len(journal_before):])
+        self.assertIn("▸ task t-1 open the entry point: running → done", added)
+        self.assertIn("▸ task t-2 record the decision: ready → running", added)
+        self.assertIn("in progress: t-2 record the decision", self.section())
+        # The typed text was never sent while the activity arrived.
+        self.assertEqual(self.session.composer.text(), "abc")
         self.wait_for_idle()
 
     def test_scrolling_and_a_window_that_kept_its_size_write_nothing(self) -> None:

@@ -23,6 +23,7 @@ from . import markup
 TEXT = "text"
 NOTICE = "notice"
 ACTION = "action"
+ACTIVITY = "activity"
 PROPOSAL = "proposal"
 DETAIL = "detail"
 
@@ -78,6 +79,10 @@ ACTION_NOT_COMPLETED = "not_completed"
 
 # What an action entry starts with, so it reads as its own kind of content.
 ACTION_MARKER = "•"
+
+# What a reported status or stage transition starts with, so it stays apart
+# from the ordinary dialog text and from an action entry.
+ACTIVITY_MARKER = "▸"
 
 # What a message that carries the project it belongs to is written with: the
 # name of that project before the message, so a session showing the messages of
@@ -703,6 +708,22 @@ class Composition:
         self.touch()
         return item
 
+    def add_activity(self, texts: Sequence[str]) -> Block:
+        """Add reported activity as its own complete entry of the session.
+
+        The entry stands apart from the dialog and from the answers: it is not
+        a turn the agent gave and carries no answer title, so a status or stage
+        the engine reported reads as the session's own activity entry.
+        """
+        block = Block(
+            "activity",
+            items=[Item(ACTIVITY, {"text": text}) for text in texts],
+            state=DONE,
+        )
+        self.blocks.append(block)
+        self.touch()
+        return block
+
     def append_text(self, delta: str, source: str = "") -> None:
         """Add text to the answer, written under the project that reported it.
 
@@ -914,6 +935,10 @@ class Composition:
         """
         if item.kind == ACTION:
             return self.action_lines(item, width)
+        if item.kind == ACTIVITY:
+            return plain_lines(
+                ACTIVITY_MARKER + " " + str(item.data.get("text") or ""), width
+            )
         if item.kind == PROPOSAL:
             return self.proposal_lines(item, width)
         if item.kind == DETAIL:

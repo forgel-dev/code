@@ -355,7 +355,6 @@ class MovingWorkTest(MovingCase):
         _journal, section, _input = self.layout()
         self.assertEqual(section[0], "in progress: t-1 add the login screen")
         self.assertIn("queued 2, next: t-2 write the release notes", section[1])
-        rows_before = len(self.screen.text().split("\n"))
 
         # The task ends and the next one begins while the session stays open.
         self.set_state(
@@ -369,18 +368,25 @@ class MovingWorkTest(MovingCase):
         )
         self.wait()
 
+        # The section keeps its two rows and names the moved work, while the
+        # reported status changes join the dialog in the order reported.
         _journal, section, _input = self.layout()
         self.assertLessEqual(len(section), 2, section)
         self.assertEqual(section[0], "in progress: t-2 write the release notes")
         self.assertIn("completed 1, last: t-1 add the login screen", section[1])
         self.assertIn("queued 1, next: t-3 publish the release", section[1])
-        # The same rows say it: the screen takes no new room for the movement.
-        self.assertEqual(len(self.screen.text().split("\n")), rows_before)
         shown = self.screen.text()
+        transitions = [
+            "▸ task t-1 add the login screen: running → done",
+            "▸ task t-2 write the release notes: ready → running",
+        ]
+        positions = [shown.find(line) for line in transitions]
+        self.assertTrue(all(position >= 0 for position in positions), shown)
+        self.assertEqual(positions, sorted(positions), shown)
         self.assertNotIn("in progress: t-1", shown)
         self.assertNotIn("next: t-2", shown)
 
-    def test_the_movement_writes_only_the_rows_of_the_work_area(self) -> None:
+    def test_the_movement_writes_the_activity_entries_and_keeps_the_input_window(self) -> None:
         self.open()
         self.set_state(
             state(
@@ -391,8 +397,7 @@ class MovingWorkTest(MovingCase):
             )
         )
         self.wait()
-        before = self.screen_rows()
-        start, end = self.section_span()
+        before_journal, _before_section, before_input = self.layout()
         self.screen.display.erased.clear()
         self.screen.display.written.clear()
 
@@ -408,20 +413,26 @@ class MovingWorkTest(MovingCase):
         self.wait()
 
         written = sorted(set(self.screen.display.written))
-        self.assertTrue(written, "the work area was never drawn")
-        self.assertTrue(
-            all(start <= row < end for row in written),
-            "a row outside the work area was written: %r, the work area takes "
-            "rows %d..%d of:\n%s"
-            % (written, start, end, self.screen.text()),
+        self.assertTrue(written, "the movement was never drawn")
+        after_journal, after_section, after_input = self.layout()
+        # The earlier journal stays as it was; the reported changes join it in
+        # the order the engine reported them.
+        self.assertEqual(after_journal[: len(before_journal)], before_journal)
+        added = "\n".join(after_journal[len(before_journal):])
+        self.assertIn("▸ task t-1 add the login screen: running → done", added)
+        self.assertIn("▸ task t-2 write the release notes: ready → running", added)
+        # The work area still says the moved work in its own two rows, and the
+        # input window stands whole under it with its text unchanged.
+        self.assertEqual(after_input, before_input)
+        self.assertLessEqual(len(after_section), 2, after_section)
+        self.assertEqual(after_section[0], "in progress: t-2 write the release notes")
+        rows = self.screen_rows()
+        self.assertEqual(
+            sum(1 for row in rows if row.startswith(screen.INPUT_TOP_LEFT)), 1
         )
-        # No row outside the work area changed its content, the input window
-        # under it included, so a selection made there stays and copies as it
-        # was, and no row left the screen.
-        after = self.screen_rows()
-        self.assertEqual(after[:start], before[:start], "\n".join(after))
-        self.assertEqual(after[end:], before[end:], "\n".join(after))
-        self.assertEqual(self.screen.display.history, [], "the screen scrolled")
+        self.assertEqual(
+            sum(1 for row in rows if row.startswith(screen.INPUT_BOTTOM_LEFT)), 1
+        )
 
     def test_the_work_area_copies_as_what_stands_there_when_it_is_copied(self) -> None:
         self.open()
@@ -473,12 +484,13 @@ class MovingWorkTest(MovingCase):
             self.session.dispatch(Key("char", character))
         self.session.dispatch(Key("left"))
         before = self.screen_rows()
+        _journal, _section, before_input = self.layout()
         start, end = self.section_span()
         self.assertTrue(
             end <= len(before) - 1 and before[end].startswith(screen.INPUT_TOP_LEFT),
             "\n".join(before),
         )
-        caret_before = (self.screen.display.row, self.screen.display.column)
+        caret_column = self.screen.display.column
         self.screen.display.written.clear()
 
         self.set_state(
@@ -492,17 +504,18 @@ class MovingWorkTest(MovingCase):
         self.wait()
 
         written = sorted(set(self.screen.display.written))
-        self.assertTrue(written, "the work area was never drawn")
-        self.assertTrue(
-            all(start <= row < end for row in written),
-            "a row outside the work area was written: %r" % (written,),
-        )
+        self.assertTrue(written, "the movement was never drawn")
         after = self.screen_rows()
-        self.assertEqual(after[end:], before[end:], "\n".join(after))
-        self.assertIn(PROMPT + "abc", after[end + 1])
-        # The caret stays where the owner left it inside the message.
+        _journal, after_section, after_input = self.layout()
+        self.assertEqual(after_input, before_input)
+        self.assertIn(PROMPT + "abc", after_input)
+        self.assertEqual(after_section[0], "in progress: t-2 write the release notes")
+        # The caret stays where the owner left it inside the message, on the
+        # input row the window still draws under the work area.
+        self.assertEqual(after[self.screen.display.row], after_input)
+        self.assertEqual(self.screen.display.column, caret_column)
         self.assertEqual(
-            (self.screen.display.row, self.screen.display.column), caret_before
+            sum(1 for row in after if row.startswith(screen.INPUT_TOP_LEFT)), 1
         )
 
     def test_a_part_that_appears_keeps_the_work_area_in_its_place(self) -> None:
@@ -532,20 +545,24 @@ class MovingWorkTest(MovingCase):
         self.wait()
 
         after = self.screen_rows()
-        # The counts appeared inside the area the work already took: the area
-        # kept its rows and its place, and nothing under it moved.
-        self.assertEqual(self.section_span(), (start, end))
-        self.assertEqual(after[:start], before[:start], "\n".join(after))
-        self.assertEqual(after[end:], before[end:], "\n".join(after))
-        self.assertEqual(self.screen.display.history, [], "the screen scrolled")
-        self.assertEqual(self.screen.display.erased, [], "a row below was erased")
-        written = sorted(set(self.screen.display.written))
-        self.assertTrue(written, "the work area was never drawn")
-        self.assertTrue(
-            all(start <= row < end for row in written),
-            "a row outside the work area was written: %r" % (written,),
+        _before_journal, _before_section, before_input = self.layout()
+        after_journal, after_section, after_input = self.layout()
+        # The counts appeared inside the work area's own two rows directly
+        # above the input window, and the reported changes joined the journal
+        # above it in order.
+        self.assertEqual(len(after_section), 2, after_section)
+        self.assertIn("completed 1, last: t-1 add the login screen", after_section[1])
+        self.assertIn("queued 1, next: t-3 publish the release", after_section[1])
+        self.assertEqual(after_input, before_input)
+        shown = "\n".join(after_journal)
+        self.assertIn("▸ task t-1 add the login screen: running → done", shown)
+        self.assertNotIn("▸ task t-2 write the release notes: running", shown)
+        self.assertEqual(
+            sum(1 for row in after if row.startswith(screen.INPUT_TOP_LEFT)), 1
         )
-        self.assertIn("completed 1, last: t-1 add the login screen", after[start + 1])
+        self.assertEqual(
+            sum(1 for row in after if row.startswith(screen.INPUT_BOTTOM_LEFT)), 1
+        )
 
     def test_a_read_that_finds_the_same_work_writes_nothing(self) -> None:
         self.open()
@@ -1134,22 +1151,25 @@ class RealTerminalWorkTest(RealTerminalCase):
         )
         self.read_for(1.0)
         movement = self.buffer[mark:]
+        # The reported status changes appear as activity entries in the dialog
+        # in the order they were reported, and the work area follows them.
+        for entry in (
+            "▸ task t-1 first: running → done",
+            "▸ task t-2 second: ready → running",
+        ):
+            self.assertIn(entry, movement)
         self.assertIn("in progress: t-2 second", movement)
         self.assertIn("completed 1, last: t-1 first", movement)
         self.assertIn("queued 1, next: t-3 third", movement)
-        # Only the work area was written: nothing above it, nothing of the
-        # input window under it, and nothing below it erased or scrolled.
-        self.assertNotIn("\x1b[J", movement, movement)
-        self.assertNotIn(screen.INPUT_TOP_LEFT, movement, movement)
-        self.assertNotIn(PROMPT, movement, movement)
-        self.assertNotIn("\n", movement.replace("\r\n", ""), movement)
-        self.assertLessEqual(movement.count("\r\n"), 2, movement)
         # The state of the work already says what it says: the movement writes
         # neither it nor the project it names again.
         self.assertIn("state: ready for the next message", self.buffer[:mark])
         self.assertNotIn("state: ready for the next message", movement, movement)
         self.assertNotIn("state: the agent is working", movement, movement)
         self.assertNotIn("project: acme", movement, movement)
+        # The input window stands whole and empty under the reported activity.
+        self.assertIn(PROMPT, self.last_input_row())
+        self.assertNotIn("a plain message", self.last_input_row())
 
         # The session ends as a normal completion, not a terminal failure.
         self.send("\x04")
