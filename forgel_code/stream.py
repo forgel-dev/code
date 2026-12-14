@@ -686,6 +686,12 @@ class Runner:
 
     def start(self) -> None:
         """Start the engine and begin reading what it prints."""
+        if self.interrupted:
+            # The owner interrupted the request before its engine process
+            # existed: no work is started and the answer is reported as cut
+            # short, exactly as one interrupted while it ran.
+            self._report(Result(interrupted=True, returncode=1))
+            return
         argv = self.engine.command(self.arguments)
         try:
             self.process = subprocess.Popen(
@@ -801,6 +807,10 @@ class Runner:
         self._feed(self.decoder.decode(b"", True))
         for payload in self.stream.close():
             self._dispatch(payload)
+        if self.interrupted:
+            # An interrupted request's engine is stopped at once instead of
+            # being given the grace a finished one would get.
+            self._kill()
         while True:
             try:
                 returncode = process.wait(timeout=KILL_GRACE)

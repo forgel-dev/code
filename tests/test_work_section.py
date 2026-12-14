@@ -527,6 +527,43 @@ class OpeningScreenTest(SectionCase):
         self.assertIn("project: acme", shown)
         self.assertIn("forgel>", shown)
 
+    def test_the_work_area_keeps_two_rows_before_the_state_arrives(self) -> None:
+        self.open(read=False)
+        rows = [row.rstrip() for row in self.screen.text().split("\n")]
+        top = max(
+            index
+            for index, row in enumerate(rows)
+            if row.startswith(screen.INPUT_TOP_LEFT)
+        )
+        # The work area already takes its two rows, empty while the state it
+        # belongs to has not been read.
+        self.assertEqual(rows[top - 2:top], ["", ""])
+
+        self.set_state(
+            state(
+                [
+                    {"id": "t-1", "state": "running", "title": "the running work"},
+                    {"id": "t-2", "state": "ready", "title": "the next work"},
+                ]
+            )
+        )
+        self.read()
+
+        after = [row.rstrip() for row in self.screen.text().split("\n")]
+        top_after = max(
+            index
+            for index, row in enumerate(after)
+            if row.startswith(screen.INPUT_TOP_LEFT)
+        )
+        # Filling the area keeps it in the same two rows right above the input
+        # window; the input window itself is not moved or rewritten.
+        self.assertEqual(after[top_after:], rows[top:])
+        self.assertEqual(
+            after[top_after - 2],
+            "in progress: t-1 the running work",
+        )
+        self.assertIn("queued 1, next: t-2 the next work", after[top_after - 1])
+
     def test_the_first_screen_is_drawn_before_the_engine_is_asked_for_a_daemon(
         self,
     ) -> None:

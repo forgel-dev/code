@@ -41,6 +41,7 @@ from .screen import (
     FAILED,
     INTERRUPTED,
     LIVE,
+    MAX_SECTION_ROWS,
     NOTICE,
     PROPOSAL,
     TEXT,
@@ -3406,8 +3407,10 @@ class InteractiveSession:
         self.last_state: Optional[str] = None
         # What a terminal keeps of the state: the project and the release in
         # its journal, and the compact working-state section it draws in place.
+        # The section keeps its two rows from the session's first moment, so its
+        # size and its place never change as the work moves.
         self.state_journal: List[str] = []
-        self.section: List[str] = []
+        self.section: List[str] = [""] * MAX_SECTION_ROWS
         # The project's tasks and the stage its release reported, as they were
         # last read, so the section can be composed again as the work moves.
         self.work_entries: List[Dict[str, Any]] = []
@@ -3458,6 +3461,9 @@ class InteractiveSession:
         # its answer has ended. A request that starts before its engine process
         # exists still reads as running, not as idle.
         self.active = False
+        # An interrupt that arrives before the request's runner exists is kept
+        # and applied to the runner as soon as it is made.
+        self.interrupt_pending = False
         self.queued: List[Dict[str, Any]] = []
         self.leave_requested = False
         # The read beside the input, and the moment of the last one.
@@ -3556,7 +3562,7 @@ class InteractiveSession:
         if fresh:
             self.last_state = None
             self.state_journal = []
-            self.section = []
+            self.section = [redact(line) for line in self.section_lines()]
             self.sync_work()
 
     # -- conversation ----------------------------------------------------
@@ -3753,7 +3759,7 @@ class InteractiveSession:
         self.release_stage = None
         self.running_task = None
         self.work_outcome = None
-        self.section = []
+        self.section = [""] * MAX_SECTION_ROWS
         self.sync_work()
 
     def show_failure(self, exc: EngineError) -> None:
@@ -5408,9 +5414,9 @@ class InteractiveSession:
             self._use_language(lang, fresh=True)
         with self.queue_lock:
             self.queued.append(intent)
+        self.start_worker()
         self.sync_work()
         self.paint()
-        self.start_worker()
         return "continue"
 
     def interrupt(self) -> None:
@@ -5426,10 +5432,19 @@ class InteractiveSession:
             self.cancel_proposal()
             return
         runner = self.worker
-        if runner is not None and runner.running():
-            runner.interrupt()
-            self.sync_work()
-            self.paint()
+        if runner is not None:
+            if not runner.finished:
+                # The runner may exist before its engine process has started;
+                # interrupting it still reports the answer as cut short.
+                runner.interrupt()
+                self.sync_work()
+                self.paint()
+            return
+        if self.active:
+            # The request was accepted and is about to make its runner: the
+            # interrupt is applied to that runner as soon as it exists, so the
+            # answer is still reported as interrupted.
+            self.interrupt_pending = True
 
     def wait_for_idle(self, timeout: float = 30.0) -> bool:
         """Wait until nothing is running and nothing is queued."""
@@ -5521,6 +5536,9 @@ class InteractiveSession:
         # A question this request asked keeps it alive: the engine may have
         # printed its answer and still be listening for the owner's decision.
         runner.waiting_for_answer = lambda: self.runner_waits(runner)
+        if self.interrupt_pending:
+            self.interrupt_pending = False
+            runner.interrupt()
         self.sync_work()
         self.paint()
         runner.start()
@@ -5659,7 +5677,7 @@ class InteractiveSession:
         self.release_stage = None
         self.running_task = None
         self.work_outcome = None
-        self.section = []
+        self.section = [""] * MAX_SECTION_ROWS
         self.forget_daemon_messages()
         self.sync_work()
         self.notice(self.project_line())
@@ -5680,7 +5698,7 @@ class InteractiveSession:
         self.release_stage = None
         self.running_task = None
         self.work_outcome = None
-        self.section = []
+        self.section = [""] * MAX_SECTION_ROWS
         self.forget_daemon_messages()
         self.sync_work()
         self.notice(self.project_line())

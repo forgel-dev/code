@@ -1462,9 +1462,10 @@ class LogPainter:
         self.tail = ""
         self.dialog_shown = False
         self.titled = False
-        # The state of the work as it was last written, and whether it has a
-        # title of its own yet.
+        # The rows of the state as they were last written, and whether the area
+        # has a title of its own yet.
         self.work = ""
+        self.work_state: List[str] = []
         self.stated = False
         # The question as a captured stream last wrote it: such a surface has
         # no place to draw in, so the question is written where it stands, once
@@ -1533,21 +1534,56 @@ class LogPainter:
         session shows what it is doing beside the conversation. Every row is
         already drawn in the colour of its region — the project beside the
         current work — so the areas stay apart however often the state changes.
-        A state that says what the one already written says is not written
-        again, so an idle session adds nothing; a state that changed while a row
-        was still being written is stated once that row has ended.
+        Only the rows that changed or appeared are written: a row that already
+        says what it says — the project, the release — is not repeated while
+        only another row changed, and a state that says what the one already
+        written says adds nothing, so an idle session writes nothing at all; a
+        state that changed while a row was still being written is stated once
+        that row has ended.
         """
         if self.row_text:
             return
-        stated = "\n".join(lines)
-        if stated == self.work:
+        stated = list(lines)
+        if stated == self.work_state:
             return
+        if not self.drawn:
+            # A captured stream is written as text, once per change, exactly as
+            # it was before: its state is not redrawn in place.
+            self.work_state = stated
+            self.work = "\n".join(stated)
+            if not self.stated:
+                self.stated = True
+                self.write(title + "\n")
+            if stated:
+                self.write(self.work + "\n")
+            return
+        previous = self.work_state
+        shared = 0
+        while (
+            shared < len(previous)
+            and shared < len(stated)
+            and previous[shared] == stated[shared]
+        ):
+            shared += 1
+        # Rows the state still ends with are kept rather than written again
+        # under the new one, so a state that has not changed is never repeated.
+        tail = 0
+        while (
+            shared
+            and tail < len(previous) - shared
+            and tail < len(stated) - shared
+            and previous[len(previous) - 1 - tail]
+            == stated[len(stated) - 1 - tail]
+        ):
+            tail += 1
+        fresh = stated[shared:len(stated) - tail] if tail else stated[shared:]
+        self.work_state = stated
+        self.work = "\n".join(stated)
         if not self.stated:
             self.stated = True
             self.write(title + "\n")
-        self.work = stated
-        if stated:
-            self.write(stated + "\n")
+        if fresh:
+            self.write("\n".join(fresh) + "\n")
 
     def open_row(self) -> str:
         """The row the session is still writing, as the surface holds it, or ``""``."""

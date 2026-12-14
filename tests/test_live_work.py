@@ -597,6 +597,35 @@ class SettledOutcomeTest(LiveCase):
         self.assertNotIn("failed:", "\n".join(self.section()))
         self.wait_for_idle()
 
+    def test_an_interrupt_before_the_request_starts_still_interrupts_it(self) -> None:
+        self.open()
+        # A state read holds the state while the request is accepted; the
+        # owner interrupts before the request's runner has been made.
+        self.session.state_lock.acquire()
+        try:
+            self.send("watch the work")
+            self.wait_for(
+                lambda: self.session.active
+                and self.session.worker_thread is not None
+                and self.session.worker_thread.is_alive(),
+                "the request never started",
+            )
+            self.session.dispatch(Key("interrupt"))
+        finally:
+            self.session.state_lock.release()
+
+        self.wait_for_idle()
+        self.assertIn("(interrupted", self.screen.text())
+        self.assertIn(
+            "the work was interrupted",
+            "\n".join(self.section()),
+            self.section(),
+        )
+        # The session stays open and answers the next message.
+        self.send("watch the work")
+        self.wait_for_idle()
+        self.assertIn("The work is done.", self.screen.text())
+
 
 class TerminalStaysUsableTest(LiveCase):
     """Progress is written to the section and to the input line, and nowhere else."""

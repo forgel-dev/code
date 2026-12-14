@@ -72,6 +72,7 @@ STUB_ENGINE = textwrap.dedent(
     import json
     import os
     import sys
+    import time
 
     argv = sys.argv[1:]
     log = os.environ.get("MOVING_STUB_LOG")
@@ -122,12 +123,22 @@ STUB_ENGINE = textwrap.dedent(
               "text": held.get("projects_text") or ""})
     elif command == "session":
         emit({"ok": True, "project": project or None})
+    elif command == "say":
+        for step in state().get("say") or []:
+            if "sleep" in step:
+                time.sleep(float(step["sleep"]))
+            elif "text" in step:
+                emit({"kind": "text", "text": step["text"], "project": project})
+            elif "final" in step:
+                emit(dict(step["final"]))
+                raise SystemExit(0)
+        emit({"ok": True, "reply": "done"})
     else:
         emit({"ok": True})
     """
 )
 
-def state(tasks, stage="", projects=None, projects_text=None, work=None):
+def state(tasks, stage="", projects=None, projects_text=None, work=None, say=None):
     """The state the stand-in engine answers with, exactly as a test states it.
 
     The daemon's report names the projects of ``projects`` and says what each of
@@ -145,6 +156,7 @@ def state(tasks, stage="", projects=None, projects_text=None, work=None):
             else projects_text
         ),
         "work": dict(work or {}),
+        "say": list(say or []),
     }
 
 
@@ -718,8 +730,9 @@ class MovingWorkTest(MovingCase):
         )
         self.session.switch_project("acme")
         # The work area of the previous mode is dropped at once instead of
-        # showing another project's task while the selected project is read.
-        self.assertEqual(self.session.section, [])
+        # showing another project's task while the selected project is read;
+        # it keeps its two rows, empty until that project's work is read.
+        self.assertEqual(self.session.section, ["", ""])
         self.wait()
 
         _journal, section, _input = self.layout()
@@ -815,6 +828,34 @@ class StateInPlaceTest(unittest.TestCase):
 
         self.assertEqual(display.erased, [])
         self.assertEqual("".join("".join(row) for row in display.rows), before)
+
+    def test_only_the_state_rows_that_changed_are_written(self) -> None:
+        comp = screen.Composition(dict(LABELS), markup.RAW)
+        comp.set_work(["state: ready for the next message"], ["project: one"])
+        display = Watched(50, 20)
+        painter = screen.ScreenPainter(display.write, 50)
+        painter.paint(comp, 50, 20, "", PROMPT, 0)
+
+        # The release becomes known while the session is still ready: the
+        # project and the state that did not change are not written again.
+        comp.set_work(
+            ["release: 0.9.0", "state: ready for the next message"],
+            ["project: one"],
+        )
+        painter.paint(comp, 50, 20, "", PROMPT, 0)
+        # Then the work starts: only the new state row is written.
+        comp.set_work(
+            ["release: 0.9.0", "state: the agent is working"],
+            ["project: one"],
+        )
+        painter.paint(comp, 50, 20, "", PROMPT, 0)
+
+        shown = display.text()
+        self.assertEqual(shown.count("project: one"), 1, shown)
+        self.assertEqual(shown.count("release: 0.9.0"), 1, shown)
+        self.assertEqual(shown.count("state: ready for the next message"), 1, shown)
+        self.assertEqual(shown.count("state: the agent is working"), 1, shown)
+        self.assertEqual(display.history, [], "the state scrolled the screen")
 
     def test_the_state_keeps_its_own_row_on_a_display_with_little_room(self) -> None:
         # The state is written into the journal above the work area, which takes
@@ -1010,8 +1051,17 @@ class RealTerminalWorkTest(RealTerminalCase):
         self,
     ) -> None:
         self.read_until(
-            lambda shown: PROMPT in shown, "the session never showed its input line"
+            lambda shown: PROMPT in shown
+            and "state: ready for the next message" in shown
+            and "release: 0.9.0 running" in shown,
+            "the session never showed its input line and state",
         )
+        # The state is stated once at rest: the project, the release and the
+        # session's own state are not repeated while nothing changes.
+        self.assertEqual(
+            self.buffer.count("state: ready for the next message"), 1, self.buffer
+        )
+        self.assertEqual(self.buffer.count("project: acme"), 1, self.buffer)
 
         # Ordinary input with no list open: Enter sends exactly what was typed.
         for character in "a plain message":
@@ -1102,6 +1152,53 @@ class RealTerminalWorkTest(RealTerminalCase):
         self.assertNotIn("project: acme", movement, movement)
 
         # The session ends as a normal completion, not a terminal failure.
+        self.send("\x04")
+        self.read_until(
+            lambda _shown: self.process.poll() is not None,
+            "the session never ended",
+        )
+        self.assertEqual(self.process.wait(timeout=10), 0)
+
+
+class RealTerminalInterruptTest(RealTerminalCase):
+    """An answer interrupted on the real terminal, and the session after it."""
+
+    def test_an_interrupted_answer_is_reported_and_the_session_stays_open(
+        self,
+    ) -> None:
+        self.read_until(
+            lambda shown: PROMPT in shown
+            and "state: ready for the next message" in shown,
+            "the session never showed its input line",
+        )
+        self.set_state(
+            state(
+                [],
+                say=[{"text": "the shown part "}, {"sleep": 10.0}],
+            )
+        )
+        self.send("write an answer\r")
+        self.read_until(
+            lambda shown: "the shown part" in shown
+            and "state: the agent is working" in shown,
+            "the answer never started streaming",
+        )
+
+        self.send("\x03")
+        interrupted = self.read_until(
+            lambda shown: "(interrupted, the shown part stays)" in shown,
+            "the interrupted answer was not reported",
+        )
+        self.assertIn("the shown part", interrupted)
+        # The prompt still takes the next message after the interruption.
+        self.set_state(
+            state([], say=[{"text": "the next answer"}, {"final": {"ok": True}}])
+        )
+        self.send("next message\r")
+        self.read_until(
+            lambda shown: "the next answer" in shown,
+            "the session stopped accepting messages after the interrupt",
+        )
         self.send("\x04")
         self.read_until(
             lambda _shown: self.process.poll() is not None,
