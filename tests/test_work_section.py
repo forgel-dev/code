@@ -352,8 +352,11 @@ class SectionCase(unittest.TestCase):
         input_row = rows[top + 1] if 0 <= top < len(rows) - 1 else ""
         index = top - 1
         section_rows = []
-        while index >= 0 and is_section_row(rows[index]):
-            section_rows.insert(0, rows[index])
+        # The work area keeps its two rows, a part it has nothing to say about
+        # leaving its row empty, so a row of it may be blank.
+        while index >= 0 and (rows[index] == "" or is_section_row(rows[index])):
+            if is_section_row(rows[index]):
+                section_rows.insert(0, rows[index])
             index -= 1
         return rows[:index + 1], section_rows, input_row
 

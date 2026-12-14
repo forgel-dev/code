@@ -12,14 +12,22 @@ completion.
 
 from __future__ import annotations
 
+import codecs
+import fcntl
 import io
 import json
 import os
+import pty
+import select
 import shlex
 import stat
+import struct
+import subprocess
 import sys
 import tempfile
+import termios
 import textwrap
+import time
 import unittest
 from pathlib import Path
 
@@ -257,8 +265,13 @@ class MovingCase(unittest.TestCase):
         input_row = rows[top + 1] if 0 <= top < len(rows) - 1 else ""
         index = top - 1
         section_rows = []
-        while index >= 0 and rows[index].startswith(SECTION_PREFIXES):
-            section_rows.insert(0, rows[index])
+        # The work area keeps its two rows, a part it has nothing to say about
+        # leaving its row empty, so a row of it may be blank.
+        while index >= 0 and (
+            rows[index] == "" or rows[index].startswith(SECTION_PREFIXES)
+        ):
+            if rows[index].startswith(SECTION_PREFIXES):
+                section_rows.insert(0, rows[index])
             index -= 1
         # The state area and its title stand above the section, in the live part.
         while index >= 0 and rows[index].strip() and is_live_row(rows[index]):
@@ -270,15 +283,19 @@ class MovingCase(unittest.TestCase):
         return [row.rstrip() for row in self.screen.text().split("\n")]
 
     def section_span(self) -> tuple:
-        """The first and the last row the work area takes, as row numbers."""
+        """The first and the last row the work area takes, as row numbers.
+
+        The work area keeps its two rows above the input window, so the rows it
+        takes are the two that end where the input window begins, whether or
+        not the part each row says anything is empty.
+        """
         rows = self.screen_rows()
-        indexes = [
-            index for index, row in enumerate(rows)
-            if row.startswith(SECTION_PREFIXES)
-        ]
-        if not indexes:
+        top = len(rows) - 1
+        while top >= 0 and not rows[top].startswith(screen.INPUT_TOP_LEFT):
+            top -= 1
+        if top < 0:
             return (len(rows), len(rows))
-        return (indexes[0], indexes[-1] + 1)
+        return (max(0, top - screen.MAX_SECTION_ROWS), top)
 
 
 class MovingWorkTest(MovingCase):
@@ -449,6 +466,48 @@ class MovingWorkTest(MovingCase):
             (self.screen.display.row, self.screen.display.column), caret_before
         )
 
+    def test_a_part_that_appears_keeps_the_work_area_in_its_place(self) -> None:
+        self.open()
+        self.set_state(
+            state([{"id": "t-1", "state": "running", "title": "add the login screen"}])
+        )
+        self.wait()
+        before = self.screen_rows()
+        start, end = self.section_span()
+        self.assertTrue(before[start].startswith("in progress: "), before[start])
+        # The part with nothing to count leaves its row empty, so the work area
+        # already takes its two rows and says nothing it was not given.
+        self.assertEqual(before[end - 1], "", before[end - 1])
+        self.screen.display.written.clear()
+        self.screen.display.erased.clear()
+
+        self.set_state(
+            state(
+                [
+                    {"id": "t-1", "state": "done", "title": "add the login screen"},
+                    {"id": "t-2", "state": "running", "title": "write the release notes"},
+                    {"id": "t-3", "state": "ready", "title": "publish the release"},
+                ]
+            )
+        )
+        self.wait()
+
+        after = self.screen_rows()
+        # The counts appeared inside the area the work already took: the area
+        # kept its rows and its place, and nothing under it moved.
+        self.assertEqual(self.section_span(), (start, end))
+        self.assertEqual(after[:start], before[:start], "\n".join(after))
+        self.assertEqual(after[end:], before[end:], "\n".join(after))
+        self.assertEqual(self.screen.display.history, [], "the screen scrolled")
+        self.assertEqual(self.screen.display.erased, [], "a row below was erased")
+        written = sorted(set(self.screen.display.written))
+        self.assertTrue(written, "the work area was never drawn")
+        self.assertTrue(
+            all(start <= row < end for row in written),
+            "a row outside the work area was written: %r" % (written,),
+        )
+        self.assertIn("completed 1, last: t-1 add the login screen", after[start + 1])
+
     def test_a_read_that_finds_the_same_work_writes_nothing(self) -> None:
         self.open()
         self.set_state(
@@ -598,6 +657,218 @@ class EndingTest(MovingCase):
         self.session.paint()
 
         self.assertEqual(self.screen.getvalue(), before)
+
+
+class RealTerminalWorkTest(unittest.TestCase):
+    """The client itself, on a real terminal, as the owner starts it.
+
+    The client is started on a pseudo-terminal: it reads single keys in its own
+    raw mode and draws its own screen, so what is exercised is its own terminal
+    handling. Ordinary typed text reaches the engine exactly as typed, a state
+    that did not change writes nothing at all, work that moves is drawn in the
+    work area's own rows with nothing outside it written, and the session ends
+    as a normal completion.
+    """
+
+    size = (100, 30)
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = Path(self.tmp.name)
+        self.engine_path = _write_engine(self.home / "bin")
+        self.state_file = self.home / "state.json"
+        self.log = self.home / "argv.log"
+        self.set_state(state([]))
+        saved = dict(os.environ)
+        self.addCleanup(self.restore, saved)
+        os.environ.clear()
+        os.environ.update(
+            {
+                "PATH": saved.get("PATH", "/usr/bin:/bin"),
+                "HOME": str(self.home),
+                "NO_COLOR": "1",
+                "TERM": "xterm-256color",
+                "FORGEL_ENGINE": str(self.engine_path),
+                "FORGEL_CODE_NO_DAEMON": "1",
+                "FORGEL_CODE_HOME": str(self.home / "session"),
+                "MOVING_STUB_STATE": str(self.state_file),
+                "MOVING_STUB_LOG": str(self.log),
+                "MOVING_STUB_PROJECT": "acme",
+            }
+        )
+        rows, columns = self.size[1], self.size[0]
+        self.master, self.slave = pty.openpty()
+        fcntl.ioctl(
+            self.slave,
+            termios.TIOCSWINSZ,
+            struct.pack("HHHH", rows, columns, 0, 0),
+        )
+        self.process = subprocess.Popen(
+            [sys.executable, "-m", "forgel_code"],
+            cwd=str(ROOT),
+            env=dict(os.environ),
+            stdin=self.slave,
+            stdout=self.slave,
+            stderr=self.slave,
+            start_new_session=True,
+            close_fds=True,
+        )
+        self.addCleanup(self.close)
+        self.buffer = ""
+        self.decoder = codecs.getincrementaldecoder("utf-8")("replace")
+
+    def restore(self, saved: dict) -> None:
+        os.environ.clear()
+        os.environ.update(saved)
+
+    def set_state(self, value) -> None:
+        temporary = self.state_file.with_name("state.json.tmp")
+        temporary.write_text(json.dumps(value), encoding="utf-8")
+        os.replace(temporary, self.state_file)
+
+    def close(self) -> None:
+        if self.process.poll() is None:
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=10)
+            except subprocess.TimeoutExpired:  # pragma: no cover - stubborn client
+                self.process.kill()
+                self.process.wait(timeout=5)
+        for descriptor in (self.master, self.slave):
+            try:
+                os.close(descriptor)
+            except OSError:  # pragma: no cover - already closed
+                pass
+
+    def send(self, text: str) -> None:
+        os.write(self.master, text.encode("utf-8"))
+
+    def read_for(self, seconds: float) -> str:
+        """Take what the client writes for ``seconds``, without waiting for more."""
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            ready, _writable, _failed = select.select([self.master], [], [], 0.05)
+            if not ready:
+                continue
+            try:
+                data = os.read(self.master, 65536)
+            except OSError:  # pragma: no cover - the client went away
+                break
+            if not data:  # pragma: no cover - the client went away
+                break
+            self.buffer += self.decoder.decode(data)
+        return self.buffer
+
+    def read_until(self, predicate, description: str, timeout: float = 30.0) -> str:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            self.read_for(0.1)
+            if predicate(self.buffer):
+                return self.buffer
+            if self.process.poll() is not None:  # pragma: no cover - client died
+                break
+        raise AssertionError(
+            "%s\nThe terminal showed:\n%s" % (description, self.buffer[-2000:])
+        )
+
+    def calls(self):
+        if not self.log.exists():
+            return []
+        return [
+            json.loads(line)
+            for line in self.log.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+
+    def test_ordinary_input_unchanged_state_and_moving_work_on_a_real_terminal(
+        self,
+    ) -> None:
+        self.read_until(
+            lambda shown: PROMPT in shown, "the session never showed its input line"
+        )
+
+        # Ordinary input with no list open: Enter sends exactly what was typed.
+        for character in "a plain message":
+            self.send(character)
+        self.send("\r")
+        self.read_until(
+            lambda _shown: any(call[:1] == ["say"] for call in self.calls()),
+            "the typed text never reached the engine",
+        )
+        self.assertEqual(
+            [call for call in self.calls() if call[:1] == ["say"]],
+            [
+                [
+                    "say",
+                    "--text",
+                    "a plain message",
+                    "--project",
+                    "acme",
+                    "--json",
+                ]
+            ],
+        )
+
+        # A state that did not change is not written again.
+        self.read_for(2.0)
+        mark = len(self.buffer)
+        self.read_for(3.0)
+        self.assertEqual(
+            self.buffer[mark:], "", "an unchanged state was printed again"
+        )
+
+        # The work moves while the owner sends nothing: both parts take their
+        # place in the work area's own rows.
+        self.set_state(
+            state(
+                [
+                    {"id": "t-1", "state": "running", "title": "first"},
+                    {"id": "t-2", "state": "ready", "title": "second"},
+                ]
+            )
+        )
+        self.read_until(
+            lambda shown: "in progress: t-1 first" in shown
+            and "queued 1, next: t-2 second" in shown,
+            "the running work never reached the work area",
+        )
+        self.read_for(1.5)
+        mark = len(self.buffer)
+        self.set_state(
+            state(
+                [
+                    {"id": "t-1", "state": "done", "title": "first"},
+                    {"id": "t-2", "state": "running", "title": "second"},
+                    {"id": "t-3", "state": "ready", "title": "third"},
+                ]
+            )
+        )
+        self.read_until(
+            lambda shown: shown.rfind("in progress: t-2 second")
+            > shown.rfind("in progress: t-1 first"),
+            "the work area never followed the work to the next task",
+        )
+        self.read_for(1.0)
+        movement = self.buffer[mark:]
+        self.assertIn("in progress: t-2 second", movement)
+        self.assertIn("completed 1, last: t-1 first", movement)
+        self.assertIn("queued 1, next: t-3 third", movement)
+        # Only the work area was written: nothing above it, nothing of the
+        # input window under it, and nothing below it erased or scrolled.
+        self.assertNotIn("\x1b[J", movement, movement)
+        self.assertNotIn(screen.INPUT_TOP_LEFT, movement, movement)
+        self.assertNotIn(PROMPT, movement, movement)
+        self.assertNotIn("\n", movement.replace("\r\n", ""), movement)
+        self.assertLessEqual(movement.count("\r\n"), 2, movement)
+
+        # The session ends as a normal completion, not a terminal failure.
+        self.send("\x04")
+        self.read_until(
+            lambda _shown: self.process.poll() is not None,
+            "the session never ended",
+        )
+        self.assertEqual(self.process.wait(timeout=10), 0)
 
 
 if __name__ == "__main__":

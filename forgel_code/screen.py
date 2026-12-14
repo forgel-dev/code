@@ -1156,10 +1156,16 @@ class Composition:
         project with no work of its own shows.
         """
         coloured = self.coloured()
-        return [
+        rows = [
             region_styled(shorten(line, width), TASKS_REGION, coloured)
             for line in self.section[:MAX_SECTION_ROWS]
         ]
+        # The section always takes its two rows, an absent part leaving its row
+        # empty: its size and its place never change as the work moves, so a
+        # change of the work is drawn in the rows it already has and nothing
+        # under it moves.
+        rows.extend([""] * (MAX_SECTION_ROWS - len(rows)))
+        return rows
 
     def question_lines(self, width: int) -> List[str]:
         """The question waiting for the owner, as the screen draws it.

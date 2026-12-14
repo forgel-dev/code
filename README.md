@@ -282,8 +282,10 @@ completed-task history is no longer printed as a list — only the last complete
 task appears — so the section takes the same room whether one task or a hundred
 are finished. When the work moves — while your request runs and while you are
 only watching — those same rows are updated in place: the task now in progress,
-the newly last completed task and the new next task with their counts. An
-update that changes only the section writes only those rows: no line is added,
+the newly last completed task and the new next task with their counts. The
+section keeps its two rows even when a part has nothing to say, that row staying
+empty, so the area never changes size or place as the work moves. An update that
+changes only the section writes only those rows: no line is added,
 no row above it is written, no row below it — the input window included — is
 written or erased, and the screen does not scroll, so a selection made anywhere
 outside the section stays exactly as it was and copies unchanged, while a copy
