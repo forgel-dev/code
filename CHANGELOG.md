@@ -74,6 +74,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Point the README install, update and uninstall commands at the current `v0.2.0` release installer — the documented commands no longer fetch the stale install script, and all three name one and the same install-script URL.
 - Decide the installer's fresh-login-shell check by what that shell answers — the installation no longer abandons a new login shell that needs a while and judges it without its own answer: it waits for that shell to finish, so a shell that takes several seconds is verified by the location it reports, and reaching the check's own limit is always a failure that says the shell did not answer, never a pass and never silence. A shell that ends inside the limit with its own failure is reported with that outcome, which is distinguishable from the limit being reached, and no path through the check yields a verdict that differs from what the shell itself reported. Every run states what the fresh session resolved — the location at which `forgel-code` was found, or a plain statement that it was not found — and a failing run names the configuration change it made, where the client was placed, what the fresh session resolved and the concrete next step, and never states a successful installation, while a passing run states that the installation succeeded. The installation itself is unchanged: the client is placed where it was placed before, the `PATH` block is written exactly once, and a repeated run leaves the rest of the profile as it was. The client's own checks drive a real login shell that answers only after several seconds and one that never answers, and fail when a non-answering shell would be accepted as a pass or when the reported verdict does not follow what the shell answered.
 
+## [0.9.0] - 2026-12-14
+
+### Added
+
+- A continuing Forgel Code session keeps its dialogue with the next message — In a continuing Forgel Code session the next message is answered in the same conversation: the earlier owner messages and the agent's answers, the actions the agent performed with their results, the decisions taken on proposed changes, and the delivered part of an interrupted answer all stay part of the conversation that the next message is answered from, including after the client is restarted, and the owner's text is carried unaltered.
+- Forgel Code shows the project's running work as it moves — While the engine's work on a project moves, the client's work area names the task now in progress, the task that has just finished and the next queued task with their counts, in place and without reprinting history; a session started in a repository attached to a project shows that project's running work and none of another project's, and a session with no project shows the daemon's work without naming a project of its own. The terminal session completes without a terminal-protocol failure.
+
+
 ## [0.8.0] - 2026-12-13
 
 ### Added
