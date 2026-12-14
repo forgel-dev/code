@@ -18,6 +18,7 @@ import io
 import json
 import os
 import pty
+import re
 import select
 import shlex
 import stat
@@ -100,7 +101,14 @@ STUB_ENGINE = textwrap.dedent(
               "folder": argv[1] if len(argv) > 1 else "",
               "project": {"id": project, "name": project} if project else None})
     elif command == "tasks":
-        emit({"ok": True, "tasks": state().get("tasks") or []})
+        wanted = ""
+        if "--project" in argv:
+            wanted = argv[argv.index("--project") + 1]
+        work = state().get("work") or {}
+        if wanted and wanted in work:
+            emit({"ok": True, "tasks": work[wanted]})
+        else:
+            emit({"ok": True, "tasks": state().get("tasks") or []})
     elif command == "status":
         release = {"version": "0.9.0", "state": "running"}
         stage = state().get("stage")
@@ -108,8 +116,9 @@ STUB_ENGINE = textwrap.dedent(
             release["stage"] = stage
         emit({"ok": True, "release": release})
     elif command == "projects":
-        emit({"ok": True, "projects": [],
-              "text": "other: in progress: t-9 work of another project"})
+        held = state()
+        emit({"ok": True, "projects": held.get("projects") or [],
+              "text": held.get("projects_text") or ""})
     elif command == "session":
         emit({"ok": True, "project": project or None})
     else:
@@ -117,8 +126,25 @@ STUB_ENGINE = textwrap.dedent(
     """
 )
 
-def state(tasks, stage=""):
-    return {"tasks": tasks, "stage": stage}
+def state(tasks, stage="", projects=None, projects_text=None, work=None):
+    """The state the stand-in engine answers with, exactly as a test states it.
+
+    The daemon's report names the projects of ``projects`` and says what each of
+    them is doing in ``projects_text``; the work of a project read on its own
+    key is taken from ``work``. A test that states no report keeps the one
+    message of a project that belongs to no project of the session's own.
+    """
+    return {
+        "tasks": tasks,
+        "stage": stage,
+        "projects": list(projects or []),
+        "projects_text": (
+            "other: in progress: t-9 work of another project"
+            if projects_text is None
+            else projects_text
+        ),
+        "work": dict(work or {}),
+    }
 
 
 def _write_engine(directory: Path) -> Path:
@@ -632,6 +658,22 @@ class StateInPlaceTest(unittest.TestCase):
         self.assertEqual(display.erased, [])
         self.assertEqual("".join("".join(row) for row in display.rows), before)
 
+    def test_the_state_keeps_its_own_row_on_a_display_with_little_room(self) -> None:
+        # The work area the state stands above takes its two rows; the input
+        # window takes the row its empty text needs. The state keeps the rest,
+        # so a read that finds it does not leave it written nowhere.
+        comp = screen.Composition(dict(LABELS), markup.RAW)
+        comp.set_work(["state: idle"], ["project: one"])
+        display = Watched(50, 10)
+        painter = screen.ScreenPainter(display.write, 50)
+
+        painter.paint(comp, 50, 10, "", PROMPT, 0)
+
+        shown = display.text()
+        self.assertIn("project: one", shown)
+        self.assertEqual(shown.count("state: idle"), 1, shown)
+        self.assertIn(PROMPT, shown)
+
 
 class EndingTest(MovingCase):
     """A session that ends ends as a normal completion."""
@@ -659,18 +701,19 @@ class EndingTest(MovingCase):
         self.assertEqual(self.screen.getvalue(), before)
 
 
-class RealTerminalWorkTest(unittest.TestCase):
+class RealTerminalCase(unittest.TestCase):
     """The client itself, on a real terminal, as the owner starts it.
 
     The client is started on a pseudo-terminal: it reads single keys in its own
     raw mode and draws its own screen, so what is exercised is its own terminal
-    handling. Ordinary typed text reaches the engine exactly as typed, a state
-    that did not change writes nothing at all, work that moves is drawn in the
-    work area's own rows with nothing outside it written, and the session ends
-    as a normal completion.
+    handling. The stand-in engine answers from a file the test changes while the
+    session stays open, so the work a test states is the work the client reads.
     """
 
     size = (100, 30)
+    # The project the folder the client starts in belongs to; ``None`` starts
+    # the session where no project is set.
+    project: str | None = "acme"
 
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
@@ -694,9 +737,10 @@ class RealTerminalWorkTest(unittest.TestCase):
                 "FORGEL_CODE_HOME": str(self.home / "session"),
                 "MOVING_STUB_STATE": str(self.state_file),
                 "MOVING_STUB_LOG": str(self.log),
-                "MOVING_STUB_PROJECT": "acme",
             }
         )
+        if self.project:
+            os.environ["MOVING_STUB_PROJECT"] = self.project
         rows, columns = self.size[1], self.size[0]
         self.master, self.slave = pty.openpty()
         fcntl.ioctl(
@@ -781,6 +825,28 @@ class RealTerminalWorkTest(unittest.TestCase):
             if line.strip()
         ]
 
+    def last_input_row(self) -> str:
+        """The input window's row as the client last wrote it.
+
+        The escapes move the cursor and set the styling; they write no text of
+        their own, so what the row says reads as the owner sees it once they are
+        taken out.
+        """
+        plain = re.sub(r"\x1b\[[0-9;?$]*[A-Za-z]", "", self.buffer)
+        plain = plain.replace("\r", "\n")
+        rows = [row for row in plain.split("\n") if PROMPT in row]
+        return rows[-1] if rows else ""
+
+
+class RealTerminalWorkTest(RealTerminalCase):
+    """Ordinary input, an unchanged state and work that moves, on a real terminal.
+
+    Ordinary typed text reaches the engine exactly as typed and leaves the input
+    window empty, a state that did not change writes nothing at all, work that
+    moves is drawn in the work area's own rows with nothing outside it written,
+    and the session ends as a normal completion.
+    """
+
     def test_ordinary_input_unchanged_state_and_moving_work_on_a_real_terminal(
         self,
     ) -> None:
@@ -808,6 +874,14 @@ class RealTerminalWorkTest(unittest.TestCase):
                     "--json",
                 ]
             ],
+        )
+        # The input window the message was typed in stands empty again, so the
+        # next message is written into a window holding nothing of the last one.
+        self.read_for(0.5)
+        self.assertNotIn(
+            "a plain message",
+            self.last_input_row(),
+            "the input window kept the sent message",
         )
 
         # A state that did not change is not written again.
@@ -863,6 +937,76 @@ class RealTerminalWorkTest(unittest.TestCase):
         self.assertLessEqual(movement.count("\r\n"), 2, movement)
 
         # The session ends as a normal completion, not a terminal failure.
+        self.send("\x04")
+        self.read_until(
+            lambda _shown: self.process.poll() is not None,
+            "the session never ended",
+        )
+        self.assertEqual(self.process.wait(timeout=10), 0)
+
+
+class RealTerminalNoProjectTest(RealTerminalCase):
+    """A session started where no project is set, on a real terminal.
+
+    Everything the daemon reports is shown, whatever project its work belongs
+    to, and no project of the session's own is named or taken from the engine.
+    """
+
+    project = None
+
+    def work(self, first, second):
+        """The state file: two projects the daemon holds, each with its work."""
+        return state(
+            [],
+            projects=[
+                {"id": "acme-1", "name": "acme"},
+                {"id": "beta-1", "name": "beta"},
+            ],
+            projects_text="",
+            work={"acme-1": [first], "beta-1": [second]},
+        )
+
+    def test_no_project_shows_every_projects_work_unfiltered(self) -> None:
+        self.set_state(
+            self.work(
+                {"id": "a-1", "state": "ready", "title": "acme entry point"},
+                {"id": "b-1", "state": "ready", "title": "beta entry point"},
+            )
+        )
+        shown = self.read_until(
+            lambda text: "acme (acme-1): queued 1, next: a-1 acme entry point" in text
+            and "beta (beta-1): queued 1, next: b-1 beta entry point" in text,
+            "the work of the projects the daemon holds was not shown",
+        )
+        # Both projects' own work is shown, and the session names no project of
+        # its own: the engine's current project is neither named nor taken.
+        self.assertIn("project: none (no project is set)", shown)
+        self.assertIn("no project selected", shown)
+        self.assertNotIn("project: acme", shown)
+        self.assertNotIn("project: beta", shown)
+        # Each project's work is read on that project's own key, never from the
+        # engine's current project.
+        self.assertIn(["tasks", "--project", "acme-1", "--json"], self.calls())
+        self.assertIn(["tasks", "--project", "beta-1", "--json"], self.calls())
+
+        # One project's work moves on while the owner sends nothing: its own
+        # message changes and the other project's message stays as it was.
+        self.set_state(
+            self.work(
+                {"id": "a-2", "state": "running", "title": "acme settings"},
+                {"id": "b-1", "state": "ready", "title": "beta entry point"},
+            )
+        )
+        moved = self.read_until(
+            lambda text: "acme (acme-1): in progress: a-2 acme settings" in text,
+            "the moved work of one project never appeared",
+        )
+        self.assertIn(
+            "beta (beta-1): queued 1, next: b-1 beta entry point", moved
+        )
+        self.assertIn("no project selected", moved)
+        self.assertNotIn("project: acme", moved)
+
         self.send("\x04")
         self.read_until(
             lambda _shown: self.process.poll() is not None,

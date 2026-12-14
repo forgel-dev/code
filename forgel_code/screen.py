@@ -1895,12 +1895,16 @@ class ScreenPainter:
         rest = max(0, room - len(question) - len(section))
         if len(suggestions) > rest:
             suggestions = suggestions[:rest]
-        # The state area takes only the rows left over once the input window has
-        # the room it can use, so a display too short for everything shows the
-        # window and what the owner acts on rather than cutting the text being
-        # edited away.
+        # The state area takes the rows left over once the input window has the
+        # rows its own text needs, so a display too short for everything shows
+        # the window and what the owner acts on rather than cutting the text
+        # being edited away, while a window with little text in it never takes
+        # room the state of the work needs to stand in.
         spare = max(0, limit - len(question) - len(section) - len(suggestions))
-        state_room = max(0, spare - (MAX_INPUT_ROWS + 2))
+        needed = len(
+            composition.input_lines(width, text, prompt, caret, MAX_INPUT_ROWS + 2)[0]
+        )
+        state_room = max(0, spare - needed)
         if len(state) > state_room:
             state = state[max(0, len(state) - state_room):] if state_room else []
         rows = min(MAX_INPUT_ROWS + 2, spare - len(state))
