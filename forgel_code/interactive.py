@@ -199,6 +199,10 @@ TASK_QUEUED_STATES = frozenset(
 # What separates the parts of one row of the working-state section.
 SECTION_SEPARATOR = " · "
 
+# The rule that closes the daemon's own listing in the work area of no project,
+# so the listing stays one whole block of its own beside the per-project rows.
+LISTING_RULE = "─" * 10
+
 # How often the state of the running work is read while a request runs, so the
 # working-state section follows the work as it moves.
 LIVE_STATE_INTERVAL = 0.4
@@ -3524,6 +3528,112 @@ def lists_its_projects(text: str, entries: Sequence[Any]) -> bool:
     return True
 
 
+def _row_indent(row: str) -> int:
+    """How far ``row`` is indented, in cells."""
+    return len(row) - len(row.lstrip(" "))
+
+
+def _key_span(row: str, key: str) -> int:
+    """Where ``key`` stands in ``row`` as a whole name, or ``-1``."""
+    start = row.find(key)
+    while start >= 0:
+        before = row[start - 1] if start else ""
+        after_index = start + len(key)
+        after = row[after_index] if after_index < len(row) else ""
+        if not (
+            (before and (before.isalnum() or before in "-_"))
+            or (after and (after.isalnum() or after in "-_"))
+        ):
+            return start
+        start = row.find(key, start + 1)
+    return -1
+
+
+def _listing_identity_row(rows: Sequence[str], key: str) -> Optional[int]:
+    """The row of a listing that names ``key`` as a project identity."""
+    for position, row in enumerate(rows):
+        if row.lstrip().startswith("Projects:"):
+            continue
+        if _key_span(row, key) < 0:
+            continue
+        if row.lstrip().startswith("gen "):
+            # A state row stands beneath an identity and does not name it.
+            continue
+        return position
+    return None
+
+
+def _listing_entry_end(row: str, key: str, name: str) -> int:
+    """Where the identity and name of one listing entry end on its row."""
+    start = _key_span(row, key)
+    if start < 0:
+        return -1
+    end = start + len(key)
+    if name:
+        found = row.find(name, end)
+        if found >= 0:
+            end = found + len(name)
+            while end < len(row) and row[end] in ")]}":
+                end += 1
+    return end
+
+
+def _listing_state_row(row: str, state: str, generation: str) -> str:
+    """The state row of one project, in the wording its own entry gives."""
+    if generation:
+        return "    gen %s  %s" % (generation, state)
+    stripped = row.lstrip(" ")
+    if stripped.startswith("gen "):
+        head, separator, _tail = stripped.partition("  ")
+        if separator:
+            return row[: _row_indent(row)] + head + "  " + state
+    return "    " + state
+
+
+def listing_with_current_states(text: str, entries: Sequence[Any]) -> str:
+    """The daemon's own listing with each project's own state kept current.
+
+    The rows are the daemon's, in its order and its wording: the header row
+    and the row naming each project by its own identity. Each project's state,
+    as that project's own entry words it, stands on its entry as the daemon
+    wrote it: a state the listing already carries is left exactly as the daemon
+    wrote it, and a project whose work moved past that text has its own entry's
+    state written there instead of the old one, so the unfiltered list stays
+    current as work in any project changes. A listing naming no project is left
+    as it is.
+    """
+    rows = [row for row in report_rows(text).split("\n") if row]
+    if not rows:
+        return ""
+    for entry in entries or []:
+        if not isinstance(entry, dict):
+            continue
+        key = entry_project(entry) or ""
+        state = report_state_text(entry)
+        if not key or not state:
+            continue
+        name = _field(entry, ("name", "title")) or ""
+        position = _listing_identity_row(rows, key)
+        if position is None or state in rows[position]:
+            continue
+        follows = position + 1 < len(rows) and _row_indent(
+            rows[position + 1]
+        ) > _row_indent(rows[position])
+        if follows and state in rows[position + 1]:
+            continue
+        if follows:
+            generation = _field(entry, ("generation", "gen")) or ""
+            rows[position + 1] = _listing_state_row(
+                rows[position + 1], state, generation
+            )
+            continue
+        end = _listing_entry_end(rows[position], key, name)
+        if end < 0:
+            continue
+        rows[position] = rows[position][:end].rstrip() + "  " + state
+    return "\n".join(rows)
+
+
 def work_section(
     entries: Sequence[Dict[str, Any]],
     lang: str,
@@ -5216,7 +5326,7 @@ class InteractiveSession:
         # row beneath, so a screen that breaks the text never splits an
         # identity or carries a state beside another project's identity.
         message = report_rows(listing.get("text") or "")
-        self.daemon_listing = message
+        self.remember_daemon_listing(message, entries)
         listed = lists_its_projects(message, entries)
         if message:
             reports.append(("text", message))
@@ -5255,6 +5365,22 @@ class InteractiveSession:
                     reports.append((key, work_report))
             elif report and not listed:
                 reports.append((key, report))
+        newest = self.newest_daemon_listing()
+        if newest is not None:
+            newest_text, newest_entries = newest
+            newest_message = report_rows(newest_text)
+            if newest_message:
+                self.remember_daemon_listing(
+                    newest_text, newest_entries or entries
+                )
+                replaced = False
+                for index, (report_key, _value) in enumerate(reports):
+                    if report_key == "text":
+                        reports[index] = (report_key, newest_message)
+                        replaced = True
+                        break
+                if not replaced:
+                    reports.insert(0, ("text", newest_message))
         return reports, questions, work, has_projects, projects
 
     def project_work_state(
@@ -5320,7 +5446,9 @@ class InteractiveSession:
             listing = self.engine_read(["projects"])
         except EngineError:
             return None
-        self.daemon_listing = report_rows(listing.get("text") or "")
+        self.remember_daemon_listing(
+            listing.get("text") or "", listing.get("projects") or []
+        )
         work: List[Dict[str, Any]] = []
         projects: List[
             Tuple[str, str, List[Dict[str, Any]], Optional[str]]
@@ -5339,7 +5467,41 @@ class InteractiveSession:
             if state is not None:
                 work.extend(state[0])
                 projects.append((key, name or key, state[0], state[1]))
+        newest = self.newest_daemon_listing()
+        if newest is not None:
+            newest_text, newest_entries = newest
+            self.remember_daemon_listing(newest_text, newest_entries)
         return work, projects
+
+    def remember_daemon_listing(
+        self, text: str, entries: Sequence[Any]
+    ) -> None:
+        """Keep the unfiltered list of every project the daemon holds.
+
+        The daemon's own listing is kept as it wrote it, with each project's
+        own state brought up to date from that project's entry as the work
+        moves. A report that carries no listing takes none of the list that is
+        already shown away, so the work area never falls back to the rows of
+        the projects without the list of every project beside them.
+        """
+        message = report_rows(text)
+        if not message:
+            return
+        self.daemon_listing = listing_with_current_states(message, entries)
+
+    def newest_daemon_listing(self) -> Optional[Tuple[str, List[Any]]]:
+        """The newest listing of the projects the daemon holds, if it answers.
+
+        It is read once more after each project's own state has been read, so
+        the unfiltered list states each project's state as it stands at least
+        as new as the work rows beside it, never an older state the work has
+        already moved past.
+        """
+        try:
+            listing = self.engine_read(["projects"])
+        except EngineError:
+            return None
+        return listing.get("text") or "", list(listing.get("projects") or [])
 
     def remember_daemon_messages(
         self, reports: Sequence[Tuple[Any, str]]
@@ -5423,21 +5585,21 @@ class InteractiveSession:
     def project_section_lines(self) -> List[str]:
         """The work area of no project: every project's own state and work.
 
-        The daemon's newest listing of the projects it holds is shown whole,
-        each project on the rows the engine wrote it in with its own identity
-        and its own state as the engine states it, so every project the daemon
-        holds is readable on the screen and none is withheld. Beside that each
-        project states its own work in its own block under its own name: its
-        task in progress, its completed count and last completed task and its
-        queued count and next task. The listing stays in the work area as the
-        work moves; no project's task line is ever placed under another
-        project's name, and no project's rows stand in for another's.
+        The daemon's newest listing of the projects it holds is shown whole
+        and contiguous, each project on the rows the engine wrote it in with
+        its own identity and its own state as the engine states it, closed by
+        its own rule so no per-project row ever reads as part of the list and
+        the list stays readable on the screen as the journal grows. Beside
+        that each project states its own work in its own block under its own
+        name: its task in progress, its completed count and last completed
+        task and its queued count and next task. The listing stays in the work
+        area as the work moves; no project's task line is ever placed under
+        another project's name, and no project's rows stand in for another's.
         """
         lines: List[str] = []
         if self.daemon_listing:
             lines.extend(self.daemon_listing.split("\n"))
-            if self.project_work:
-                lines.append("")
+            lines.append(LISTING_RULE)
         for key, name, entries, stage in self.project_work:
             lines.append(project_label(name, key))
             rows = work_section(entries, self.lang, stage=stage)
@@ -5445,8 +5607,6 @@ class InteractiveSession:
                 rows.append("")
             lines.extend("  " + row if row else "" for row in rows)
         if not self.project_work:
-            if lines:
-                lines.append("")
             lines.extend(work_section(self.work_entries, self.lang))
         return lines
 

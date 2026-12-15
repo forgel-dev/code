@@ -1458,6 +1458,259 @@ class RealTerminalNoProjectTest(RealTerminalCase):
         self.assertEqual(self.process.wait(timeout=10), 0)
 
 
+class RealTerminalNarrowScreenNoProjectTest(RealTerminalCase):
+    """No project on an 80-column real terminal, read as the screen the owner sees.
+
+    The unfiltered list of every project and each project's own block must stay
+    on the rendered screen at once — on the first screen, after the journal
+    grows and after either project's work moves — with each project's own
+    state current in the list as the engine words it.
+    """
+
+    size = (80, 24)
+    project = None
+
+    FIRST = "terminal e2e (terminal-e2e-2d6d2b3d)"
+    SECOND = "terminal e2e second (terminal-e2e-second-1)"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.display = Display(*self.size)
+
+    def read_for(self, seconds: float) -> str:
+        before = len(self.buffer)
+        text = super().read_for(seconds)
+        fresh = self.buffer[before:]
+        if fresh:
+            self.display.write(fresh)
+        return text
+
+    def visible_rows(self):
+        return ["".join(row).rstrip() for row in self.display.rows]
+
+    def blocks(self):
+        rows = self.visible_rows()
+        found = []
+        for label in (self.FIRST, self.SECOND):
+            places = [index for index, row in enumerate(rows) if row == label]
+            self.assertTrue(
+                places,
+                "the screen does not name %r:\n%s" % (label, "\n".join(rows)),
+            )
+            found.append((label, places[-1]))
+        found.sort(key=lambda item: item[1])
+        blocks = {}
+        for position, (label, start) in enumerate(found):
+            end = found[position + 1][1] if position + 1 < len(found) else len(rows)
+            block = rows[start + 1:end]
+            while block and not block[-1].strip():
+                block.pop()
+            blocks[label] = "".join(block)
+        return blocks
+
+    def listing_block(self):
+        rows = self.visible_rows()
+        self.assertIn(
+            "Projects: 2",
+            rows,
+            "the daemon's unfiltered listing is not on the screen:\n%s"
+            % "\n".join(rows),
+        )
+        start = rows.index("Projects: 2")
+        block = []
+        for row in rows[start:]:
+            if not row.strip() or row.startswith(
+                (interactive.LISTING_RULE[0], "┌", "└", "│")
+            ):
+                break
+            block.append(row)
+        following = rows[start + len(block)]
+        self.assertTrue(
+            following.startswith(interactive.LISTING_RULE[0]),
+            "the listing is not closed by its rule:\n%s" % "\n".join(rows),
+        )
+        return block
+
+    def hold_with_listing(self, first_state, second_state, first, second, text=None):
+        return state(
+            [],
+            projects=[
+                {
+                    "id": "terminal-e2e-2d6d2b3d",
+                    "name": "terminal e2e",
+                    "state": first_state,
+                },
+                {
+                    "id": "terminal-e2e-second-1",
+                    "name": "terminal e2e second",
+                    "state": second_state,
+                },
+            ],
+            projects_text=(
+                "Projects: 2\n"
+                "* terminal-e2e-2d6d2b3d  terminal e2e\n"
+                "    gen 1  %s\n"
+                "  terminal-e2e-second-1  terminal e2e second\n"
+                "    gen 1  %s" % (first_state, second_state)
+                if text is None
+                else text
+            ),
+            work={
+                "terminal-e2e-2d6d2b3d": first,
+                "terminal-e2e-second-1": second,
+            },
+            say=[{"text": "the journal grew"}, {"final": {"ok": True}}],
+        )
+
+    def assert_both_presentations(self, first_state, second_state, first_row, second_row):
+        self.assertEqual(
+            self.listing_block(),
+            [
+                "Projects: 2",
+                "* terminal-e2e-2d6d2b3d  terminal e2e",
+                "    gen 1  %s" % first_state,
+                "  terminal-e2e-second-1  terminal e2e second",
+                "    gen 1  %s" % second_state,
+            ],
+        )
+        blocks = self.blocks()
+        self.assertIn(first_row, blocks[self.FIRST])
+        self.assertIn(second_row, blocks[self.SECOND])
+        self.assertNotIn(second_row.split(": ")[-1], blocks[self.FIRST])
+        self.assertNotIn(first_row.split(": ")[-1], blocks[self.SECOND])
+
+    def test_the_listing_and_both_blocks_stay_readable_at_eighty_columns(self) -> None:
+        kite = {"id": "20260101000105_kite-task", "state": "done", "title": "kite"}
+        first = [
+            {"id": "20260101000101_one-task", "state": "done", "title": "one"},
+            kite,
+        ]
+        plover = {
+            "id": "20260101000201_plover-task",
+            "state": "running",
+            "title": "plover",
+        }
+        finch = {"id": "20260101000200_finch-task", "state": "done", "title": "finch"}
+        second = [plover, finch]
+        self.set_state(
+            self.hold_with_listing("task paused", "running the audit", first, second)
+        )
+        self.read_until(
+            lambda shown: "task paused" in shown
+            and "running the audit" in shown
+            and "kite" in shown
+            and "plover" in shown,
+            "the listing and the work of both projects never reached the screen",
+        )
+        self.read_for(0.4)
+        self.assert_both_presentations(
+            "task paused",
+            "running the audit",
+            "completed 2, last: 20260101000105_kite-task kite",
+            "in progress: 20260101000201_plover-task plover",
+        )
+
+        # A request grows the journal above the live area: both presentations
+        # stay readable on the rendered screen.
+        self.send("write it down\r")
+        self.read_until(
+            lambda shown: "the journal grew" in shown,
+            "the journal never grew",
+        )
+        self.read_for(0.4)
+        self.assert_both_presentations(
+            "task paused",
+            "running the audit",
+            "completed 2, last: 20260101000105_kite-task kite",
+            "in progress: 20260101000201_plover-task plover",
+        )
+
+        # The first project's work moves: its own entry in the list and its own
+        # block change while the other project's state and block stay put.
+        moved_first = first + [
+            {"id": "20260101000106_new-task", "state": "done", "title": "new"}
+        ]
+        self.set_state(
+            self.hold_with_listing(
+                "waiting for the review", "running the audit", moved_first, second
+            )
+        )
+        self.read_until(
+            lambda shown: "waiting for the review" in shown and "new" in shown,
+            "the first project's moved state never appeared",
+        )
+        self.read_for(0.4)
+        self.assert_both_presentations(
+            "waiting for the review",
+            "running the audit",
+            "completed 3, last: 20260101000106_new-task new",
+            "in progress: 20260101000201_plover-task plover",
+        )
+
+        # The other project's work moves as well: its own entry and block change
+        # while the first project's stay where they are.
+        heron = {
+            "id": "20260101000202_heron-task",
+            "state": "running",
+            "title": "heron",
+        }
+        self.set_state(
+            self.hold_with_listing(
+                "waiting for the review",
+                "task paused",
+                moved_first,
+                [finch, dict(plover, state="done"), heron],
+            )
+        )
+        self.read_until(
+            lambda shown: "in progress: 20260101000202_heron-task heron" in shown,
+            "the second project's moved work never appeared",
+        )
+        self.read_for(0.4)
+        self.assert_both_presentations(
+            "waiting for the review",
+            "task paused",
+            "completed 3, last: 20260101000106_new-task new",
+            "in progress: 20260101000202_heron-task heron",
+        )
+
+        # One project's state moves past the listing's text: the list on the
+        # rendered screen carries its newest state while the other project's
+        # entry stays unchanged, and both project blocks stay readable.
+        late = self.hold_with_listing(
+            "checking the release",
+            "task paused",
+            moved_first,
+            [finch, dict(plover, state="done"), heron],
+            text=(
+                "Projects: 2\n"
+                "* terminal-e2e-2d6d2b3d  terminal e2e\n"
+                "    gen 1  waiting for the review\n"
+                "  terminal-e2e-second-1  terminal e2e second\n"
+                "    gen 1  task paused"
+            ),
+        )
+        self.set_state(late)
+        self.read_until(
+            lambda shown: "checking the release" in shown,
+            "the newest state of one project never appeared in the list",
+        )
+        self.read_for(0.4)
+        self.assert_both_presentations(
+            "checking the release",
+            "task paused",
+            "completed 3, last: 20260101000106_new-task new",
+            "in progress: 20260101000202_heron-task heron",
+        )
+
+        self.send("\x04")
+        self.read_until(
+            lambda _shown: self.process.poll() is not None,
+            "the session never ended",
+        )
+        self.assertEqual(self.process.wait(timeout=10), 0)
+
+
 class RealTerminalScreenNoProjectTest(RealTerminalCase):
     """No project on a real terminal, read as the screen the owner sees.
 
@@ -1655,9 +1908,16 @@ class RealTerminalScreenNoProjectTest(RealTerminalCase):
         start = rows.index("Projects: 2")
         block = []
         for row in rows[start:]:
-            if not row.strip():
+            if not row.strip() or row.startswith(
+                (interactive.LISTING_RULE[0], "┌", "└", "│")
+            ):
                 break
             block.append(row)
+        following = rows[start + len(block)]
+        self.assertTrue(
+            following.startswith(interactive.LISTING_RULE[0]),
+            "the listing is not closed by its rule:\n%s" % "\n".join(rows),
+        )
         return block
 
     def test_the_unfiltered_listing_and_both_projects_work_stay_on_screen(

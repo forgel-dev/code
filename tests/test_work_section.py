@@ -500,7 +500,7 @@ class OpeningScreenTest(SectionCase):
                 "    gen 1  task paused",
                 "  beta-1  beta",
                 "    gen 1  running the audit",
-                "",
+                interactive.LISTING_RULE,
                 "acme (acme-1)",
                 "  queued 1, next: a-1 acme entry point",
                 "",
@@ -538,13 +538,140 @@ class OpeningScreenTest(SectionCase):
                 "    gen 1  waiting for the review",
                 "  beta-1  beta",
                 "    gen 1  running the audit",
-                "",
+                interactive.LISTING_RULE,
                 "acme (acme-1)",
                 "  in progress: a-1 acme entry point",
                 "",
                 "beta (beta-1)",
                 "  queued 1, next: b-1 beta entry point",
                 "",
+            ],
+        )
+
+    def test_a_one_line_listing_entry_keeps_its_state_current(self) -> None:
+        listed = (
+            "Projects: 2\n"
+            "* acme-1  acme  task paused\n"
+            "* beta-1  beta  task paused"
+        )
+        updated = interactive.listing_with_current_states(
+            listed,
+            [
+                {"id": "acme-1", "name": "acme", "state": "running the audit"},
+                {"id": "beta-1", "name": "beta", "state": "task paused"},
+            ],
+        )
+        self.assertEqual(
+            updated.split("\n"),
+            [
+                "Projects: 2",
+                "* acme-1  acme  running the audit",
+                "* beta-1  beta  task paused",
+            ],
+        )
+
+    def test_the_listing_keeps_each_projects_state_current_and_stays(self) -> None:
+        def snapshot(acme_state, beta_state, text=None):
+            return {
+                "": {
+                    "ok": True,
+                    "kind": "projects",
+                    "text": (
+                        "Projects: 2\n"
+                        "* acme-1  acme\n"
+                        "    gen 1  task paused\n"
+                        "  beta-1  beta\n"
+                        "    gen 1  task paused"
+                        if text is None
+                        else text
+                    ),
+                    "projects": [
+                        {
+                            "id": "acme-1",
+                            "name": "acme",
+                            "generation": 2,
+                            "state": acme_state,
+                        },
+                        {
+                            "id": "beta-1",
+                            "name": "beta",
+                            "generation": 1,
+                            "state": beta_state,
+                        },
+                    ],
+                },
+                "acme-1": state(
+                    [{"id": "a-1", "state": "pending", "title": "acme entry point"}]
+                ),
+                "beta-1": state(
+                    [{"id": "b-1", "state": "pending", "title": "beta entry point"}]
+                ),
+            }
+
+        expected = [
+            "Projects: 2",
+            "* acme-1  acme",
+            "    gen 2  running the audit",
+            "  beta-1  beta",
+            "    gen 1  task paused",
+        ]
+        self.set_state(snapshot("running the audit", "task paused"))
+        self.open(project=None)
+        # The listing the daemon wrote carries each project's own state as that
+        # project's entry states it, beside each project's own work block.
+        self.assertEqual(self.session.section[:5], expected)
+        self.assertIn("acme (acme-1)", self.session.section)
+        self.assertIn("beta (beta-1)", self.session.section)
+        shown = self.screen.text()
+        for row in expected + ["acme (acme-1)", "beta (beta-1)"]:
+            self.assertIn(row, shown)
+
+        # One project's work moves while the listing's text still says the old
+        # state: its own entry's state appears in the list and its own block,
+        # while the other project's entry and block stay where they were.
+        moved = snapshot("waiting for the review", "task paused")
+        moved["acme-1"] = state(
+            [{"id": "a-1", "state": "running", "title": "acme entry point"}]
+        )
+        self.set_state(moved)
+        self.read()
+        self.assertEqual(
+            self.session.section[:5],
+            [
+                "Projects: 2",
+                "* acme-1  acme",
+                "    gen 2  waiting for the review",
+                "  beta-1  beta",
+                "    gen 1  task paused",
+            ],
+        )
+        self.assertIn("in progress: a-1 acme entry point", "\n".join(self.session.section))
+        self.assertIn("beta (beta-1)", self.session.section)
+        shown = self.screen.text()
+        for row in (
+            "Projects: 2",
+            "* acme-1  acme",
+            "    gen 2  waiting for the review",
+            "  beta-1  beta",
+            "    gen 1  task paused",
+            "acme (acme-1)",
+            "beta (beta-1)",
+        ):
+            self.assertIn(row, shown)
+
+        # A report that carries no listing takes none of the list away.
+        silent = snapshot("waiting for the review", "task paused", text="")
+        silent[""] = {"ok": True, "kind": "projects", "text": "", "projects": []}
+        self.set_state(silent)
+        self.read()
+        self.assertEqual(
+            self.session.section[:5],
+            [
+                "Projects: 2",
+                "* acme-1  acme",
+                "    gen 2  waiting for the review",
+                "  beta-1  beta",
+                "    gen 1  task paused",
             ],
         )
 
