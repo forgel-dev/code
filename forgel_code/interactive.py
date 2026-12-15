@@ -3563,6 +3563,59 @@ def _listing_identity_row(rows: Sequence[str], key: str) -> Optional[int]:
     return None
 
 
+def _names_any_project(row: str, keys: Sequence[str]) -> bool:
+    """Whether ``row`` names any project of the listing by its own key."""
+    return any(_key_span(row, key) >= 0 for key in keys if key)
+
+
+def _listing_state_row(
+    row: str, state: str, generation: str
+) -> str:
+    """The state row of one project, in the wording its own entry gives."""
+    indent = row[: _row_indent(row)] or "    "
+    head = ""
+    stripped = row.lstrip(" ")
+    if stripped.startswith("gen "):
+        head, separator, _tail = stripped.partition("  ")
+        if not separator:
+            head = ""
+    if generation:
+        head = "gen %s" % generation
+    if head:
+        return "%s%s  %s" % (indent, head, state)
+    return "%s%s" % (indent, state)
+
+
+def _listing_state_text(row: str) -> str:
+    """The state one listing row words, without its identity and generation."""
+    stripped = row.strip()
+    if stripped.startswith("gen "):
+        _head, separator, tail = stripped.partition("  ")
+        if separator:
+            return tail.strip()
+    return stripped
+
+
+def _listing_state_follows(
+    rows: Sequence[str], position: int, keys: Sequence[str]
+) -> bool:
+    """Whether the row after an identity row is that entry's own state row."""
+    if position + 1 >= len(rows):
+        return False
+    current, following = rows[position], rows[position + 1]
+    if following.lstrip().startswith("Projects:"):
+        return False
+    if _names_any_project(following, keys):
+        # A row naming another project is that project's own entry, not a state
+        # row of this one, however it is indented.
+        return False
+    if _row_indent(following) > _row_indent(current):
+        return True
+    # A daemon that writes its state rows at the identity's own indent still
+    # writes them as state rows, marked by their generation.
+    return following.lstrip().startswith("gen ")
+
+
 def _listing_entry_end(row: str, key: str, name: str) -> int:
     """Where the identity and name of one listing entry end on its row."""
     start = _key_span(row, key)
@@ -3578,18 +3631,6 @@ def _listing_entry_end(row: str, key: str, name: str) -> int:
     return end
 
 
-def _listing_state_row(row: str, state: str, generation: str) -> str:
-    """The state row of one project, in the wording its own entry gives."""
-    if generation:
-        return "    gen %s  %s" % (generation, state)
-    stripped = row.lstrip(" ")
-    if stripped.startswith("gen "):
-        head, separator, _tail = stripped.partition("  ")
-        if separator:
-            return row[: _row_indent(row)] + head + "  " + state
-    return "    " + state
-
-
 def listing_with_current_states(text: str, entries: Sequence[Any]) -> str:
     """The daemon's own listing with each project's own state kept current.
 
@@ -3599,12 +3640,20 @@ def listing_with_current_states(text: str, entries: Sequence[Any]) -> str:
     wrote it: a state the listing already carries is left exactly as the daemon
     wrote it, and a project whose work moved past that text has its own entry's
     state written there instead of the old one, so the unfiltered list stays
-    current as work in any project changes. A listing naming no project is left
-    as it is.
+    current as work in any project changes. A state row of one entry is never
+    another project's identity row, and a state is compared as the whole
+    wording it is, so a shorter new wording is not mistaken for the longer old
+    one. A listing naming no project is left as it is.
     """
     rows = [row for row in report_rows(text).split("\n") if row]
     if not rows:
         return ""
+    keys = [
+        entry_project(entry) or ""
+        for entry in entries or []
+        if isinstance(entry, dict)
+    ]
+    keys = [key for key in keys if key]
     for entry in entries or []:
         if not isinstance(entry, dict):
             continue
@@ -3614,21 +3663,18 @@ def listing_with_current_states(text: str, entries: Sequence[Any]) -> str:
             continue
         name = _field(entry, ("name", "title")) or ""
         position = _listing_identity_row(rows, key)
-        if position is None or state in rows[position]:
+        if position is None:
             continue
-        follows = position + 1 < len(rows) and _row_indent(
-            rows[position + 1]
-        ) > _row_indent(rows[position])
-        if follows and state in rows[position + 1]:
-            continue
-        if follows:
-            generation = _field(entry, ("generation", "gen")) or ""
+        generation = _field(entry, ("generation", "gen")) or ""
+        if _listing_state_follows(rows, position, keys):
+            if _listing_state_text(rows[position + 1]) == state:
+                continue
             rows[position + 1] = _listing_state_row(
                 rows[position + 1], state, generation
             )
             continue
         end = _listing_entry_end(rows[position], key, name)
-        if end < 0:
+        if end < 0 or rows[position][end:].strip() == state:
             continue
         rows[position] = rows[position][:end].rstrip() + "  " + state
     return "\n".join(rows)

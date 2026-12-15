@@ -1742,6 +1742,19 @@ class RealTerminalScreenNoProjectTest(RealTerminalCase):
     def visible_rows(self):
         return ["".join(row).rstrip() for row in self.display.rows]
 
+    def visible_until(self, predicate, description: str, timeout: float = 30.0):
+        """The visible rows once ``predicate`` holds on the rendered screen."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            self.read_for(0.1)
+            rows = self.visible_rows()
+            if predicate(rows):
+                return rows
+        raise AssertionError(
+            "%s\nThe screen shows:\n%s"
+            % (description, "\n".join(self.visible_rows()))
+        )
+
     def blocks(self):
         """The visible rows of each project's own block in the work area."""
         rows = self.visible_rows()
@@ -1897,14 +1910,11 @@ class RealTerminalScreenNoProjectTest(RealTerminalCase):
             say=[{"text": "the journal grew"}, {"final": {"ok": True}}],
         )
 
-    def listing_block(self):
+    def listing_rows(self):
+        """The rows of the listing block on the screen, or none when absent."""
         rows = self.visible_rows()
-        self.assertIn(
-            "Projects: 2",
-            rows,
-            "the daemon's unfiltered listing is not on the screen:\n%s"
-            % "\n".join(rows),
-        )
+        if "Projects: 2" not in rows:
+            return []
         start = rows.index("Projects: 2")
         block = []
         for row in rows[start:]:
@@ -1913,7 +1923,18 @@ class RealTerminalScreenNoProjectTest(RealTerminalCase):
             ):
                 break
             block.append(row)
-        following = rows[start + len(block)]
+        return block
+
+    def listing_block(self):
+        rows = self.visible_rows()
+        self.assertIn(
+            "Projects: 2",
+            rows,
+            "the daemon's unfiltered listing is not on the screen:\n%s"
+            % "\n".join(rows),
+        )
+        block = self.listing_rows()
+        following = rows[rows.index("Projects: 2") + len(block)]
         self.assertTrue(
             following.startswith(interactive.LISTING_RULE[0]),
             "the listing is not closed by its rule:\n%s" % "\n".join(rows),
@@ -2066,6 +2087,162 @@ class RealTerminalScreenNoProjectTest(RealTerminalCase):
             blocks[self.SECOND],
         )
         self.assertNotIn("new-task", blocks[self.SECOND])
+
+        self.send("\x04")
+        self.read_until(
+            lambda _shown: self.process.poll() is not None,
+            "the session never ended",
+        )
+        self.assertEqual(self.process.wait(timeout=10), 0)
+
+    def test_the_listing_stays_visible_after_the_journal_exceeds_the_viewport(
+        self,
+    ) -> None:
+        paused = {
+            "id": "20260101000100_paused-task",
+            "state": "paused",
+            "title": "paused",
+        }
+        live = {
+            "id": "20260101000201_live-task",
+            "state": "running",
+            "title": "live work",
+        }
+        finish = {
+            "id": "20260101000200_finish-task",
+            "state": "done",
+            "title": "finish work",
+        }
+        first = [paused]
+        second = [live, finish]
+
+        def held(first_state, second_state, first_tasks, second_tasks, answer):
+            value = self.hold_with_listing(
+                first_state, second_state, first_tasks, second_tasks
+            )
+            value["say"] = [{"text": answer}, {"final": {"ok": True}}]
+            return value
+
+        self.set_state(
+            held("task paused", "working on the release", first, second, "answer 0")
+        )
+        self.read_until(
+            lambda shown: "task paused" in shown
+            and "working on the release" in shown,
+            "the listing never reached the screen",
+        )
+        # Accumulate enough journal lines above the work area that the journal
+        # outgrows the 30-row viewport many times over.
+        for index in range(1, 12):
+            self.set_state(
+                held(
+                    "task paused",
+                    "working on the release %d" % index,
+                    first,
+                    second,
+                    "answer %d" % index,
+                )
+            )
+            self.send("write it down %d\r" % index)
+            self.read_until(
+                lambda shown, text="answer %d" % index: text in shown,
+                "the answer %d never reached the screen" % index,
+            )
+            self.read_for(0.2)
+        self.visible_until(
+            lambda rows: any("working on the release 11" in row for row in rows)
+            and "Projects: 2" in rows,
+            "the last state never reached the rendered screen",
+        )
+        self.assertGreater(
+            len([row for row in self.display.history if row.strip()]),
+            30,
+            "the journal did not outgrow the viewport",
+        )
+        expected = [
+            "Projects: 2",
+            "* terminal-e2e-2d6d2b3d  terminal e2e",
+            "    gen 1  task paused",
+            "  terminal-e2e-second-1  terminal e2e second",
+            "    gen 1  working on the release 11",
+        ]
+        # On the judged screen the listing block, both projects' own rows and
+        # the input window all stand visible at the same moment.
+        self.assertEqual(self.listing_block(), expected)
+        rows = self.visible_rows()
+        self.assertIn(self.FIRST, rows)
+        self.assertIn(self.SECOND, rows)
+        self.assertTrue(
+            any(row.startswith("┌") for row in rows),
+            "the input window is not on the judged screen:\n%s" % "\n".join(rows),
+        )
+        blocks = self.blocks()
+        self.assertIn(
+            "in progress: 20260101000201_live-task live work", blocks[self.SECOND]
+        )
+
+        # One project's state moves on from the wording the listing still
+        # carries: the entry on the rendered screen states the state the engine
+        # holds for it while the other project's entry stays as it was.
+        stale = (
+            "Projects: 2\n"
+            "* terminal-e2e-2d6d2b3d  terminal e2e\n"
+            "    gen 1  task paused\n"
+            "  terminal-e2e-second-1  terminal e2e second\n"
+            "    gen 1  working on the release 11"
+        )
+        moved = held(
+            "waiting for the review",
+            "working on the release 11",
+            first,
+            second,
+            "answer 11",
+        )
+        moved["projects_text"] = stale
+        self.set_state(moved)
+        expected[2] = "    gen 1  waiting for the review"
+        self.visible_until(
+            lambda rows: self.listing_rows() == expected
+            and self.FIRST in rows
+            and self.SECOND in rows
+            and any(row.startswith("┌") for row in rows),
+            "the moved state never reached the listing on the rendered screen",
+        )
+
+        # The other project's work moves as well: its own state shows in the
+        # listing and its own block, while the first project's stay in place.
+        hers = {
+            "id": "20260101000202_heron-task",
+            "state": "running",
+            "title": "heron",
+        }
+        both = held(
+            "waiting for the review",
+            "task paused",
+            first,
+            [finish, dict(live, state="done"), hers],
+            "answer 12",
+        )
+        both["projects_text"] = (
+            "Projects: 2\n"
+            "* terminal-e2e-2d6d2b3d  terminal e2e\n"
+            "    gen 1  waiting for the review\n"
+            "  terminal-e2e-second-1  terminal e2e second\n"
+            "    gen 1  working on the release 11"
+        )
+        self.set_state(both)
+        expected[4] = "    gen 1  task paused"
+        self.visible_until(
+            lambda rows: self.listing_rows() == expected
+            and self.FIRST in rows
+            and self.SECOND in rows
+            and any(row.startswith("┌") for row in rows),
+            "the other project's moved work never reached the rendered screen",
+        )
+        blocks = self.blocks()
+        self.assertIn(
+            "in progress: 20260101000202_heron-task heron", blocks[self.SECOND]
+        )
 
         self.send("\x04")
         self.read_until(

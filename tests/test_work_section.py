@@ -570,6 +570,56 @@ class OpeningScreenTest(SectionCase):
             ],
         )
 
+    def test_a_one_line_listing_with_indented_entries_keeps_both_identities(
+        self,
+    ) -> None:
+        listed = (
+            "Projects: 2\n"
+            "* acme-1  acme  task paused\n"
+            "  beta-1  beta  task paused"
+        )
+        updated = interactive.listing_with_current_states(
+            listed,
+            [
+                {"id": "acme-1", "name": "acme", "state": "running the audit"},
+                {"id": "beta-1", "name": "beta", "state": "waiting for the review"},
+            ],
+        )
+        self.assertEqual(
+            updated.split("\n"),
+            [
+                "Projects: 2",
+                "* acme-1  acme  running the audit",
+                "  beta-1  beta  waiting for the review",
+            ],
+        )
+
+    def test_a_shorter_state_replaces_the_longer_wording_it_moved_past(self) -> None:
+        listed = (
+            "Projects: 2\n"
+            "* acme-1  acme\n"
+            "    gen 1  task paused\n"
+            "  beta-1  beta\n"
+            "    gen 1  working on the release"
+        )
+        updated = interactive.listing_with_current_states(
+            listed,
+            [
+                {"id": "acme-1", "name": "acme", "state": "paused"},
+                {"id": "beta-1", "name": "beta", "state": "release"},
+            ],
+        )
+        self.assertEqual(
+            updated.split("\n"),
+            [
+                "Projects: 2",
+                "* acme-1  acme",
+                "    gen 1  paused",
+                "  beta-1  beta",
+                "    gen 1  release",
+            ],
+        )
+
     def test_the_listing_keeps_each_projects_state_current_and_stays(self) -> None:
         def snapshot(acme_state, beta_state, text=None):
             return {
