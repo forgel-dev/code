@@ -6,7 +6,7 @@
 - Release train: `20261214184720470682_deliver-live-uninterrupted-visibility-of-release`
 - Preset: python
 - Version files: none
-- GitHub release: pending
+- GitHub release: https://github.com/forgel-dev/code/releases/tag/v0.10.0
 
 ## Tasks
 
