@@ -1851,6 +1851,18 @@ MESSAGES = {
         "fr": "état : l'agent travaille, la réponse arrive au fil de l'écriture",
         "es": "estado: el agente trabaja, la respuesta llega mientras se escribe",
     },
+    "indicator_generic": {
+        "en": "current action: working on the request",
+        "ru": "текущее действие: работа над запросом",
+        "fr": "action en cours : traitement de la demande",
+        "es": "acción actual: procesando la solicitud",
+    },
+    "indicator_action": {
+        "en": "current action: %s",
+        "ru": "текущее действие: %s",
+        "fr": "action en cours : %s",
+        "es": "acción actual: %s",
+    },
     "state_queued": {
         "en": "state: %d more message(s) accepted, waiting for the engine",
         "ru": "состояние: принято ещё запросов: %d, ждём движок",
@@ -2859,6 +2871,8 @@ SCREEN_WORDS = (
     "question_hint",
     "question_hint_multiple",
     "suggest_none",
+    "indicator_generic",
+    "indicator_action",
 )
 
 
@@ -3074,6 +3088,20 @@ def task_key(entry: Dict[str, Any]) -> str:
         or _field(entry, ("title", "name", "summary"))
         or ""
     )
+
+
+def indicator_action_text(data: Dict[str, Any]) -> str:
+    """The current action as the engine reported it: its name and its target.
+
+    Nothing is invented: an action report that names neither an action nor a
+    target names no action the indicator may show, and the indicator keeps the
+    last one the engine did report — or the clear in-progress label before any.
+    """
+    parts = [
+        str(data.get(field) or "").strip()
+        for field in ("name", "target")
+    ]
+    return " ".join(part for part in parts if part)
 
 
 def entry_project(entry: Any) -> Optional[str]:
@@ -3441,6 +3469,11 @@ class InteractiveSession:
         # when the work ends, and they are cleared when the next work starts.
         self.running_task: Optional[str] = None
         self.work_outcome: Optional[str] = None
+        # Whether a request is in flight and the concrete action the engine
+        # reported for it last. While a request runs the indicator stays on the
+        # screen; it is removed as soon as the turn ends.
+        self.indicator_on = False
+        self.indicator_action: Optional[str] = None
         # The state-read failure stated last, so one outage is stated once
         # instead of on every read.
         self.state_failure: Optional[str] = None
@@ -4520,6 +4553,43 @@ class InteractiveSession:
         if self.queued:
             return _message("state_queued", self.lang) % len(self.queued)
         return _message("state_idle", self.lang)
+
+    def sync_indicator(self) -> bool:
+        """Compose the in-flight indicator for the request in flight.
+
+        No request in flight removes the indicator; a request whose concrete
+        action has not been reported yet shows the clear in-progress label.
+        """
+        wanted = (
+            None if not self.indicator_on else (self.indicator_action or "")
+        )
+        return self.composition.set_indicator(wanted)
+
+    def begin_indicator(self) -> None:
+        """Show the indicator from the moment a request is in flight."""
+        with self.paint_lock:
+            self.indicator_on = True
+            self.indicator_action = None
+            self.sync_indicator()
+
+    def update_indicator(self, action: str) -> None:
+        """Name the concrete action the engine reported for the request."""
+        if not action:
+            return
+        with self.paint_lock:
+            if not self.indicator_on:
+                return
+            if action == self.indicator_action:
+                return
+            self.indicator_action = action
+            self.sync_indicator()
+
+    def clear_indicator(self) -> None:
+        """Remove the indicator as soon as the request ends."""
+        with self.paint_lock:
+            self.indicator_on = False
+            self.indicator_action = None
+            self.sync_indicator()
 
     def sync_work(self) -> bool:
         """Redraw the work state from the engine state and the current work.
@@ -5631,6 +5701,7 @@ class InteractiveSession:
     def speak(self, text: str) -> None:
         """Send one free-form request; the answer is shown as it arrives."""
         self.active = True
+        self.begin_indicator()
         self.running_task = None
         self.work_outcome = None
         earlier = list(self.composition.blocks)
@@ -5641,6 +5712,7 @@ class InteractiveSession:
         state = self.settle(self.answer(request))
         self.finish_actions()
         self.composition.finish(state)
+        self.clear_indicator()
         self.settle_section(state)
         self.active = False
         self.settle_questions()
@@ -5726,7 +5798,11 @@ class InteractiveSession:
                 redact(str(event.data.get("text") or "")), self.message_source(event)
             )
         elif event.kind == stream.ACTION:
-            self.composition.report_action(self.action_text(event))
+            data = self.action_text(event)
+            self.composition.report_action(data)
+            action = indicator_action_text(data)
+            if action:
+                self.update_indicator(action)
         elif event.kind == stream.PROPOSAL:
             self.offer_proposal(event.data)
             return
@@ -5881,6 +5957,7 @@ class InteractiveSession:
             # The request is running from this moment, even before its thread
             # has begun, so no observer mistakes the session for idle.
             self.active = True
+            self.begin_indicator()
             self.worker_thread = threading.Thread(
                 target=self.work, args=(intent,), daemon=True
             )
@@ -5902,12 +5979,14 @@ class InteractiveSession:
             # as working on a request that is over, and leaving it is never
             # held open by it.
             self.active = False
+            self.clear_indicator()
             raise
 
     def _work(self, intent: Dict[str, Any]) -> None:
         """Carry one accepted request out to its end."""
         self._use_language(str(intent.get("lang") or self.lang))
         self.active = True
+        self.begin_indicator()
         self.forget_proposal()
         # A question still waiting for the owner keeps its place while the next
         # request starts: the owner may be answering it as that request is sent,
@@ -5958,6 +6037,7 @@ class InteractiveSession:
         self.finish_actions()
         self.composition.finish(state)
         self.keep()
+        self.clear_indicator()
         self.active = False
         self.forget_proposal()
         # A question the owner never answered keeps its place and keeps waiting;

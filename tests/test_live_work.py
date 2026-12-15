@@ -430,9 +430,16 @@ class LiveCase(unittest.TestCase):
         index = top - 1
         section_rows = []
         # The work area keeps its two rows, a part it has nothing to say about
-        # leaving its row empty, so a row of it may be blank.
+        # leaving its row empty, so a row of it may be blank. The in-flight
+        # indicator is a live row as well and belongs to neither the journal
+        # nor the section.
         while index >= 0 and (
-            rows[index] == "" or rows[index].startswith(SECTION_PREFIXES)
+            rows[index] == ""
+            or rows[index].startswith(SECTION_PREFIXES)
+            or (
+                rows[index].startswith(screen.INDICATOR_MARKER + " ")
+                and "current action:" in rows[index]
+            )
         ):
             if rows[index].startswith(SECTION_PREFIXES):
                 section_rows.insert(0, rows[index])

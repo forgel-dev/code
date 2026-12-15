@@ -84,6 +84,10 @@ ACTION_MARKER = "•"
 # from the ordinary dialog text and from an action entry.
 ACTIVITY_MARKER = "▸"
 
+# What the in-flight indicator opens with, so it reads apart from the
+# working-state section and from a reported activity entry.
+INDICATOR_MARKER = "…"
+
 # What a message that carries the project it belongs to is written with: the
 # name of that project before the message, so a session showing the messages of
 # every project states which project reported each of them.
@@ -656,6 +660,11 @@ class Composition:
         # above the input line so its own rows change without a line being
         # added.
         self.section: List[str] = []
+        # The in-flight indicator: ``None`` when no request is in flight, the
+        # empty string before a concrete action is reported, and the reported
+        # action while one is. It is drawn in place as one row, so its updates
+        # replace its text without adding a row or moving anything below it.
+        self.indicator: Optional[str] = None
         # The question the agent is waiting to hear about: its questions, the
         # option the owner picked and the answer being typed. It is drawn in
         # place as well, because the highlight and the checkboxes change with
@@ -808,6 +817,20 @@ class Composition:
         if wanted == self.section:
             return False
         self.section = wanted
+        self.touch()
+        return True
+
+    def set_indicator(self, action: Optional[str]) -> bool:
+        """Show ``action`` as the request in flight; ``False`` when unchanged.
+
+        ``None`` states that no request is in flight, so the indicator leaves
+        the screen; the empty string states a request is in flight before any
+        concrete action has been reported, so the clear in-progress label is
+        shown until one is.
+        """
+        if action == self.indicator:
+            return False
+        self.indicator = action
         self.touch()
         return True
 
@@ -1176,6 +1199,22 @@ class Composition:
             rows.extend([""] * (MAX_SECTION_ROWS - len(rows)))
         return rows
 
+    def indicator_lines(self, width: int) -> List[str]:
+        """The request in flight as the one row naming its current action.
+
+        The row is shortened to the display rather than wrapped, so the
+        indicator always keeps its own single row and an update replaces its
+        text in place without pushing anything on the screen.
+        """
+        if self.indicator is None:
+            return []
+        if self.indicator:
+            text = self.labels["indicator_action"] % self.indicator
+        else:
+            text = self.labels["indicator_generic"]
+        row = shorten(INDICATOR_MARKER + " " + text, width)
+        return [region_styled(row, WORK_REGION, self.coloured())]
+
     def question_lines(self, width: int) -> List[str]:
         """The question waiting for the owner, as the screen draws it.
 
@@ -1386,6 +1425,7 @@ class Composition:
             state = state[-MAX_STATE_ROWS:]
         head.extend(state)
         head.extend(self.section_lines(width))
+        head.extend(self.indicator_lines(width))
         head.extend(self.question_lines(width))
         head.extend(self.suggestion_lines(width))
         rows = MAX_INPUT_ROWS + 2
@@ -1921,37 +1961,49 @@ class ScreenPainter:
             self.identity_written = True
             self.pending = "\n".join(self.identity) + "\n" + self.pending
         section = composition.section_lines(width)
+        indicator = composition.indicator_lines(width)
         question = composition.question_lines(width)
         suggestions = composition.suggestion_lines(width)
-        # The input window is drawn whole; the section, the question and the
-        # commands offered after a slash keep the rows the display has left
-        # above it, so the frame around the text is never cut. The question comes
-        # before the section: it is what the keyboard is acting on, and the
-        # commands offered stand nearest the input window they belong to. The
-        # state of the work is written into the journal where it changed and
-        # never drawn again beside itself, so a row of it that already says what
-        # it says is not written a second time.
+        # The input window is drawn whole; the section, the in-flight
+        # indicator, the question and the commands offered after a slash keep
+        # the rows the display has left above it, so the frame around the text
+        # is never cut. The question comes before the indicator and the section:
+        # it is what the keyboard is acting on, the indicator persists for the
+        # whole request and the commands offered stand nearest the input window
+        # they belong to. The state of the work is written into the journal
+        # where it changed and never drawn again beside itself, so a row of it
+        # that already says what it says is not written a second time.
         limit = max(0, height - 1)
         room = max(0, limit - INPUT_MIN_ROWS)
         if len(question) > room:
             question = question[:room]
-        if len(section) > max(0, room - len(question)):
-            section = section[:max(0, room - len(question))]
-        rest = max(0, room - len(question) - len(section))
+        if len(indicator) > max(0, room - len(question)):
+            indicator = indicator[:max(0, room - len(question))]
+        if len(section) > max(0, room - len(question) - len(indicator)):
+            section = section[:max(0, room - len(question) - len(indicator))]
+        rest = max(0, room - len(question) - len(indicator) - len(section))
         if len(suggestions) > rest:
             suggestions = suggestions[:rest]
         rows = max(
             0,
             min(
                 MAX_INPUT_ROWS + 2,
-                limit - len(section) - len(question) - len(suggestions),
+                limit
+                - len(section)
+                - len(indicator)
+                - len(question)
+                - len(suggestions),
             ),
         )
         region, place = composition.input_lines(width, text, prompt, caret, rows)
-        last = len(section)
-        region = section + question + suggestions + region
+        last = len(section) + len(indicator)
+        region = section + indicator + question + suggestions + region
         place = (
-            len(section) + len(question) + len(suggestions) + place[0],
+            len(section)
+            + len(indicator)
+            + len(question)
+            + len(suggestions)
+            + place[0],
             place[1],
         )
         if (
