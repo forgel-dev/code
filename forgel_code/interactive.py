@@ -3786,6 +3786,10 @@ class InteractiveSession:
         # entries and nothing is repeated while the report stays the same.
         self.activity_tasks: Dict[str, Dict[str, Dict[str, str]]] = {}
         self.activity_stages: Dict[str, Optional[str]] = {}
+        # The release stage each project last reported, read on that project's
+        # own key with no project set, so every project's state follows its own
+        # release and no project's stage stands in for another's.
+        self.project_stages: Dict[str, Optional[str]] = {}
         # The task the session watched as in progress while a request ran, and
         # the outcome that request reached. They are what the section settles on
         # when the work ends, and they are cleared when the next work starts.
@@ -4137,6 +4141,7 @@ class InteractiveSession:
         self.release_stage = None
         self.activity_tasks = {}
         self.activity_stages = {}
+        self.project_stages = {}
         self.running_task = None
         self.work_outcome = None
         self.section = [""] * MAX_SECTION_ROWS
@@ -5037,24 +5042,30 @@ class InteractiveSession:
                 self.forget_daemon_messages()
             else:
                 # With no project set the daemon reports every project it
-                # holds, whatever project its work belongs to.
+                # holds, whatever project its work belongs to. When it holds
+                # projects, each project's own state is read on its own key and
+                # nothing is read on the engine's active project instead.
                 daemon = self.read_daemon_state()
+                has_projects = False
                 if daemon is None:
                     # A report the engine could not give keeps the questions it
                     # last named, so nothing it reported is dropped.
                     found |= self.daemon_question_keys
                 else:
-                    reports, questions, daemon_work = daemon
+                    reports, questions, daemon_work, has_projects = daemon
                     self.remember_daemon_messages(reports)
                     self.daemon_question_keys = set(questions)
                     found |= questions
-                try:
-                    tasks = self.engine_read(self.command("tasks"))
-                    status = self.engine_read(self.command("status"))
-                except EngineError:
-                    if not reports:
-                        raise
+                if has_projects:
                     tasks, status = None, None
+                else:
+                    try:
+                        tasks = self.engine_read(self.command("tasks"))
+                        status = self.engine_read(self.command("status"))
+                    except EngineError:
+                        if not reports:
+                            raise
+                        tasks, status = None, None
             found |= self.collect_questions(tasks, self.project)
             found |= self.collect_questions(status, self.project)
             session = self.read_session_state()
@@ -5134,23 +5145,22 @@ class InteractiveSession:
 
     def read_daemon_state(
         self,
-    ) -> Optional[Tuple[List[Tuple[Any, str]], set, List[Dict[str, Any]]]]:
+    ) -> Optional[
+        Tuple[List[Tuple[Any, str]], set, List[Dict[str, Any]], bool]
+    ]:
         """Read what the daemon reports about every project, with none set.
 
-        The daemon names every project it holds together with the state each
-        of them is in, so the session shows that list as the daemon reported
-        it, each project named by its own key and ending with its own state,
-        and none of them taken for its own. The work of each project is read
-        on that project's own key, so no project's state stands in for another's
-        and the work area can show all of them unfiltered without attributing
-        any of it to a project of this session. A report that only names its
-        projects shows the work read for each of them, and a listing that
-        already states every project is not shown twice. Every message keeps
-        the project it belongs to, so a change of one project's work appears
-        while the other projects' messages stay where they are. A question the
-        daemon waits for is shown as well, and an engine that cannot answer
-        reports nothing at all rather than emptying what the session already
-        showed.
+        The daemon names every project it holds; the state each project is in
+        is that project's own state, read on its own key, so no project's state
+        stands in for another's, no project's work is hidden behind the
+        listing's own summary, and the work area shows all of them unfiltered
+        without attributing any of it to a project of this session. The
+        daemon's own listing is shown once with the rows it wrote it in, and
+        each project's own work keeps its own place so a change of one
+        project's work appears while the other projects' messages stay where
+        they are. A question the daemon waits for is shown as well, and an
+        engine that cannot answer reports nothing at all rather than emptying
+        what the session already showed.
         """
         try:
             listing = self.engine_read(["projects"])
@@ -5161,18 +5171,18 @@ class InteractiveSession:
         work: List[Dict[str, Any]] = []
         entries = list(listing.get("projects") or [])
         # The report keeps the rows the daemon wrote it in: each project stands
-        # whole on the row naming it by its own key, with its own work on the
+        # whole on the row naming it by its own key, with its own state on the
         # row beneath, so a screen that breaks the text never splits an
-        # identity or carries a state beside another project's identity — and
-        # a listing that already states every project is not repeated as one
-        # row per project below itself.
+        # identity or carries a state beside another project's identity.
         message = report_rows(listing.get("text") or "")
         listed = lists_its_projects(message, entries)
         if message:
             reports.append(("text", message))
+        has_projects = False
         for position, entry in enumerate(entries):
             if not entry:
                 continue
+            has_projects = True
             held, name, report = "", "", ""
             if isinstance(entry, dict):
                 questions |= self.collect_questions(entry, entry_project(entry))
@@ -5183,26 +5193,37 @@ class InteractiveSession:
                     name = held
             elif isinstance(entry, str) and entry.strip():
                 held = name = entry.strip()
-            project_entries = self.project_work_entries(held) if held else None
-            if project_entries is not None:
+            key = held or "project-%d" % position
+            state = self.project_work_state(held) if held else None
+            if state is not None:
+                project_entries, stage = state
                 work.extend(project_entries)
-            if listed:
-                # The list the daemon wrote states each whole project already.
-                continue
-            if not report and held and project_entries is not None:
-                report = self.project_work_report(held, name, project_entries)
-            if report:
-                reports.append((held or "project-%d" % position, report))
-        return reports, questions, work
+                if report and not listed:
+                    # The daemon's own words for one project keep their own
+                    # place when the listing did not already state them.
+                    reports.append((("report", key), report))
+                # The project's own state read on its own key is what belongs
+                # to it, even when the daemon's listing stated a summary of its
+                # own; its own work keeps its own message and stays current.
+                work_report = self.project_work_report(
+                    held, name, project_entries, stage
+                )
+                if work_report:
+                    reports.append((key, work_report))
+            elif report and not listed:
+                reports.append((key, report))
+        return reports, questions, work, has_projects
 
-    def project_work_entries(self, key: str) -> Optional[List[Dict[str, Any]]]:
-        """The tasks one project holds, read on that project's own key.
+    def project_work_state(
+        self, key: str
+    ) -> Optional[Tuple[List[Dict[str, Any]], Optional[str]]]:
+        """The work and release stage one project reports on its own key.
 
-        The daemon's listing names the projects it holds; the work each of them
-        is in is that project's own state, so it is read on the project's key
-        and is never taken from another project or from the engine's current
-        one. A read that fails leaves that project without work rather than
-        giving it a state that is not its own.
+        The daemon's listing names the projects it holds; the state each of
+        them is in is that project's own state, read on the project's key and
+        never taken from another project, from the listing's own summary or
+        from the engine's active project. A read that fails leaves that
+        project without work rather than giving it a state that is not its own.
         """
         try:
             tasks = self.engine_read(commands.build("tasks", key))
@@ -5210,16 +5231,28 @@ class InteractiveSession:
             return None
         entries = task_entries(tasks)
         self.report_activity(self.observe_tasks(entries, key))
-        return entries
+        stage = self.project_stages.get(key)
+        try:
+            status = self.engine_read(commands.build("status", key))
+        except EngineError:
+            status = None
+        if status is not None:
+            stage = release_stage(status)
+            self.project_stages[key] = stage
+            stage_entry = self.observe_stage(stage, key)
+            if stage_entry:
+                self.report_activity([stage_entry])
+        return entries, stage
 
     def project_work_report(
         self,
         key: str,
         name: str,
         entries: Sequence[Dict[str, Any]],
+        stage: Optional[str] = None,
     ) -> str:
         """The work one project is in, as the message of that project."""
-        rows = work_section(entries, self.lang)
+        rows = work_section(entries, self.lang, stage=stage)
         if not rows:
             return ""
         return "%s: %s" % (project_label(name, key), SECTION_SEPARATOR.join(rows))
@@ -5246,9 +5279,9 @@ class InteractiveSession:
                 key = ""
             if not key:
                 continue
-            project_entries = self.project_work_entries(key)
-            if project_entries is not None:
-                work.extend(project_entries)
+            state = self.project_work_state(key)
+            if state is not None:
+                work.extend(state[0])
         return work
 
     def remember_daemon_messages(
@@ -5661,7 +5694,7 @@ class InteractiveSession:
                     # last named, so nothing it reported is dropped.
                     found |= self.daemon_question_keys
                 else:
-                    reports, questions, entries = daemon
+                    reports, questions, entries, _has_projects = daemon
                     self.remember_daemon_messages(reports)
                     self.daemon_question_keys = set(questions)
                     found |= questions
@@ -6217,6 +6250,7 @@ class InteractiveSession:
         self.release_stage = None
         self.activity_tasks = {}
         self.activity_stages = {}
+        self.project_stages = {}
         self.running_task = None
         self.work_outcome = None
         self.section = [""] * MAX_SECTION_ROWS
@@ -6241,6 +6275,7 @@ class InteractiveSession:
         self.release_stage = None
         self.activity_tasks = {}
         self.activity_stages = {}
+        self.project_stages = {}
         self.running_task = None
         self.work_outcome = None
         self.section = [""] * MAX_SECTION_ROWS

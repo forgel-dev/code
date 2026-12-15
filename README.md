@@ -634,17 +634,18 @@ explicit project, or it has no project at all.
   owner sends, and whenever the daemon reports something new — so the work of
   every project appears unfiltered as it arrives, and none of those projects
   becomes the session's project. The report names every project the daemon
-  holds. A report whose own text states the work each of them is in is shown as
-  the daemon wrote it, once, with the rows the daemon wrote it in: each
-  project's identity stands whole with its own state beneath it, so a screen too
-  narrow for the whole report never breaks an identity apart or leaves one
-  project's state reading against another project. A report that only names its
-  projects, or states the work of only some of them, has the work of the others
-  read or taken under each project's own key, so every project's state reaches the
-  screen and no project's state stands in for another's. Each project keeps its
-  own message: when one project's work moves, that project's message changes
-  while the other projects' messages and the earlier report stay where they
-  were, so no project's message is dropped.
+  holds. The daemon's own list is shown as it wrote it, once, with the rows it
+  wrote it in: each project's identity stands whole with its own summary beneath
+  it, so a screen too narrow for the whole report never breaks an identity apart
+  or leaves one project's summary reading against another project. Each
+  project's own state is read on that project's own key and shown under its own
+  key as well, including the task state and release stage it reports, so a
+  listing summary never hides a project's work and no project's state stands in
+  for another's. Each project keeps its own message: when one project's work
+  moves, that project's message changes while the other projects' messages and
+  the earlier report stay where they were, so no project's message is dropped,
+  and the same holds while the owner waits at the prompt without sending a
+  request.
 
 The project the engine is currently working on never becomes the session's
 project, neither at start nor later, and a daemon message that names a project

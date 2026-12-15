@@ -1306,6 +1306,102 @@ class RealTerminalNoProjectTest(RealTerminalCase):
         )
         self.assertEqual(self.process.wait(timeout=10), 0)
 
+    def test_a_listing_summary_keeps_both_projects_own_state_current(self) -> None:
+        """Each project's own work appears and follows its own changes."""
+
+        listing = (
+            "Projects: 2\n"
+            "* acme-1  acme\n"
+            "    gen 1  task paused\n"
+            "  beta-1  beta\n"
+            "    gen 1  task paused"
+        )
+        initial = state(
+            [],
+            projects=[
+                {
+                    "id": "acme-1",
+                    "name": "acme",
+                    "generation": 1,
+                    "state": "task paused",
+                },
+                {
+                    "id": "beta-1",
+                    "name": "beta",
+                    "generation": 1,
+                    "state": "task paused",
+                },
+            ],
+            projects_text=listing,
+            work={
+                "acme-1": [
+                    {"id": "a-1", "state": "pending", "title": "acme entry point"}
+                ],
+                "beta-1": [
+                    {"id": "b-1", "state": "pending", "title": "beta entry point"}
+                ],
+            },
+        )
+        self.set_state(initial)
+        shown = self.read_until(
+            lambda text: "acme (acme-1): queued 1, next: a-1 acme entry point" in text
+            and "beta (beta-1): queued 1, next: b-1 beta entry point" in text,
+            "each project's own work never appeared",
+        )
+        rows = shown.replace("\r\n", "\n")
+        self.assertIn("acme-1  acme\n    gen 1  task paused", rows)
+        self.assertIn("beta-1  beta\n    gen 1  task paused", rows)
+        self.assertIn("project: none (no project is set)", shown)
+        self.assertNotIn("project: acme", shown)
+        self.assertNotIn("project: beta", shown)
+
+        # One project's work moves: its own message changes and the other
+        # project's message is left where it was.
+        mark = len(self.buffer)
+        moved = json.loads(json.dumps(initial))
+        moved["work"]["acme-1"][0]["state"] = "running"
+        self.set_state(moved)
+        shown = self.read_until(
+            lambda text: "acme (acme-1): in progress: a-1 acme entry point" in text,
+            "the moved work of one project never appeared",
+        )
+        movement = self.buffer[mark:]
+        self.assertIn(
+            "acme (acme-1): in progress: a-1 acme entry point", movement
+        )
+        self.assertNotIn("beta (beta-1)", movement)
+        self.assertIn(
+            "beta (beta-1): queued 1, next: b-1 beta entry point", shown
+        )
+
+        # The other project's work moves as well: its own change appears and
+        # neither project's earlier state is dropped.
+        mark = len(self.buffer)
+        both = json.loads(json.dumps(moved))
+        both["work"]["beta-1"][0]["state"] = "running"
+        self.set_state(both)
+        shown = self.read_until(
+            lambda text: "beta (beta-1): in progress: b-1 beta entry point" in text,
+            "the other project's moved work never appeared",
+        )
+        other = self.buffer[mark:]
+        self.assertIn(
+            "beta (beta-1): in progress: b-1 beta entry point", other
+        )
+        self.assertNotIn("acme (acme-1)", other)
+        self.assertIn(
+            "acme (acme-1): in progress: a-1 acme entry point", shown
+        )
+        self.assertIn("project: none (no project is set)", shown)
+        self.assertNotIn("project: acme", shown)
+
+        self.send("\x04")
+        self.read_until(
+            lambda _shown: self.process.poll() is not None,
+            "the session never ended",
+        )
+        self.assertEqual(self.process.wait(timeout=10), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

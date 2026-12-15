@@ -613,7 +613,7 @@ class IdleSessionTest(IdleCase):
         self.assertEqual(self.wait_for_exit(thread), 0)
 
     def test_a_listing_that_states_every_project_is_shown_once(self) -> None:
-        """A report that writes the whole list itself is not repeated per project."""
+        """A report that writes the whole list itself is shown once with the work."""
 
         state = json.loads(json.dumps(DAEMON_TWO))
         # The daemon's own answer: its text is the list of the projects it
@@ -652,12 +652,12 @@ class IdleSessionTest(IdleCase):
         # its row with its own state on the row beneath it.
         self.assertIn("acme-1  acme\n    gen 1  task paused", text)
         self.assertIn("beta-1  beta\n    gen 1  task paused", text)
-        # It is not repeated as a row per project below itself. The work of
-        # each project is read on its own key for the work area, so the
-        # daemon's work is shown unfiltered and attributed to no project of
-        # this session's own.
-        self.assertNotIn("acme (acme-1):", text)
-        self.assertNotIn("beta (beta-1):", text)
+        # The daemon's list is not repeated as its own rows, while each
+        # project's own state is read on its own key and shown under that key,
+        # so the work the project itself reports is never hidden behind the
+        # listing's summary and no project's state stands in for another's.
+        self.assertIn("acme (acme-1): queued 1, next: a-1 acme entry point", text)
+        self.assertIn("beta (beta-1): queued 1, next: b-1 beta entry point", text)
         calls = self.calls()
         for key in ("acme-1", "beta-1"):
             self.assertIn(["tasks", "--project", key, "--json"], calls)
@@ -725,6 +725,186 @@ class IdleSessionTest(IdleCase):
                 "the row beneath %r does not hold its own state: %r"
                 % (identity, rows[row + 1]),
             )
+        self.assertEqual(self.wait_for_exit(thread), 0)
+
+    def test_a_listing_summary_keeps_every_projects_own_work_and_changes(self) -> None:
+        """Each project's own state comes from its key, beside the summary."""
+
+        state = {
+            "ok": True,
+            "text": (
+                "Projects: 2\n"
+                "* acme-1  acme\n"
+                "    gen 1  task paused\n"
+                "  beta-1  beta\n"
+                "    gen 1  task paused"
+            ),
+            "projects": [
+                {
+                    "id": "acme-1",
+                    "name": "acme",
+                    "generation": 1,
+                    "state": "task paused",
+                },
+                {
+                    "id": "beta-1",
+                    "name": "beta",
+                    "generation": 1,
+                    "state": "task paused",
+                },
+            ],
+            "work": {
+                "acme-1": {
+                    "ok": True,
+                    "tasks": [
+                        {"id": "a-1", "state": "pending", "title": "acme entry point"}
+                    ],
+                },
+                "beta-1": {
+                    "ok": True,
+                    "tasks": [
+                        {"id": "b-1", "state": "pending", "title": "beta entry point"}
+                    ],
+                },
+            },
+        }
+        self.set_state(state)
+        _, thread = self.start()
+        output = self.out.getvalue
+        self.assertTrue(
+            wait_for(
+                lambda: "acme (acme-1): queued 1, next: a-1 acme entry point"
+                in output()
+                and "beta (beta-1): queued 1, next: b-1 beta entry point"
+                in output(),
+            ),
+            "each project's own work never appeared: %r" % output(),
+        )
+        text = output()
+        self.assertIn("acme-1  acme\n    gen 1  task paused", text)
+        self.assertIn("beta-1  beta\n    gen 1  task paused", text)
+        self.assertIn("project: none (no project is set)", text)
+        self.assertNotIn("project: acme", text)
+        calls = self.calls()
+        self.assertNotIn(["tasks", "--json"], calls)
+        self.assertNotIn(["status", "--json"], calls)
+        self.assertIn(["tasks", "--project", "acme-1", "--json"], calls)
+        self.assertIn(["status", "--project", "acme-1", "--json"], calls)
+        self.assertIn(["tasks", "--project", "beta-1", "--json"], calls)
+        self.assertIn(["status", "--project", "beta-1", "--json"], calls)
+
+        # One project's work moves: its own message changes while the other
+        # project's message stays where it was.
+        mark = len(output())
+        moved = json.loads(json.dumps(state))
+        moved["work"]["acme-1"]["tasks"][0]["state"] = "running"
+        self.set_state(moved)
+        self.assertTrue(
+            wait_for(
+                lambda: "acme (acme-1): in progress: a-1 acme entry point"
+                in output()
+            ),
+            "the moved work of one project never appeared: %r" % output(),
+        )
+        movement = output()[mark:]
+        self.assertIn(
+            "acme (acme-1): in progress: a-1 acme entry point", movement
+        )
+        self.assertNotIn("beta (beta-1)", movement)
+        self.assertIn(
+            "beta (beta-1): queued 1, next: b-1 beta entry point", output()
+        )
+
+        # The other project's work moves as well: its own change appears and no
+        # project's earlier state is dropped.
+        mark = len(output())
+        both = json.loads(json.dumps(moved))
+        both["work"]["beta-1"]["tasks"][0]["state"] = "running"
+        self.set_state(both)
+        self.assertTrue(
+            wait_for(
+                lambda: "beta (beta-1): in progress: b-1 beta entry point"
+                in output()
+            ),
+            "the other project's moved work never appeared: %r" % output(),
+        )
+        other = output()[mark:]
+        self.assertIn(
+            "beta (beta-1): in progress: b-1 beta entry point", other
+        )
+        self.assertNotIn("acme (acme-1)", other)
+        text = output()
+        self.assertIn(
+            "acme (acme-1): in progress: a-1 acme entry point", text
+        )
+        self.assertIn("project: none (no project is set)", text)
+        self.assertNotIn("project: acme", text)
+        self.assertEqual(self.wait_for_exit(thread), 0)
+
+    def test_each_projects_stage_transition_reaches_a_no_project_session(self) -> None:
+        """A project's own release stage stays current without asking."""
+
+        state = {
+            "ok": True,
+            "text": "Projects: 2\n* acme-1  acme\n* beta-1  beta",
+            "projects": [
+                {"id": "acme-1", "name": "acme"},
+                {"id": "beta-1", "name": "beta"},
+            ],
+            "work": {
+                "acme-1": {
+                    "ok": True,
+                    "tasks": [
+                        {"id": "a-1", "state": "running", "title": "acme entry point"}
+                    ],
+                    "release": {
+                        "version": "0.10.0",
+                        "state": "running",
+                        "stage": "audit",
+                    },
+                },
+                "beta-1": {
+                    "ok": True,
+                    "tasks": [
+                        {"id": "b-1", "state": "pending", "title": "beta entry point"}
+                    ],
+                    "release": {
+                        "version": "0.10.0",
+                        "state": "running",
+                        "stage": "audit",
+                    },
+                },
+            },
+        }
+        self.set_state(state)
+        _, thread = self.start()
+        output = self.out.getvalue
+        self.assertTrue(
+            wait_for(
+                lambda: "acme (acme-1): in progress: a-1 acme entry point"
+                " \u00b7 release stage: audit" in output()
+                and "beta (beta-1): release stage: audit"
+                in output(),
+            ),
+            "each project's own stage never appeared: %r" % output(),
+        )
+        mark = len(output())
+        moved = json.loads(json.dumps(state))
+        moved["work"]["acme-1"]["release"]["stage"] = "finalize"
+        self.set_state(moved)
+        self.assertTrue(
+            wait_for(
+                lambda: "acme (acme-1): in progress: a-1 acme entry point"
+                " \u00b7 release stage: finalize" in output(),
+            ),
+            "the moved stage of one project never appeared: %r" % output(),
+        )
+        text = output()
+        movement = text[mark:]
+        self.assertIn("\u25b8 release stage: finalize", movement)
+        self.assertIn("release stage: audit", text)
+        self.assertNotIn("beta (beta-1): release stage: finalize", text)
+        self.assertIn("project: none (no project is set)", text)
         self.assertEqual(self.wait_for_exit(thread), 0)
 
     def test_a_listing_that_only_names_its_projects_shows_their_work(
