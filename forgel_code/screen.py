@@ -130,6 +130,81 @@ SUGGEST_WAIT = "  "
 # room the input area gives it.
 MAX_SUGGESTION_ROWS = 8
 
+# What the structured task list and the detail of one task are drawn with: the
+# entry the owner would select, and the marker that names the task currently
+# being worked on beside its status wording, so neither depends on colour alone.
+TASK_PICK = "❯ "
+TASK_WAIT = "  "
+TASK_ACTIVE_MARK = "●"
+
+# The colour each task status is drawn in. Every distinct status keeps one
+# colour wherever it is shown, and the colours of different statuses stay
+# distinguishable. A status the table does not name gets one of the remaining
+# colours by a stable rule, so it keeps that colour as well.
+STATUS_COLOURS = {
+    "active": "33",
+    "executing": "33",
+    "in_progress": "33",
+    "processing": "33",
+    "running": "33",
+    "start": "33",
+    "started": "33",
+    "working": "33",
+    "accepted": "92",
+    "complete": "32",
+    "completed": "32",
+    "done": "32",
+    "finished": "32",
+    "succeeded": "32",
+    "success": "32",
+    "failed": "31",
+    "failure": "31",
+    "error": "31",
+    "errored": "31",
+    "blocked": "91",
+    "cancelled": "90",
+    "canceled": "90",
+    "rejected": "90",
+    "stopped": "90",
+    "paused": "35",
+    "pause": "35",
+    "on_hold": "35",
+    "held": "35",
+    "ready": "36",
+    "queued": "93",
+    "queue": "93",
+    "scheduled": "93",
+    "waiting": "93",
+    "pending": "96",
+    "new": "96",
+    "todo": "96",
+    "planned": "94",
+    "planning": "94",
+    "review": "95",
+    "reviewing": "95",
+    "in_review": "95",
+    "retry": "97",
+    "retrying": "97",
+    "rework": "97",
+}
+STATUS_COLOUR_PALETTE = ("34", "91", "92", "93", "94", "95", "96", "97")
+
+
+def status_key(state: str) -> str:
+    """One spelling of a task state for its colour and its comparisons."""
+    return str(state or "").strip().lower().replace("-", "_").replace(" ", "_")
+
+
+def status_colour(state: str) -> str:
+    """The colour code that consistently identifies one task status."""
+    key = status_key(state)
+    if key in STATUS_COLOURS:
+        return STATUS_COLOURS[key]
+    if not key:
+        return "37"
+    total = sum((position + 1) * ord(character) for position, character in enumerate(key))
+    return STATUS_COLOUR_PALETTE[total % len(STATUS_COLOUR_PALETTE)]
+
 
 def cell_width(text: str) -> int:
     """The width ``text`` takes on the terminal, in character cells.
@@ -677,6 +752,9 @@ class Composition:
         # shows and the one the owner would run. It is drawn in place beside the
         # input window, because it changes with every keystroke.
         self.suggestions: Optional[Dict[str, Any]] = None
+        # The structured task list of the current release, the task detail the
+        # owner selected, or nothing when the view is closed.
+        self.task_view: Optional[Dict[str, Any]] = None
         # The turn whose shortened content was already shown whole, so the
         # owner asking for it again does not show it twice.
         self.detailed: Optional[Tuple[int, int]] = None
@@ -858,6 +936,20 @@ class Composition:
         if surface == self.suggestions:
             return False
         self.suggestions = surface
+        self.touch()
+        return True
+
+    def set_task_view(self, surface: Optional[Dict[str, Any]]) -> bool:
+        """Show ``surface`` as the task list or the selected task's detail.
+
+        ``None`` closes the view, so the rows it took leave the screen with
+        nothing left behind. The surface keeps the entries of the current
+        release, the entry the owner selected and how far a long document has
+        been scrolled.
+        """
+        if surface == self.task_view:
+            return False
+        self.task_view = surface
         self.touch()
         return True
 
@@ -1337,6 +1429,183 @@ class Composition:
             lines.extend(plain_lines(mark + name, width))
         return self.region_lines(INPUT_REGION, lines)
 
+    def task_view_lines(
+        self, width: int, room: Optional[int] = None
+    ) -> List[str]:
+        """The structured task list or the selected task's detail, as rows.
+
+        The list shows one compact row per task of the current release, or the
+        explicit statement of an empty release and an empty list. The detail
+        shows the selected task's name, status and requirements document in
+        labelled sections. ``room`` is the number of rows the screen has for
+        the view; a long list keeps the selected entry visible and a long
+        document scrolls within those rows.
+        """
+        surface = self.task_view
+        if not surface:
+            return []
+        if surface.get("mode") == "detail":
+            return self.task_detail_lines(surface, width, room)
+        return self.task_list_lines(surface, width, room)
+
+    def task_list_lines(
+        self, surface: Dict[str, Any], width: int, room: Optional[int]
+    ) -> List[str]:
+        """The current release's tasks as a compact, colour-coded list."""
+        if room is not None and room <= 0:
+            return []
+        labels = self.labels
+        coloured = self.coloured()
+        entries = list(surface.get("entries") or [])
+        title = region_styled(
+            _title(labels.get("task_list_title", "tasks"), width),
+            TASKS_REGION,
+            coloured,
+        )
+        hint = region_styled(
+            shorten(labels.get("task_list_hint", ""), width),
+            TASKS_REGION,
+            coloured,
+        )
+        if not entries:
+            key = str(surface.get("empty") or "task_list_empty")
+            fallback = (
+                "there is no current release"
+                if key == "task_no_release"
+                else "no tasks in the current release"
+            )
+            message = plain_lines(labels.get(key, fallback), width)
+            lines = [title] + [
+                region_styled(row, TASKS_REGION, coloured) for row in message
+            ]
+            return self._task_room(lines, room)
+        header = [title] if room is None or room >= 2 else []
+        footer = (
+            [hint]
+            if hint.strip() and (room is None or room - len(header) >= 3)
+            else []
+        )
+        if room is None:
+            visible = len(entries)
+        else:
+            visible = max(1, room - len(header) - len(footer))
+        index = int(surface.get("index") or 0)
+        index = max(0, min(len(entries) - 1, index))
+        start = 0 if index < visible else index - visible + 1
+        window = entries[start:start + visible]
+        rows = [
+            self.task_entry_row(entry, start + offset == index, width)
+            for offset, entry in enumerate(window)
+        ]
+        lines = header + rows + footer
+        return self._task_room(lines, room)
+
+    def _task_room(self, lines: List[str], room: Optional[int]) -> List[str]:
+        """The rows of the task view that fit ``room``, from its start."""
+        if room is None:
+            return lines
+        return lines[:max(0, room)]
+
+    def task_entry_row(
+        self, entry: Dict[str, Any], chosen: bool, width: int
+    ) -> str:
+        """One compact row of the task list: its name and its status.
+
+        The selected entry is marked, the task being worked on carries a visible
+        non-colour marker, and the status wording is kept whole in the colour
+        that identifies it. Nothing of the requirements document appears here.
+        """
+        pick = TASK_PICK if chosen else TASK_WAIT
+        active = ""
+        if entry.get("active"):
+            active = (
+                TASK_ACTIVE_MARK
+                + " "
+                + self.labels.get("task_active", "active")
+                + " "
+            )
+        name = str(entry.get("name") or "?")
+        status = str(entry.get("status") or "?")
+        prefix = pick + active
+        shown_status = shorten(status, max(1, width - cell_width(prefix) - 2))
+        room = width - cell_width(prefix) - cell_width(shown_status) - 2
+        if room >= 1:
+            row = prefix + shorten(name, room) + "  " + shown_status
+        else:
+            row = shorten(prefix + name + " " + shown_status, width)
+        return styled(row, status_colour(str(entry.get("state") or status)), self.style)
+
+    def task_detail_lines(
+        self, surface: Dict[str, Any], width: int, room: Optional[int]
+    ) -> List[str]:
+        """One selected task's detail, in labelled sections, scrolled by the owner."""
+        if room is not None and room <= 0:
+            return []
+        entries = list(surface.get("entries") or [])
+        if not entries:
+            return []
+        labels = self.labels
+        coloured = self.coloured()
+        index = int(surface.get("index") or 0)
+        index = max(0, min(len(entries) - 1, index))
+        entry = entries[index]
+        name = str(entry.get("name") or "?")
+        status = str(entry.get("status") or "?")
+        state = str(entry.get("state") or status)
+        document = entry.get("document")
+        lines: List[str] = [
+            region_styled(
+                _title(labels.get("task_detail_name", "name"), width),
+                TASKS_REGION,
+                coloured,
+            )
+        ]
+        lines.extend(plain_lines(name, width) or ["?"])
+        lines.append(
+            region_styled(
+                _title(labels.get("task_detail_status", "status"), width),
+                TASKS_REGION,
+                coloured,
+            )
+        )
+        for row in plain_lines(status, width) or ["?"]:
+            lines.append(styled(row, status_colour(state), self.style))
+        hint = labels.get("task_detail_hint", "")
+        if hint.strip():
+            lines.append(
+                region_styled(shorten(hint, width), TASKS_REGION, coloured)
+            )
+        lines.append(
+            region_styled(
+                _title(
+                    labels.get("task_detail_requirements", "requirements document"),
+                    width,
+                ),
+                TASKS_REGION,
+                coloured,
+            )
+        )
+        if document:
+            shown = reply_lines(str(document), width, self.style)
+            lines.extend(shown or [""])
+        else:
+            lines.extend(
+                plain_lines(
+                    labels.get(
+                        "task_no_document",
+                        "no requirements document is available",
+                    ),
+                    width,
+                )
+            )
+        if room is None:
+            return lines
+        scroll = max(0, int(surface.get("detail_scroll") or 0))
+        limit = max(0, len(lines) - room)
+        shown = min(scroll, limit)
+        surface["detail_view_scroll"] = shown
+        return lines[shown:shown + room]
+
     def input_lines(
         self,
         width: int,
@@ -1430,15 +1699,26 @@ class Composition:
         head.extend(self.section_lines(width))
         head.extend(self.indicator_lines(width))
         head.extend(self.question_lines(width))
-        head.extend(self.suggestion_lines(width))
         rows = MAX_INPUT_ROWS + 2
+        if height is not None and self.task_view:
+            # The task list and the task detail keep their own room above the
+            # input window, so the rows of a list or a long document scroll
+            # inside the screen instead of pushing the input frame away.
+            room = max(0, height - 1 - len(head) - INPUT_MIN_ROWS)
+            head.extend(self.task_view_lines(width, room))
+        elif self.task_view:
+            head.extend(self.task_view_lines(width))
+        head.extend(self.suggestion_lines(width))
         if height is not None:
             # The live part never stands outside the display: the input window
             # gives way to its frame first and the state above it keeps what
             # room the rest leaves.
-            rows = min(rows, max(0, height - 1))
-            keep = max(0, height - 1 - rows)
-            head = head[max(0, len(head) - keep):] if keep else []
+            if self.task_view:
+                rows = min(rows, max(0, height - 1 - len(head)))
+            else:
+                rows = min(rows, max(0, height - 1))
+                keep = max(0, height - 1 - rows)
+                head = head[max(0, len(head) - keep):] if keep else []
         input_region, cursor = self.input_lines(width, text, prompt, caret, rows)
         lines = head + input_region
         return lines, (len(head) + cursor[0], cursor[1])
@@ -1539,6 +1819,8 @@ class LogPainter:
         # no place to draw in, so the question is written where it stands, once
         # per change.
         self.question = ""
+        # The task list or detail as a captured stream last wrote it.
+        self.task_view = ""
         # The actions whose outcome was not known when their turn came, kept
         # in the order they happened and written once their outcome is known.
         self.pending: list = []
@@ -1571,7 +1853,20 @@ class LogPainter:
             self.titled = False
         self._settle_pending(composition)
         self._question(composition)
+        self._task_view(composition)
         self._work(composition.work_lines(), composition.state_title(self.width))
+
+    def _task_view(self, composition: "Composition") -> None:
+        """Write the task list or its detail once per change on a captured stream."""
+        if self.drawn:
+            return
+        stated = "\n".join(composition.task_view_lines(self.width))
+        if stated == self.task_view:
+            return
+        if stated:
+            self._flush_open()
+            self.write(stated + "\n")
+        self.task_view = stated
 
     def _question(self, composition: "Composition") -> None:
         """Write the pending question into a surface that has no place to draw it.
@@ -2076,14 +2371,15 @@ class ScreenPainter:
         question = composition.question_lines(width)
         suggestions = composition.suggestion_lines(width)
         # The input window is drawn whole; the section, the in-flight
-        # indicator, the question and the commands offered after a slash keep
-        # the rows the display has left above it, so the frame around the text
-        # is never cut. The question comes before the indicator and the section:
-        # it is what the keyboard is acting on, the indicator persists for the
-        # whole request and the commands offered stand nearest the input window
-        # they belong to. The state of the work is written into the journal
-        # where it changed and never drawn again beside itself, so a row of it
-        # that already says what it says is not written a second time.
+        # indicator, the question, the task list or detail and the commands
+        # offered after a slash keep the rows the display has left above it, so
+        # the frame around the text is never cut. The question comes before the
+        # indicator and the section: it is what the keyboard is acting on, the
+        # indicator persists for the whole request and the commands offered
+        # stand nearest the input window they belong to. The state of the work
+        # is written into the journal where it changed and never drawn again
+        # beside itself, so a row of it that already says what it says is not
+        # written a second time.
         limit = max(0, height - 1)
         room = max(0, limit - INPUT_MIN_ROWS)
         if len(question) > room:
@@ -2092,7 +2388,9 @@ class ScreenPainter:
             indicator = indicator[:max(0, room - len(question))]
         if len(section) > max(0, room - len(question) - len(indicator)):
             section = section[:max(0, room - len(question) - len(indicator))]
-        rest = max(0, room - len(question) - len(indicator) - len(section))
+        task_room = max(0, room - len(question) - len(indicator) - len(section))
+        task_view = composition.task_view_lines(width, task_room)
+        rest = max(0, task_room - len(task_view))
         if len(suggestions) > rest:
             suggestions = suggestions[:rest]
         rows = max(
@@ -2103,16 +2401,18 @@ class ScreenPainter:
                 - len(section)
                 - len(indicator)
                 - len(question)
+                - len(task_view)
                 - len(suggestions),
             ),
         )
         region, place = composition.input_lines(width, text, prompt, caret, rows)
         last = len(section) + len(indicator)
-        region = section + indicator + question + suggestions + region
+        region = section + indicator + question + task_view + suggestions + region
         place = (
             len(section)
             + len(indicator)
             + len(question)
+            + len(task_view)
             + len(suggestions)
             + place[0],
             place[1],

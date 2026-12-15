@@ -106,6 +106,56 @@ META_KEYS = frozenset(["ok", "engine", "command", "args", "project"])
 
 # Keys an engine answer may use for the collections the session shows.
 TASK_KEYS = ("tasks", "items", "result")
+# The fields of a task entry that may carry its requirements document and the
+# release it belongs to. The engine's task data names them; the client reads
+# them and never invents a document or a membership.
+TASK_DOCUMENT_KEYS = (
+    "requirements_document",
+    "requirements_doc",
+    "requirements_text",
+    "requirements_markdown",
+    "requirements_body",
+    "requirements",
+    "requirement",
+    "task_requirements",
+    "task_spec",
+    "specification",
+    "specification_text",
+    "spec_text",
+    "spec_markdown",
+    "spec",
+    "document_text",
+    "document",
+    "body",
+    "content",
+    "markdown",
+)
+TASK_RELEASE_FIELDS = (
+    "release",
+    "milestone",
+    "release_id",
+    "release_key",
+    "release_version",
+    "release_name",
+    "current_release",
+    "current_milestone",
+    "in_current_release",
+    "in_release",
+    "current",
+)
+RELEASE_ID_FIELDS = (
+    "id",
+    "key",
+    "version",
+    "name",
+    "tag",
+    "release",
+    "release_id",
+    "release_key",
+    "release_version",
+    "release_name",
+    "milestone",
+)
 PLAN_KEYS = ("tasks", "plan", "steps", "items")
 REPLY_KEYS = ("reply", "answer", "text", "message")
 RELEASE_KEYS = ("release", "milestone", "status")
@@ -2296,6 +2346,66 @@ MESSAGES = {
         "fr": "état : en attente de votre réponse à %d question(s)",
         "es": "estado: esperando su respuesta a %d pregunta(s)",
     },
+    "task_list_title": {
+        "en": "tasks",
+        "ru": "задачи",
+        "fr": "tâches",
+        "es": "tareas",
+    },
+    "task_list_hint": {
+        "en": "↑/↓ move · enter open task · esc close list",
+        "ru": "↑/↓ — переход · enter — открыть задачу · esc — закрыть список",
+        "fr": "↑/↓ se déplacer · entrée ouvrir la tâche · échap fermer la liste",
+        "es": "↑/↓ moverse · enter abrir tarea · esc cerrar la lista",
+    },
+    "task_detail_hint": {
+        "en": "↑/↓ scroll · esc back to the list",
+        "ru": "↑/↓ — прокрутка · esc — назад к списку",
+        "fr": "↑/↓ défiler · échap revenir à la liste",
+        "es": "↑/↓ desplazar · esc volver a la lista",
+    },
+    "task_list_empty": {
+        "en": "no tasks in the current release",
+        "ru": "в текущем релизе нет задач",
+        "fr": "aucune tâche dans la publication en cours",
+        "es": "no hay tareas en la publicación actual",
+    },
+    "task_no_release": {
+        "en": "there is no current release",
+        "ru": "текущего релиза нет",
+        "fr": "aucune publication en cours",
+        "es": "no hay publicación actual",
+    },
+    "task_detail_name": {
+        "en": "name",
+        "ru": "название",
+        "fr": "nom",
+        "es": "nombre",
+    },
+    "task_detail_status": {
+        "en": "status",
+        "ru": "статус",
+        "fr": "statut",
+        "es": "estado",
+    },
+    "task_detail_requirements": {
+        "en": "requirements document",
+        "ru": "документ требований",
+        "fr": "document d'exigences",
+        "es": "documento de requisitos",
+    },
+    "task_no_document": {
+        "en": "no requirements document is available",
+        "ru": "документ с требованиями недоступен",
+        "fr": "aucun document d'exigences n'est disponible",
+        "es": "no hay documento de requisitos disponible",
+    },
+    "task_active": {
+        "en": "active",
+        "ru": "активна",
+        "fr": "active",
+        "es": "activa",
+    },
 }
 
 
@@ -2873,6 +2983,16 @@ SCREEN_WORDS = (
     "suggest_none",
     "indicator_generic",
     "indicator_action",
+    "task_list_title",
+    "task_list_hint",
+    "task_detail_hint",
+    "task_list_empty",
+    "task_no_release",
+    "task_detail_name",
+    "task_detail_status",
+    "task_detail_requirements",
+    "task_no_document",
+    "task_active",
 )
 
 
@@ -3088,6 +3208,208 @@ def task_key(entry: Dict[str, Any]) -> str:
         or _field(entry, ("title", "name", "summary"))
         or ""
     )
+
+
+def _document_text(value: Any, depth: int = 0) -> Optional[str]:
+    """The readable text of one requirements document value, if it carries one."""
+    if value is None or depth > 3:
+        return None
+    if isinstance(value, str):
+        text = value.strip()
+        return text or None
+    if isinstance(value, (int, float, bool)):
+        return None
+    if isinstance(value, dict):
+        if not value:
+            return None
+        for key in (
+            "text",
+            "content",
+            "body",
+            "markdown",
+            "document",
+            "requirements",
+            "spec",
+            "value",
+            "lines",
+        ):
+            if key in value:
+                found = _document_text(value.get(key), depth + 1)
+                if found:
+                    return found
+        lines = render_human(value)
+        return "\n".join(lines) if lines else None
+    if isinstance(value, list):
+        parts = [
+            found
+            for found in (_document_text(item, depth + 1) for item in value)
+            if found
+        ]
+        return "\n".join(parts) if parts else None
+    return None
+
+
+def task_document(entry: Dict[str, Any]) -> Optional[str]:
+    """The requirements document of one task as the engine reported it."""
+    for key in TASK_DOCUMENT_KEYS:
+        if key in entry:
+            found = _document_text(entry.get(key))
+            if found:
+                return found
+    return None
+
+
+def _names_of(value: Any, depth: int = 0) -> set:
+    """Every name a release or project value carries, folded for comparison."""
+    if value is None or depth > 3:
+        return set()
+    if isinstance(value, bool):
+        return set()
+    if isinstance(value, (str, int, float)):
+        text = str(value).strip().lower()
+        return {text} if text else set()
+    if isinstance(value, dict):
+        names: set = set()
+        for field in RELEASE_ID_FIELDS:
+            if field in value:
+                names |= _names_of(value.get(field), depth + 1)
+        return names
+    if isinstance(value, list):
+        names = set()
+        for item in value:
+            names |= _names_of(item, depth + 1)
+        return names
+    return set()
+
+
+def release_marker(payload: Any) -> Any:
+    """The release an engine answer reports as the current one, if any."""
+    if not isinstance(payload, dict):
+        return None
+    for key in ("release", "milestone", "current_release"):
+        if key in payload:
+            value = payload.get(key)
+            if value not in (None, "", [], {}):
+                return value
+    value = payload.get("status")
+    if isinstance(value, dict) and (
+        "version" in value or "state" in value or "stage" in value
+    ):
+        return value
+    return None
+
+
+def release_present(marker: Any) -> bool:
+    """Whether the engine reports a current release at all."""
+    if marker is None:
+        return False
+    if isinstance(marker, str):
+        text = marker.strip().lower()
+        return bool(text) and text not in ("none", "no_release", "null")
+    if isinstance(marker, dict):
+        if not marker:
+            return False
+        state = str(marker.get("state") or marker.get("status") or "").strip().lower()
+        if state in (
+            "none",
+            "no_release",
+            "absent",
+            "missing",
+            "released",
+            "published",
+            "closed",
+            "aborted",
+            "cancelled",
+            "canceled",
+        ):
+            return False
+        return bool(_names_of(marker) or state)
+    if isinstance(marker, (list, tuple)):
+        return bool(marker)
+    return True
+
+
+def _task_release_info(entry: Dict[str, Any]) -> Optional[Tuple[str, Any]]:
+    """How one task entry states the release it belongs to, if it does."""
+    for field in TASK_RELEASE_FIELDS:
+        if field not in entry:
+            continue
+        value = entry.get(field)
+        if value is None or value == "":
+            continue
+        if field in (
+            "current",
+            "in_current_release",
+            "in_release",
+            "current_release",
+            "current_milestone",
+        ) and isinstance(value, bool):
+            return ("bool", value)
+        return ("names", _names_of(value))
+    return None
+
+
+def tasks_of_current_release(
+    entries: Sequence[Dict[str, Any]], marker: Any
+) -> List[Dict[str, Any]]:
+    """The entries of one task listing that belong to the current release.
+
+    A listing that states each task's release keeps only the tasks whose release
+    matches the current one; a listing that already scoped its tasks to the
+    current release keeps them as they are. A listing with no current release
+    keeps none of them.
+    """
+    if not release_present(marker):
+        return []
+    current = _names_of(marker)
+    infos = [(entry, _task_release_info(entry)) for entry in entries]
+    if not any(info is not None for _entry, info in infos):
+        return list(entries)
+    kept: List[Dict[str, Any]] = []
+    for entry, info in infos:
+        if info is None:
+            continue
+        kind, value = info
+        if kind == "bool":
+            if value:
+                kept.append(entry)
+            continue
+        if not current:
+            kept.append(entry)
+        elif value & current:
+            kept.append(entry)
+    return kept
+
+
+def task_project_names(entry: Dict[str, Any]) -> set:
+    """Every project name a task entry carries, folded for comparison."""
+    names: set = set()
+    for field in ("project", "project_key", "project_id"):
+        if field not in entry:
+            continue
+        value = entry.get(field)
+        if isinstance(value, dict):
+            for name in ("id", "key", "name"):
+                item = value.get(name)
+                if item is not None and str(item).strip():
+                    names.add(str(item).strip().lower())
+        elif value is not None and str(value).strip():
+            names.add(str(value).strip().lower())
+    return names
+
+
+def task_view_entry(entry: Dict[str, Any]) -> Dict[str, Any]:
+    """One task as the structured list and detail view show it."""
+    state = _field(entry, ("state", "status", "phase")) or "?"
+    normal = task_state(entry) or state
+    document = task_document(entry)
+    return {
+        "name": redact(task_name(entry)),
+        "status": redact(state),
+        "state": normal,
+        "active": normal in TASK_WORKING_STATES,
+        "document": redact(document) if document else None,
+    }
 
 
 def indicator_action_text(data: Dict[str, Any]) -> str:
@@ -5464,6 +5786,10 @@ class InteractiveSession:
         # otherwise move the caret, recall a message or send the text: while
         # the list is open they walk it and accept an entry instead.
         self.sync_suggestions()
+        if self.suggest.opened() and self.composition.task_view:
+            # Typing a slash starts another engine command; the task view gives
+            # way so the command list stays visible and behaves as it always has.
+            self.composition.set_task_view(None)
         if self.suggest.opened():
             if name == "escape":
                 # Dismissing keeps everything typed and sends nothing; the list
@@ -5480,6 +5806,8 @@ class InteractiveSession:
             if name == "enter":
                 self.choose_suggestion()
                 return
+        if self.composition.task_view and self.handle_task_view_key(key):
+            return
         if name == "escape":
             if self.worker is not None and self.worker.running():
                 self.interrupt()
@@ -5611,6 +5939,7 @@ class InteractiveSession:
 
         intent["lang"] = lang
         intent["owner"] = text
+        self.composition.set_task_view(None)
         if idle:
             self._use_language(lang, fresh=True)
         with self.queue_lock:
@@ -5887,6 +6216,7 @@ class InteractiveSession:
         self.running_task = None
         self.work_outcome = None
         self.section = [""] * MAX_SECTION_ROWS
+        self.composition.set_task_view(None)
         self.forget_daemon_messages()
         self.sync_work()
         self.notice(self.project_line())
@@ -5910,6 +6240,7 @@ class InteractiveSession:
         self.running_task = None
         self.work_outcome = None
         self.section = [""] * MAX_SECTION_ROWS
+        self.composition.set_task_view(None)
         self.forget_daemon_messages()
         self.sync_work()
         self.notice(self.project_line())
@@ -5931,8 +6262,11 @@ class InteractiveSession:
         The command travels to the engine exactly as the engine names it, and
         what the engine answers is shown as the answer to any other request of
         this session. The client carries out nothing of the command itself, so
-        accepting it and typing it by hand reach the engine alike.
+        accepting it and typing it by hand reach the engine alike. The task
+        list is shown as its structured view instead of the raw listing.
         """
+        if name == "tasks":
+            return self.open_task_list()
         payload = self.call(commands.forward(name, self.project))
         if payload is None:
             return False
@@ -5940,6 +6274,144 @@ class InteractiveSession:
         if text:
             self.composition.append_text(redact(text))
         return True
+
+    def open_task_list(self) -> bool:
+        """Open the structured task list of the current release.
+
+        The list is read from the engine's own task listing, scoped to the
+        session's project when one is set and to the current release the engine
+        reports. It opens with no task detail expanded, so opening it again
+        never brings back a detail the owner closed.
+        """
+        payload = self.call(commands.forward("tasks", self.project))
+        if payload is None:
+            return False
+        release_source: Any = payload if release_marker(payload) is not None else None
+        if release_source is None:
+            release_source = self.call(self.command("status"))
+        marker = (
+            release_marker(release_source)
+            if isinstance(release_source, dict)
+            else None
+        )
+        entries = task_entries(payload)
+        if self.project:
+            wanted = self.project.strip().lower()
+            entries = [
+                entry
+                for entry in entries
+                if not task_project_names(entry)
+                or wanted in task_project_names(entry)
+            ]
+        scoped = tasks_of_current_release(entries, marker)
+        shown = [task_view_entry(entry) for entry in scoped]
+        empty: Optional[str] = None
+        if not release_present(marker):
+            shown = []
+            empty = "task_no_release"
+        elif not shown:
+            empty = "task_list_empty"
+        self.composition.set_task_view(
+            {
+                "mode": "list",
+                "entries": shown,
+                "index": 0,
+                "empty": empty,
+                "detail_scroll": 0,
+            }
+        )
+        self.paint()
+        return True
+
+    def close_task_view(self) -> None:
+        """Close the task list or detail view and draw the screen without it."""
+        if self.composition.task_view is None:
+            return
+        self.composition.set_task_view(None)
+        self.paint()
+
+    def handle_task_view_key(self, key: Key) -> bool:
+        """Act on one key while the task list or its detail is open."""
+        surface = self.composition.task_view
+        if not surface:
+            return False
+        name = key.name
+        entries = list(surface.get("entries") or [])
+        mode = str(surface.get("mode") or "list")
+        if mode == "detail":
+            if name == "escape":
+                surface["mode"] = "list"
+                surface["detail_scroll"] = 0
+                self.paint()
+                return True
+            if name in (
+                "up",
+                "down",
+                "page-up",
+                "page-down",
+                "home",
+                "end",
+                "dialog-top",
+                "dialog-bottom",
+            ):
+                stored = max(0, int(surface.get("detail_scroll") or 0))
+                shown = max(0, int(surface.get("detail_view_scroll") or 0))
+                page = max(1, self.terminal.size()[1] - 6)
+                if name == "up":
+                    scroll = shown - 1
+                elif name == "down":
+                    scroll = max(stored, shown) + 1
+                elif name == "page-up":
+                    scroll = shown - page
+                elif name == "page-down":
+                    scroll = max(stored, shown) + page
+                elif name in ("home", "dialog-top"):
+                    scroll = 0
+                else:
+                    scroll = 10 ** 9
+                surface["detail_scroll"] = max(0, scroll)
+                self.paint()
+                return True
+            if name == "enter":
+                return True
+            return False
+        if name == "escape":
+            self.close_task_view()
+            return True
+        if entries and name in (
+            "up",
+            "down",
+            "page-up",
+            "page-down",
+            "home",
+            "end",
+            "dialog-top",
+            "dialog-bottom",
+        ):
+            index = int(surface.get("index") or 0)
+            page = max(1, self.terminal.size()[1] - 6)
+            if name == "up":
+                index -= 1
+            elif name == "down":
+                index += 1
+            elif name == "page-up":
+                index -= page
+            elif name == "page-down":
+                index += page
+            elif name in ("home", "dialog-top"):
+                index = 0
+            else:
+                index = len(entries) - 1
+            surface["index"] = max(0, min(len(entries) - 1, index))
+            self.paint()
+            return True
+        if name == "enter":
+            if entries:
+                surface["mode"] = "detail"
+                surface["detail_scroll"] = 0
+                self.paint()
+            return True
+        return False
 
     # -- requests -------------------------------------------------------
 
