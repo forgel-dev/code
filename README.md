@@ -280,10 +280,10 @@ count is left out rather than shown as a zero, and a project with no task at all
 says so instead of borrowing another project's work. When no project is selected
 the section shows the work the daemon reports for every project it holds,
 unfiltered and without attributing any of it to a project of the session's own:
-the task in progress, the last completed task with the number of completed
-tasks across those projects and the next queued task with the number still
-queued, each named without a project label. The completed-task history is no
-longer printed as a list — only the last completed
+each project's own work stands under that project's own name, with the task in
+progress, the last completed task with that project's number of completed tasks
+and the next queued task with that project's number still queued. The
+completed-task history is no longer printed as a list — only the last completed
 task appears — so the section takes the same room whether one task or a hundred
 are finished. When the work moves — while your request runs and while you are
 only watching — those same rows are updated in place: the task now in progress,
@@ -662,10 +662,10 @@ working-state section and the task list speak about it, and everything the
 session asks the engine concerns it, so tasks of another project never appear.
 With no project active the working-state section shows the work the daemon
 reports for every project it holds, unfiltered and without attributing any of
-it to a project of the session's own: the task in progress, the last completed
-task with the number of completed tasks across those projects and the next
-queued task with the number still queued, each named without a project label,
-while the header states that no project is set.
+it to a project of the session's own: each project's own work stands under that
+project's own name, with the task in progress, the last completed task with that
+project's number of completed tasks and the next queued task with that project's
+number still queued, while the header states that no project is set.
 
 `switch to <key>` sets the active project for the rest of the session, and the
 top of the screen then shows it as your own selection. The switch belongs to

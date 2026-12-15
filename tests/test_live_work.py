@@ -553,14 +553,16 @@ class RunningWorkTest(LiveCase):
         )
         self.wait_for_section("in progress: t-1 open the entry point")
         rows = self.section()
-        self.assertLessEqual(len(rows), 2, rows)
-        # The work the daemon reports is shown unfiltered and attributed to no
-        # project of this session.
-        self.assertNotIn("acme", "\n".join(rows))
+        # The work the daemon reports is shown unfiltered, each project's own
+        # work under its own name and attributed to no project of this session.
+        self.assertEqual(rows[0], "acme (acme-1)")
+        self.assertEqual(rows[1], "  in progress: t-1 open the entry point")
+        self.assertEqual(rows[2], "  queued 1, next: t-2 record the decision")
         self.assertIn("project: none (no project is set)", self.screen.text())
+        self.assertNotIn("project: acme", self.screen.text())
         self.wait_for_idle()
         self.assertIn(
-            "completed 2, last: t-2 record the decision", self.section()
+            "  completed 2, last: t-2 record the decision", self.section()
         )
 
     def test_the_running_work_is_masked_before_it_is_shown(self) -> None:

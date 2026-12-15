@@ -3,8 +3,9 @@
 While the engine works a project the working-state section names the task in
 progress, the task just completed and the next queued task with the counts of
 each, for the project the session is on and for no other. With no project set
-the same compact section shows the work the daemon reports for every project it
-holds, unfiltered and attributed to no project of the session's own. Work that moves while
+the working-state section shows the work the daemon reports for every project it
+holds, unfiltered, each project's own work under its own name and attributed to
+no project of the session's own. Work that moves while
 the owner is at the prompt moves the section in the same rows on the screen: no
 line is added, nothing above the section is written again, the screen does not
 scroll, and the state of the work stands once, in its own place, instead of
@@ -212,6 +213,19 @@ class Screen(io.StringIO):
         return self.display.text()
 
 
+def is_section_line(row: str) -> bool:
+    """Whether ``row`` belongs to the working-state section."""
+    return (
+        row.startswith(SECTION_PREFIXES)
+        or row.startswith("  ")
+        or (
+            row.endswith(")")
+            and " (" in row
+            and not row.startswith(("*", "▸", "•", "…"))
+        )
+    )
+
+
 def is_live_row(row: str) -> bool:
     """Whether ``row`` belongs to the live part of the screen.
 
@@ -220,7 +234,7 @@ def is_live_row(row: str) -> bool:
     """
     return (
         row.startswith("── state")
-        or row.startswith(SECTION_PREFIXES)
+        or is_section_line(row)
         or row.startswith(
             (screen.INPUT_TOP_LEFT, screen.INPUT_BOTTOM_LEFT, screen.INPUT_SIDE)
         )
@@ -304,12 +318,10 @@ class MovingCase(unittest.TestCase):
         input_row = rows[top + 1] if 0 <= top < len(rows) - 1 else ""
         index = top - 1
         section_rows = []
-        # The work area keeps its two rows, a part it has nothing to say about
+        # The work area keeps its rows, a part it has nothing to say about
         # leaving its row empty, so a row of it may be blank.
-        while index >= 0 and (
-            rows[index] == "" or rows[index].startswith(SECTION_PREFIXES)
-        ):
-            if rows[index].startswith(SECTION_PREFIXES):
+        while index >= 0 and (rows[index] == "" or is_section_line(rows[index])):
+            if is_section_line(rows[index]):
                 section_rows.insert(0, rows[index])
             index -= 1
         # The state area and its title stand above the section, in the live part.
@@ -607,15 +619,20 @@ class MovingWorkTest(MovingCase):
         self.assertIsNone(self.session.project)
         self.assertEqual(self.session.origin, interactive.NONE)
         _journal, section, _input = self.layout()
-        self.assertLessEqual(len(section), 2, section)
-        # Every project's work reaches the work area, unfiltered and attributed
-        # to no project of the session's own: the work in progress, the counts
-        # across the daemon's projects and the next queued task.
-        self.assertEqual(section[0], "in progress: a-1 acme's work")
-        self.assertIn("completed 1, last: b-1 beta's finished", section[1])
-        self.assertIn("queued 2, next: a-2 acme's next", section[1])
-        self.assertNotIn("acme (", "\n".join(section))
-        self.assertNotIn("beta (", "\n".join(section))
+        # Every project's work reaches the work area, unfiltered, each project's
+        # own work under its own name and attributed to no project of the
+        # session's own.
+        self.assertEqual(
+            section,
+            [
+                "acme (acme-1)",
+                "  in progress: a-1 acme's work",
+                "  queued 1, next: a-2 acme's next",
+                "beta (beta-1)",
+                "  completed 1, last: b-1 beta's finished"
+                " \u00b7 queued 1, next: b-2 beta's next",
+            ],
+        )
         self.assertIn("project: none (no project is set)", self.screen.text())
         # The work of every project the daemon reports is read on that
         # project's own key and never attributed to the session.
@@ -648,18 +665,34 @@ class MovingWorkTest(MovingCase):
         )
         self.wait()
         _journal, section, _input = self.layout()
-        self.assertLessEqual(len(section), 2, section)
-        self.assertEqual(section[0], "in progress: a-2 acme's next")
-        self.assertIn("completed 2, last: b-1 beta's finished", section[1])
-        self.assertIn("queued 1, next: b-2 beta's next", section[1])
+        # Only the moved project's block changes; the other project's block
+        # keeps its own work under its own name.
+        self.assertEqual(
+            section,
+            [
+                "acme (acme-1)",
+                "  in progress: a-2 acme's next",
+                "  completed 1, last: a-1 acme's work",
+                "beta (beta-1)",
+                "  completed 1, last: b-1 beta's finished"
+                " \u00b7 queued 1, next: b-2 beta's next",
+            ],
+        )
 
-        # The daemon's work empties: the work area states that no work is in
-        # progress instead of keeping the last task presented as running.
+        # The daemon's work empties: each project states that no work is in
+        # progress under its own name instead of keeping the last task
+        # presented as running or showing another project's work.
         self.set_state(state([], projects=projects, projects_text="", work={}))
         self.wait()
         _journal, section, _input = self.layout()
         self.assertEqual(
-            section, ["no task in progress, nothing completed and nothing queued"]
+            section,
+            [
+                "acme (acme-1)",
+                "  no task in progress, nothing completed and nothing queued",
+                "beta (beta-1)",
+                "  no task in progress, nothing completed and nothing queued",
+            ],
         )
 
     def test_another_projects_movement_leaves_the_work_area_unchanged(self) -> None:
@@ -756,6 +789,7 @@ class MovingWorkTest(MovingCase):
         self.assertEqual(section[0], "in progress: t-1 acme's task")
         self.assertNotIn("beta's work", "\n".join(section))
         self.assertNotIn("acme's work", "\n".join(section))
+        self.assertNotIn("beta (beta-1)", "\n".join(section))
 
     def test_only_the_active_projects_work_is_read_and_shown(self) -> None:
         self.open()
@@ -1263,7 +1297,9 @@ class RealTerminalNoProjectTest(RealTerminalCase):
         # Both projects' own work is shown, and the session names no project of
         # its own: the engine's current project is neither named nor taken.
         self.assertIn("project: none (no project is set)", shown)
-        self.assertIn("queued 2, next: a-1 acme entry point", shown)
+        self.assertIn("queued 1, next: a-1 acme entry point", shown)
+        self.assertIn("queued 1, next: b-1 beta entry point", shown)
+        self.assertNotIn("queued 2", shown)
         self.assertNotIn("project: acme", shown)
         self.assertNotIn("project: beta", shown)
         # Each project's work is read on that project's own key, never from the
@@ -1287,17 +1323,18 @@ class RealTerminalNoProjectTest(RealTerminalCase):
         self.assertIn(
             "beta (beta-1): queued 1, next: b-1 beta entry point", moved
         )
-        # The work area shows the moved work combined with the other project's
-        # queued work, attributed to no project of its own.
+        # The work area shows the moved work under its own project and keeps
+        # the other project's own work under its own name.
         self.assertIn("in progress: a-2 acme settings", moved)
         self.assertIn("queued 1, next: b-1 beta entry point", moved)
+        self.assertIn("  in progress: a-2 acme settings", moved)
         self.assertNotIn("project: acme", moved)
         self.assertNotIn("project: beta", moved)
         # The moved project's own message is written, and the other project's
         # state is left where it stands instead of being written again.
         movement = self.buffer[mark:]
         self.assertIn("acme (acme-1): in progress: a-2 acme settings", movement)
-        self.assertNotIn("beta (beta-1)", movement)
+        self.assertNotIn("beta (beta-1):", movement)
 
         self.send("\x04")
         self.read_until(
@@ -1369,9 +1406,18 @@ class RealTerminalNoProjectTest(RealTerminalCase):
         self.assertIn(
             "acme (acme-1): in progress: a-1 acme entry point", movement
         )
-        self.assertNotIn("beta (beta-1)", movement)
+        self.assertNotIn("beta (beta-1):", movement)
         self.assertIn(
             "beta (beta-1): queued 1, next: b-1 beta entry point", shown
+        )
+        self.assertIn("  in progress: a-1 acme entry point", movement)
+        self.assertIn(
+            "acme (acme-1)\r\n  queued 1, next: a-1 acme entry point",
+            self.buffer,
+        )
+        self.assertIn(
+            "beta (beta-1)\r\n  queued 1, next: b-1 beta entry point",
+            self.buffer,
         )
 
         # The other project's work moves as well: its own change appears and
@@ -1388,12 +1434,179 @@ class RealTerminalNoProjectTest(RealTerminalCase):
         self.assertIn(
             "beta (beta-1): in progress: b-1 beta entry point", other
         )
-        self.assertNotIn("acme (acme-1)", other)
+        self.assertNotIn("acme (acme-1):", other)
         self.assertIn(
             "acme (acme-1): in progress: a-1 acme entry point", shown
         )
+        self.assertIn("  in progress: b-1 beta entry point", other)
+        self.assertIn(
+            "acme (acme-1)\r\n  in progress: a-1 acme entry point",
+            self.buffer,
+        )
+        self.assertIn(
+            "beta (beta-1)\r\n  in progress: b-1 beta entry point",
+            self.buffer,
+        )
         self.assertIn("project: none (no project is set)", shown)
         self.assertNotIn("project: acme", shown)
+
+        self.send("\x04")
+        self.read_until(
+            lambda _shown: self.process.poll() is not None,
+            "the session never ended",
+        )
+        self.assertEqual(self.process.wait(timeout=10), 0)
+
+
+class RealTerminalScreenNoProjectTest(RealTerminalCase):
+    """No project on a real terminal, read as the screen the owner sees.
+
+    The terminal output is applied to a display of the terminal's own size, so
+    the rows checked are the rows the owner sees rather than the stream the
+    client wrote. Two projects with long names hold their own work, and the
+    visible screen must name both and keep every task line under its own
+    project's name as either project's work moves.
+    """
+
+    size = (100, 30)
+    project = None
+
+    FIRST = "terminal e2e (terminal-e2e-2d6d2b3d)"
+    SECOND = "terminal e2e second (terminal-e2e-second-1)"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.display = Display(*self.size)
+
+    def read_for(self, seconds: float) -> str:
+        before = len(self.buffer)
+        text = super().read_for(seconds)
+        fresh = self.buffer[before:]
+        if fresh:
+            self.display.write(fresh)
+        return text
+
+    def visible_rows(self):
+        return ["".join(row).rstrip() for row in self.display.rows]
+
+    def blocks(self):
+        """The visible rows of each project's own block in the work area."""
+        rows = self.visible_rows()
+        labels = (self.FIRST, self.SECOND)
+        found = []
+        for label in labels:
+            places = [index for index, row in enumerate(rows) if row == label]
+            self.assertTrue(
+                places,
+                "the screen does not name %r:\n%s" % (label, "\n".join(rows)),
+            )
+            found.append((label, places[-1]))
+        found.sort(key=lambda item: item[1])
+        blocks = {}
+        for position, (label, start) in enumerate(found):
+            end = found[position + 1][1] if position + 1 < len(found) else len(rows)
+            block = rows[start + 1:end]
+            while block and not block[-1].strip():
+                block.pop()
+            blocks[label] = "".join(block)
+        return blocks
+
+    def hold(self, first, second):
+        return state(
+            [],
+            projects=[
+                {"id": "terminal-e2e-2d6d2b3d", "name": "terminal e2e"},
+                {
+                    "id": "terminal-e2e-second-1",
+                    "name": "terminal e2e second",
+                },
+            ],
+            projects_text="",
+            work={
+                "terminal-e2e-2d6d2b3d": first,
+                "terminal-e2e-second-1": second,
+            },
+        )
+
+    def test_every_task_line_sits_under_its_own_project_on_the_rendered_screen(
+        self,
+    ) -> None:
+        kite = {"id": "20260101000105_kite-task", "state": "done", "title": "kite"}
+        owl = {"id": "20260101000106_owl-task", "state": "ready", "title": "owl"}
+        first = [
+            {"id": "20260101000101_one-task", "state": "done", "title": "one"},
+            {"id": "20260101000102_two-task", "state": "done", "title": "two"},
+            {"id": "20260101000103_three-task", "state": "done", "title": "three"},
+            kite,
+            owl,
+        ]
+        plover = {
+            "id": "20260101000201_plover-task",
+            "state": "running",
+            "title": "plover",
+        }
+        finch = {"id": "20260101000200_finch-task", "state": "done", "title": "finch"}
+        heron = {"id": "20260101000202_heron-task", "state": "ready", "title": "heron"}
+        second = [plover, finch, heron]
+        self.set_state(self.hold(first, second))
+        self.read_until(
+            lambda shown: "kite" in shown
+            and "plover" in shown
+            and "owl" in shown
+            and "heron" in shown,
+            "the work of both projects never reached the screen",
+        )
+        blocks = self.blocks()
+        self.assertIn("completed 4, last: 20260101000105_kite-task kite", blocks[self.FIRST])
+        self.assertIn("queued 1, next: 20260101000106_owl-task owl", blocks[self.FIRST])
+        for name in ("plover", "finch", "heron", "completed 1"):
+            self.assertNotIn(name, blocks[self.FIRST])
+        self.assertIn("in progress: 20260101000201_plover-task plover", blocks[self.SECOND])
+        self.assertIn("completed 1, last: 20260101000200_finch-task finch", blocks[self.SECOND])
+        self.assertIn("queued 1, next: 20260101000202_heron-task heron", blocks[self.SECOND])
+        for name in ("kite", "owl", "completed 4"):
+            self.assertNotIn(name, blocks[self.SECOND])
+
+        # The first project's work moves: its own block changes while the other
+        # project's block keeps the work it showed.
+        raven = {"id": "20260101000107_raven-task", "state": "ready", "title": "raven"}
+        self.set_state(self.hold(first[:-1] + [raven], second))
+        self.read_until(
+            lambda shown: "raven" in shown,
+            "the moved work of the first project never appeared",
+        )
+        blocks = self.blocks()
+        self.assertIn("queued 1, next: 20260101000107_raven-task raven", blocks[self.FIRST])
+        self.assertNotIn("plover", blocks[self.FIRST])
+        self.assertIn("in progress: 20260101000201_plover-task plover", blocks[self.SECOND])
+        self.assertIn("completed 1, last: 20260101000200_finch-task finch", blocks[self.SECOND])
+        self.assertIn("queued 1, next: 20260101000202_heron-task heron", blocks[self.SECOND])
+        self.assertNotIn("raven", blocks[self.SECOND])
+
+        # The other project's work moves as well: its own block changes while
+        # the first project's block stays where it was.
+        self.set_state(
+            self.hold(
+                first[:-1] + [raven],
+                [
+                    finch,
+                    dict(plover, state="done"),
+                    dict(heron, state="running"),
+                ],
+            )
+        )
+        self.read_until(
+            lambda shown: "in progress: 20260101000202_heron-task heron"
+            in shown,
+            "the moved work of the second project never appeared",
+        )
+        blocks = self.blocks()
+        self.assertIn("queued 1, next: 20260101000107_raven-task raven", blocks[self.FIRST])
+        self.assertNotIn("plover", blocks[self.FIRST])
+        self.assertNotIn("heron", blocks[self.FIRST])
+        self.assertIn("in progress: 20260101000202_heron-task heron", blocks[self.SECOND])
+        self.assertIn("completed 2, last: 20260101000201_plover-task plover", blocks[self.SECOND])
+        self.assertNotIn("raven", blocks[self.SECOND])
 
         self.send("\x04")
         self.read_until(

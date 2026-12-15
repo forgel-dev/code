@@ -4,7 +4,8 @@ The first screen carries one section of at most two rows: the task in progress,
 the last completed task with the number of completed tasks and the next queued
 task with the number still queued, of the selected project only — or, with no
 project selected, the work the daemon reports for every project it holds,
-unfiltered and attributed to no project of the session's own. The whole
+unfiltered, each project's own work under its own name and attributed to no
+project of the session's own. The whole
 completed-task history is no longer printed, and work that moves changes the
 section's own rows in place without adding a line or repeating a section that
 says what it already says.
@@ -170,8 +171,22 @@ class Screen(io.StringIO):
 
 def is_section_row(row: str) -> bool:
     """Whether ``row`` is one of the working-state section's own rows."""
-    return row.startswith(
-        ("in progress: ", "completed ", "queued ", "no task in progress", "no project selected")
+    return (
+        row.startswith(
+            (
+                "in progress: ",
+                "completed ",
+                "queued ",
+                "no task in progress",
+                "no project selected",
+            )
+        )
+        or row.startswith("  ")
+        or (
+            row.endswith(")")
+            and " (" in row
+            and not row.startswith(("*", "▸", "•", "…"))
+        )
     )
 
 
@@ -442,12 +457,11 @@ class OpeningScreenTest(SectionCase):
         self.open(project=None)
         self.assertFalse(self.store.selected())
         _journal, section, _input = self.layout()
-        self.assertLessEqual(len(section), 2, section)
-        # The work the daemon reports is shown unfiltered, with no project of
-        # the session's own named.
-        self.assertEqual(section[0], "in progress: t-1 the daemon's task")
-        self.assertIn("queued 1, next: t-2 the next task", section[1])
-        self.assertNotIn("acme", "\n".join(section))
+        # The work the daemon reports is shown unfiltered, each project's own
+        # work under its own name, with no project of the session's own named.
+        self.assertEqual(section[0], "acme (acme-1)")
+        self.assertEqual(section[1], "  in progress: t-1 the daemon's task")
+        self.assertEqual(section[2], "  queued 1, next: t-2 the next task")
         self.assertIn("project: none (no project is set)", self.screen.text())
 
     def test_only_the_selected_projects_tasks_are_shown(self) -> None:

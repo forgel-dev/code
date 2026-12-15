@@ -736,8 +736,12 @@ class Composition:
         self.work: List[str] = []
         # The compact working-state section: at most two rows, drawn in place
         # above the input line so its own rows change without a line being
-        # added.
+        # added. A section grouped by project keeps one block per project and
+        # wraps its rows instead of cutting them, so every project's own work
+        # stays whole under its own name.
         self.section: List[str] = []
+        self.section_limit: Optional[int] = MAX_SECTION_ROWS
+        self.section_wrap = False
         # The in-flight indicator: ``None`` when no request is in flight, the
         # empty string before a concrete action is reported, and the reported
         # action while one is. It is drawn in place as one row, so its updates
@@ -888,16 +892,31 @@ class Composition:
         project = self.region_lines(PROJECT_REGION, self.project_state)
         return project + self.region_lines(WORK_REGION, self.work)
 
-    def set_section(self, lines: Sequence[str]) -> bool:
+    def set_section(
+        self,
+        lines: Sequence[str],
+        limit: Optional[int] = MAX_SECTION_ROWS,
+        wrap: bool = False,
+    ) -> bool:
         """Show ``lines`` as the working-state section; ``False`` when unchanged.
 
-        The section says what it says in at most two rows. A section that would
-        repeat what it already says is not set, so the screen writes nothing.
+        A section without its own grouping says what it says in at most
+        ``limit`` rows and a row longer than the display is shortened. A
+        grouped section states every group's rows whole, wrapped to the display
+        instead of cut, and its ``limit`` of ``None`` keeps every group. A
+        section that would repeat what it already says is not set, so the
+        screen writes nothing.
         """
         wanted = list(lines)
-        if wanted == self.section:
+        if (
+            wanted == self.section
+            and limit == self.section_limit
+            and wrap == self.section_wrap
+        ):
             return False
         self.section = wanted
+        self.section_limit = limit
+        self.section_wrap = wrap
         self.touch()
         return True
 
@@ -1275,23 +1294,37 @@ class Composition:
     def section_lines(self, width: int) -> List[str]:
         """The working-state section as rows: one row per line, at most two.
 
-        A line longer than the display is shortened to it, so the section keeps
-        its own rows instead of wrapping into more of them, and every row is
-        drawn in the colour of the task list — including the plain statement a
-        project with no work of its own shows.
+        An ungrouped section shortens a line longer than the display to it, so
+        it keeps its own rows instead of wrapping into more of them; a grouped
+        section wraps each project's own rows whole so none of its work is cut.
+        Every row is drawn in the colour of the task list — including the plain
+        statement a project with no work of its own shows.
         """
         coloured = self.coloured()
+        lines = (
+            list(self.section)
+            if self.section_limit is None
+            else self.section[: self.section_limit]
+        )
+        if self.section_wrap:
+            rows: List[str] = []
+            for line in lines:
+                rows.extend(
+                    region_styled(row, TASKS_REGION, coloured)
+                    for row in plain_lines(line, width)
+                )
+            return rows
         rows = [
             region_styled(shorten(line, width), TASKS_REGION, coloured)
-            for line in self.section[:MAX_SECTION_ROWS]
+            for line in lines
         ]
-        # A section that says something always takes its two rows, an absent
+        # A section that says something always takes its rows, an absent
         # part leaving its row empty: its size and its place never change as the
         # work moves, so a change of the work is drawn in the rows it already has
         # and nothing under it moves. A section with nothing at all to say takes
         # no row, as it did before.
-        if rows:
-            rows.extend([""] * (MAX_SECTION_ROWS - len(rows)))
+        if rows and self.section_limit is not None:
+            rows.extend([""] * max(0, self.section_limit - len(rows)))
         return rows
 
     def indicator_lines(self, width: int) -> List[str]:
