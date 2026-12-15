@@ -32,6 +32,9 @@ MAX_INPUT_ROWS = 6
 MAX_STATE_ROWS = 8
 # The working-state section says what it says in at most two rows.
 MAX_SECTION_ROWS = 2
+# Rows the opening screen keeps free above the identity so the state the
+# session reads as it opens lands without pushing the identity off the screen.
+STARTUP_SPARE_ROWS = 2
 
 # The regions the interactive screen is drawn in. Each carries a colour of its
 # own, so the owner tells at a glance where a part of the screen belongs: the
@@ -1914,6 +1917,7 @@ class ScreenPainter:
         write,
         width: int = 80,
         identity: Sequence[str] = (),
+        history: Optional[int] = None,
     ) -> None:
         self.write = write
         self.journal = LogPainter(self._collect, width, drawn=True)
@@ -1922,6 +1926,12 @@ class ScreenPainter:
         # session has to say and never written again.
         self.identity = list(identity)
         self.identity_written = False
+        # How many leading blocks of the composition are the history the
+        # session restored from an earlier run, or ``None`` when there is none
+        # to bound. The first screen shows a bounded recent part of it, the rest
+        # above the identity in the terminal's own scrollback.
+        self.history = history
+        self.started = False
         # The section and the input line as they stand on the screen, and the
         # caret inside them.
         self.region: List[str] = []
@@ -1932,6 +1942,114 @@ class ScreenPainter:
 
     def _collect(self, text: str) -> None:
         self.pending += text
+
+    def _history_lines(
+        self, composition: "Composition", count: int, width: int
+    ) -> Tuple[List[str], bool]:
+        """The restored history as the journal would write it, and whether it
+        opened the dialog."""
+        historical = Composition(composition.labels, composition.style)
+        historical.blocks = list(composition.blocks[:count])
+        chunks: List[str] = []
+        painter = LogPainter(chunks.append, width, drawn=True)
+        painter.paint(historical)
+        return "".join(chunks).splitlines(), painter.dialog_shown
+
+    @staticmethod
+    def _display_rows(lines: Sequence[str], width: int) -> List[int]:
+        """How many terminal rows each already-styled line takes at ``width``."""
+        return [
+            len(cell_rows(STYLE.sub("", line), width))
+            for line in lines
+        ]
+
+    def _follow_rows(
+        self, composition: "Composition", count: int, width: int, dialog: bool
+    ) -> int:
+        """How many rows the journal writes here after the restored history."""
+        tail = Composition(composition.labels, composition.style)
+        tail.blocks = list(composition.blocks[count:])
+        tail.work = list(composition.work)
+        tail.project_state = list(composition.project_state)
+        chunks: List[str] = []
+        painter = LogPainter(chunks.append, width, drawn=True)
+        painter.dialog_shown = dialog
+        painter.paint(tail)
+        lines = "".join(chunks).splitlines()
+        return sum(self._display_rows(lines, width))
+
+    @staticmethod
+    def _lines_text(lines: Sequence[str]) -> str:
+        return "".join(line + "\n" for line in lines)
+
+    def _begin(
+        self,
+        composition: "Composition",
+        width: int,
+        height: int,
+        region: Sequence[str],
+    ) -> str:
+        """What is written above the journal on the first drawing of a session.
+
+        The identity opens the session. When the restored history would fill
+        more of the window than the identity, the working state and the live
+        region leave, the older part is written above the identity, where the
+        terminal's own scrollback keeps it, and only a bounded recent part is
+        written below it. A restored history that fits is left whole.
+        """
+        identity = ""
+        if self.identity and not self.identity_written:
+            self.identity_written = True
+            identity = "\n".join(self.identity) + "\n"
+        count = min(self.history or 0, len(composition.blocks))
+        if count <= 0:
+            return identity
+        history, dialog = self._history_lines(composition, count, width)
+        if not history:
+            return identity
+        follow = self._follow_rows(composition, count, width, dialog)
+        room = height - len(self.identity) - follow - len(region)
+        rows = self._display_rows(history, width)
+        if sum(rows) <= room:
+            # The whole restored history fits the screen beside the identity,
+            # the state and the live region: the opening screen is unchanged.
+            return identity
+        allowed = max(0, room - STARTUP_SPARE_ROWS)
+        recent_count = 0
+        used = 0
+        for line_rows in reversed(rows):
+            if used + line_rows > allowed:
+                break
+            used += line_rows
+            recent_count += 1
+        older = history[: len(history) - recent_count]
+        recent = history[len(history) - recent_count:] if recent_count else []
+        self.journal.block = count
+        self.journal.item = 0
+        self.journal.lines = 0
+        self.journal.partial = ""
+        self.journal.tail = ""
+        self.journal.open_text = ""
+        self.journal.row_text = ""
+        self.journal.dialog_shown = dialog
+        self.journal.titled = False
+        # The rows the bound does not fill stay blank above the identity, so
+        # the state the session reads as it opens lands there without pushing
+        # the identity off the screen and no older entry shows on it.
+        padding = max(
+            0,
+            height
+            - len(self.identity)
+            - used
+            - follow
+            - len(region),
+        )
+        return (
+            self._lines_text(older)
+            + "\n" * padding
+            + identity
+            + self._lines_text(recent)
+        )
 
     def paint(
         self,
@@ -1953,13 +2071,6 @@ class ScreenPainter:
             # row still growing ends where it stopped.
             self.journal.resize(width)
         open_row = self.journal.open_row()
-        self.journal.paint(composition)
-        if self.identity and not self.identity_written:
-            # The identity opens the journal: it is written once, in the same
-            # order as the rest, so the terminal's own scrollback keeps it and
-            # its own pointer selects it.
-            self.identity_written = True
-            self.pending = "\n".join(self.identity) + "\n" + self.pending
         section = composition.section_lines(width)
         indicator = composition.indicator_lines(width)
         question = composition.question_lines(width)
@@ -2006,6 +2117,17 @@ class ScreenPainter:
             + place[0],
             place[1],
         )
+        preface = ""
+        if not self.started:
+            self.started = True
+            # The identity opens the journal: it is written once, in the same
+            # order as the rest, so the terminal's own scrollback keeps it and
+            # its own pointer selects it. The restored history is bounded here
+            # against the window the session opened on.
+            preface = self._begin(composition, width, height, region)
+        self.journal.paint(composition)
+        if preface:
+            self.pending = preface + self.pending
         if (
             not self.pending
             and not resized

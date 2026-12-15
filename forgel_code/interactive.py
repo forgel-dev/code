@@ -3489,7 +3489,9 @@ class InteractiveSession:
         # The conversation this working place already had: it is shown again in
         # its place and continued, as if the session had never ended.
         self.transcript = Transcript(store.path.parent / "conversations", self.place)
-        self.composition.blocks.extend(self.transcript.load())
+        restored = self.transcript.load()
+        self.restored_count = len(restored)
+        self.composition.blocks.extend(restored)
         self.keep_lock = threading.Lock()
         # Output that is not a terminal is a captured stream: each line is
         # written as it is, without being re-wrapped for a screen width.
@@ -4524,7 +4526,9 @@ class InteractiveSession:
                 painter = self.screen_painter
                 if painter is None:
                     painter = ScreenPainter(
-                        self.terminal.write, identity=self.identity_block(width)
+                        self.terminal.write,
+                        identity=self.identity_block(width),
+                        history=self.restored_count,
                     )
                     self.screen_painter = painter
                 painter.paint(
