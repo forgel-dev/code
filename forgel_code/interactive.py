@@ -6340,6 +6340,11 @@ class InteractiveSession:
         if not surface:
             return False
         name = key.name
+        if name != "escape" and not self.composer.empty():
+            # The message being composed owns the keyboard: its caret and
+            # editing keys move through it and Enter sends it, while the task
+            # view keeps its own keys whenever the input window holds no text.
+            return False
         entries = list(surface.get("entries") or [])
         mode = str(surface.get("mode") or "list")
         if mode == "detail":
