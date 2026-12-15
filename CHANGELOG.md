@@ -74,6 +74,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Point the README install, update and uninstall commands at the current `v0.2.0` release installer — the documented commands no longer fetch the stale install script, and all three name one and the same install-script URL.
 - Decide the installer's fresh-login-shell check by what that shell answers — the installation no longer abandons a new login shell that needs a while and judges it without its own answer: it waits for that shell to finish, so a shell that takes several seconds is verified by the location it reports, and reaching the check's own limit is always a failure that says the shell did not answer, never a pass and never silence. A shell that ends inside the limit with its own failure is reported with that outcome, which is distinguishable from the limit being reached, and no path through the check yields a verdict that differs from what the shell itself reported. Every run states what the fresh session resolved — the location at which `forgel-code` was found, or a plain statement that it was not found — and a failing run names the configuration change it made, where the client was placed, what the fresh session resolved and the concrete next step, and never states a successful installation, while a passing run states that the installation succeeded. The installation itself is unchanged: the client is placed where it was placed before, the `PATH` block is written exactly once, and a repeated run leaves the rest of the profile as it was. The client's own checks drive a real login shell that answers only after several seconds and one that never answers, and fail when a non-answering shell would be accepted as a pass or when the reported verdict does not follow what the shell answered.
 
+## [0.10.0] - 2026-12-15
+
+### Added
+
+- Bound the history shown on client startup — On start the client shows a limited, readable amount of history instead of filling the whole terminal window with it, while the existing logo, versions and coloured regions remain. Needed to keep startup uncluttered.
+- Present the release task list as a structured colour-coded view with a structured detail view — The task-list command shows a readable structured list of the current release's tasks coloured by status and marks the active task, and only when a task is selected does the client show its detail (name, status, requirements document) in an orderly structured layout instead of dumping full documents for every task. Needed to replace the raw full-detail output.
+- Redraw the input frame cleanly on terminal resize — Resizing the terminal, including while the input area is drawn, leaves no stray frame fragments or duplicated input-box borders; the screen redraws cleanly at the new size. Needed to fix the remaining resize artifacts.
+- Render the live activity stream continuously in the client — The client consumes the engine's activity stream and displays model and runtime actions, tool activity, task status changes and release stage transitions as they happen, from request submission to release completion, without the owner asking. Needed to satisfy the live end-to-end progress requirement.
+- Show a persistent live indicator of the current action while a request is in flight — While a request is being processed the client keeps a visible, live-updating indicator naming the current action so the screen never looks frozen after text is submitted. Needed to fix the missing feedback until the model answers.
+
+
 ## [0.9.0] - 2026-12-14
 
 ### Added
