@@ -4056,6 +4056,10 @@ class InteractiveSession:
         # it, kept in the work area of no project so every project's identity and
         # its own state stay whole on the screen as the work moves.
         self.daemon_listing: str = ""
+        # The unfiltered list of every project as the fixed screen shows it,
+        # with its own closing rule: a persistent region drawn above the
+        # working-state section and never written into the journal.
+        self.listing_region: List[str] = []
         # Whether the engine answered a supported version. A session opened on
         # an engine that could not be confirmed still runs: the failure is
         # stated in the session, and every later request retries the
@@ -5104,6 +5108,9 @@ class InteractiveSession:
         sentences it always had. A state that did not change is not drawn again,
         so nothing on the screen is repeated while the state stays the same.
         """
+        listing = self.shown_listing_region()
+        self.listing_region = listing
+        listed = self.composition.set_project_list(listing)
         if self.terminal.is_tty():
             lines = list(self.state_journal)
             if not lines:
@@ -5141,7 +5148,7 @@ class InteractiveSession:
                 )
         # The journal states the selected project first and the current work
         # after it, so each part is drawn in the colour of its own region.
-        return self.composition.set_work(lines[1:], lines[:1]) or changed
+        return self.composition.set_work(lines[1:], lines[:1]) or changed or listed
 
     # -- engine ---------------------------------------------------------
 
@@ -5628,24 +5635,37 @@ class InteractiveSession:
             outcome=self.work_outcome,
         )
 
-    def project_section_lines(self) -> List[str]:
-        """The work area of no project: every project's own state and work.
+    def listing_region_lines(self) -> List[str]:
+        """The unfiltered list of every project, as the fixed screen shows it.
 
-        The daemon's newest listing of the projects it holds is shown whole
-        and contiguous, each project on the rows the engine wrote it in with
-        its own identity and its own state as the engine states it, closed by
-        its own rule so no per-project row ever reads as part of the list and
-        the list stays readable on the screen as the journal grows. Beside
-        that each project states its own work in its own block under its own
-        name: its task in progress, its completed count and last completed
-        task and its queued count and next task. The listing stays in the work
-        area as the work moves; no project's task line is ever placed under
-        another project's name, and no project's rows stand in for another's.
+        With no project set the daemon's own listing of every project it holds
+        is a region of its own on the fixed part of the screen, closed by its
+        own rule so the per-project work rows beside it never read as part of
+        the list. It is redrawn with every frame and never travels with the
+        scrolling journal. With a project set, or when the project could not
+        be determined, there is no such region.
+        """
+        if self.project or self.origin == UNKNOWN or not self.daemon_listing:
+            return []
+        return self.daemon_listing.split("\n") + [LISTING_RULE]
+
+    def shown_listing_region(self) -> List[str]:
+        """The listing region the surface in use draws, its rows masked."""
+        if not self.terminal.is_tty():
+            return []
+        return [redact(line) for line in self.listing_region_lines()]
+
+    def project_section_lines(self) -> List[str]:
+        """The work rows of no project: every project's own work under its name.
+
+        Each project states its own work in its own block under its own name:
+        its task in progress, its completed count and last completed task and
+        its queued count and next task. No project's task line is ever placed
+        under another project's name, and no project's rows stand in for
+        another's. The daemon's unfiltered list of every project stands above
+        these rows as its own persistent region of the fixed screen.
         """
         lines: List[str] = []
-        if self.daemon_listing:
-            lines.extend(self.daemon_listing.split("\n"))
-            lines.append(LISTING_RULE)
         for key, name, entries, stage in self.project_work:
             lines.append(project_label(name, key))
             rows = work_section(entries, self.lang, stage=stage)
@@ -5665,7 +5685,8 @@ class InteractiveSession:
         section that says what it already says is not drawn again.
         """
         kept = [redact(line) for line in self.section_lines()]
-        if kept == self.section:
+        listing = self.shown_listing_region()
+        if kept == self.section and listing == self.listing_region:
             return
         self.section = kept
         self.sync_work()
@@ -5686,7 +5707,8 @@ class InteractiveSession:
     def update_section(self) -> bool:
         """Compose the section for the work last read; ``True`` when it changed."""
         kept = [redact(line) for line in self.section_lines()]
-        if kept == self.section:
+        listing = self.shown_listing_region()
+        if kept == self.section and listing == self.listing_region:
             return False
         self.section = kept
         return True
@@ -5923,10 +5945,12 @@ class InteractiveSession:
         text = redact("\n".join(lines))
         kept_journal = [redact(line) for line in journal or []]
         kept_section = [redact(line) for line in section or []]
+        kept_listing = self.shown_listing_region()
         if (
             text == self.last_state
             and kept_journal == self.state_journal
             and kept_section == self.section
+            and kept_listing == self.listing_region
         ):
             return
         self.last_state = text

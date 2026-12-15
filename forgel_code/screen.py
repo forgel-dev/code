@@ -734,6 +734,11 @@ class Composition:
         # project, and the state of the current work beside it.
         self.project_state: List[str] = []
         self.work: List[str] = []
+        # The unfiltered list of every project, drawn as a region of its own in
+        # the fixed part of the screen with every frame, so it stays visible
+        # while the journal and the answer history accumulate. Its block is
+        # kept whole and contiguous and never becomes journal content.
+        self.project_list: List[str] = []
         # The compact working-state section: at most two rows, drawn in place
         # above the input line so its own rows change without a line being
         # added. A section grouped by project keeps one block per project and
@@ -891,6 +896,36 @@ class Composition:
         """The state area as it is written: the project, then the current work."""
         project = self.region_lines(PROJECT_REGION, self.project_state)
         return project + self.region_lines(WORK_REGION, self.work)
+
+    def set_project_list(self, lines: Sequence[str]) -> bool:
+        """Show ``lines`` as the unfiltered list of every project; ``False`` unchanged.
+
+        The list is a persistent region of the fixed screen: it is redrawn with
+        every frame above the work section and inside the live part, so the
+        journal and the answer history accumulating never scroll it away.
+        """
+        wanted = list(lines)
+        if wanted == self.project_list:
+            return False
+        self.project_list = wanted
+        self.touch()
+        return True
+
+    def project_list_lines(self, width: int) -> List[str]:
+        """The unfiltered list as rows, wrapped whole to the display.
+
+        Every row of the list is kept whole, wrapped rather than cut, so the
+        header, every project's entry and the closing rule stay readable at any
+        width. The rows carry the colour of the task-list region.
+        """
+        coloured = self.coloured()
+        rows: List[str] = []
+        for line in self.project_list:
+            rows.extend(
+                region_styled(row, TASKS_REGION, coloured)
+                for row in plain_lines(line, width)
+            )
+        return rows
 
     def set_section(
         self,
@@ -1724,34 +1759,64 @@ class Composition:
         the state above it as far as it has room, so the frame around the text
         is never cut in half.
         """
-        head = [self.state_title(width)]
+        title = [self.state_title(width)]
         state = self.state_lines(width)
         if len(state) > MAX_STATE_ROWS:
             state = state[-MAX_STATE_ROWS:]
-        head.extend(state)
-        head.extend(self.section_lines(width))
-        head.extend(self.indicator_lines(width))
-        head.extend(self.question_lines(width))
+        # The unfiltered list of every project is its own persistent block:
+        # it is redrawn with every frame above the working-state section and
+        # never becomes part of the scrolling journal.
+        listing = self.project_list_lines(width)
+        section = self.section_lines(width)
+        indicator = self.indicator_lines(width)
+        question = self.question_lines(width)
+        before = title + state
+        after = section + indicator + question
         rows = MAX_INPUT_ROWS + 2
         if height is not None and self.task_view:
             # The task list and the task detail keep their own room above the
             # input window, so the rows of a list or a long document scroll
             # inside the screen instead of pushing the input frame away.
+            head = before + listing + after
             room = max(0, height - 1 - len(head) - INPUT_MIN_ROWS)
-            head.extend(self.task_view_lines(width, room))
+            tail = self.task_view_lines(width, room) + self.suggestion_lines(width)
         elif self.task_view:
-            head.extend(self.task_view_lines(width))
-        head.extend(self.suggestion_lines(width))
+            tail = self.task_view_lines(width) + self.suggestion_lines(width)
+        else:
+            tail = self.suggestion_lines(width)
+        head = before + listing + after + tail
         if height is not None:
             # The live part never stands outside the display: the input window
-            # gives way to its frame first and the state above it keeps what
-            # room the rest leaves.
+            # gives way to its frame first and the rows above it keep what room
+            # the rest leaves. The unfiltered list stays whole while it fits;
+            # the state above it and the work rows beside it give way first.
             if self.task_view:
                 rows = min(rows, max(0, height - 1 - len(head)))
             else:
-                rows = min(rows, max(0, height - 1))
-                keep = max(0, height - 1 - rows)
-                head = head[max(0, len(head) - keep):] if keep else []
+                total = max(0, height - 1)
+                rows = min(rows, total)
+                # The unfiltered list keeps its whole block beside the input
+                # window while both fit: the state and work rows give way.
+                reserved = (
+                    len(listing)
+                    if listing and len(listing) + INPUT_MIN_ROWS <= total
+                    else 0
+                )
+                if total - rows < reserved:
+                    rows = max(
+                        INPUT_MIN_ROWS if reserved else 0, total - reserved
+                    )
+                keep = max(0, total - rows)
+                if len(head) > keep:
+                    if listing and keep >= len(listing):
+                        room = keep - len(listing)
+                        kept_after = after + tail
+                        after_kept = kept_after[-room:] if room else []
+                        room -= len(after_kept)
+                        before_kept = before[-room:] if room else []
+                        head = before_kept + listing + after_kept
+                    else:
+                        head = head[len(head) - keep:] if keep else []
         input_region, cursor = self.input_lines(width, text, prompt, caret, rows)
         lines = head + input_region
         return lines, (len(head) + cursor[0], cursor[1])
@@ -2399,29 +2464,46 @@ class ScreenPainter:
             # row still growing ends where it stopped.
             self.journal.resize(width)
         open_row = self.journal.open_row()
+        # The unfiltered list of every project is a region of the fixed screen
+        # of its own, redrawn with every frame above the working-state section,
+        # so the journal accumulating around it never scrolls it off the top.
+        project_list = composition.project_list_lines(width)
         section = composition.section_lines(width)
         indicator = composition.indicator_lines(width)
         question = composition.question_lines(width)
         suggestions = composition.suggestion_lines(width)
-        # The input window is drawn whole; the section, the in-flight
-        # indicator, the question, the task list or detail and the commands
-        # offered after a slash keep the rows the display has left above it, so
-        # the frame around the text is never cut. The question comes before the
-        # indicator and the section: it is what the keyboard is acting on, the
-        # indicator persists for the whole request and the commands offered
+        # The input window is drawn whole; the list of every project, the
+        # section, the in-flight indicator, the question, the task list or
+        # detail and the commands offered after a slash keep the rows the
+        # display has left above it, so the frame around the text is never cut.
+        # The unfiltered list keeps its whole block while it fits, so its
+        # header, every project's entry and its closing rule stay on screen at
+        # once; the rows beside it give way first. The question comes before
+        # the indicator and the section: it is what the keyboard is acting on,
+        # the indicator persists for the whole request and the commands offered
         # stand nearest the input window they belong to. The state of the work
         # is written into the journal where it changed and never drawn again
         # beside itself, so a row of it that already says what it says is not
         # written a second time.
         limit = max(0, height - 1)
         room = max(0, limit - INPUT_MIN_ROWS)
-        if len(question) > room:
-            question = question[:room]
-        if len(indicator) > max(0, room - len(question)):
-            indicator = indicator[:max(0, room - len(question))]
-        if len(section) > max(0, room - len(question) - len(indicator)):
-            section = section[:max(0, room - len(question) - len(indicator))]
-        task_room = max(0, room - len(question) - len(indicator) - len(section))
+        if len(project_list) > room:
+            project_list = project_list[:room]
+        rest = max(0, room - len(project_list))
+        if len(question) > rest:
+            question = question[:rest]
+        if len(indicator) > max(0, rest - len(question)):
+            indicator = indicator[:max(0, rest - len(question))]
+        if len(section) > max(0, rest - len(question) - len(indicator)):
+            section = section[:max(0, rest - len(question) - len(indicator))]
+        task_room = max(
+            0,
+            room
+            - len(project_list)
+            - len(question)
+            - len(indicator)
+            - len(section),
+        )
         task_view = composition.task_view_lines(width, task_room)
         rest = max(0, task_room - len(task_view))
         if len(suggestions) > rest:
@@ -2431,6 +2513,7 @@ class ScreenPainter:
             min(
                 MAX_INPUT_ROWS + 2,
                 limit
+                - len(project_list)
                 - len(section)
                 - len(indicator)
                 - len(question)
@@ -2439,10 +2522,19 @@ class ScreenPainter:
             ),
         )
         region, place = composition.input_lines(width, text, prompt, caret, rows)
-        last = len(section) + len(indicator)
-        region = section + indicator + question + task_view + suggestions + region
+        last = len(project_list) + len(section) + len(indicator)
+        region = (
+            project_list
+            + section
+            + indicator
+            + question
+            + task_view
+            + suggestions
+            + region
+        )
         place = (
-            len(section)
+            len(project_list)
+            + len(section)
             + len(indicator)
             + len(question)
             + len(task_view)

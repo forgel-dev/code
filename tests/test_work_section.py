@@ -492,8 +492,11 @@ class OpeningScreenTest(SectionCase):
 
         self.set_state(snapshot("task paused", "running the audit"))
         self.open(project=None)
+        # The unfiltered list is a persistent region of the fixed screen of
+        # its own, closed by its own rule; the work rows stand beside it under
+        # their own project names.
         self.assertEqual(
-            self.session.section,
+            self.session.listing_region,
             [
                 "Projects: 2",
                 "* acme-1  acme",
@@ -501,6 +504,11 @@ class OpeningScreenTest(SectionCase):
                 "  beta-1  beta",
                 "    gen 1  running the audit",
                 interactive.LISTING_RULE,
+            ],
+        )
+        self.assertEqual(
+            self.session.section,
+            [
                 "acme (acme-1)",
                 "  queued 1, next: a-1 acme entry point",
                 "",
@@ -516,6 +524,7 @@ class OpeningScreenTest(SectionCase):
             "    gen 1  task paused",
             "  beta-1  beta",
             "    gen 1  running the audit",
+            interactive.LISTING_RULE,
             "acme (acme-1)",
             "beta (beta-1)",
         ):
@@ -531,7 +540,7 @@ class OpeningScreenTest(SectionCase):
         self.set_state(moved)
         self.read()
         self.assertEqual(
-            self.session.section,
+            self.session.listing_region,
             [
                 "Projects: 2",
                 "* acme-1  acme",
@@ -539,6 +548,11 @@ class OpeningScreenTest(SectionCase):
                 "  beta-1  beta",
                 "    gen 1  running the audit",
                 interactive.LISTING_RULE,
+            ],
+        )
+        self.assertEqual(
+            self.session.section,
+            [
                 "acme (acme-1)",
                 "  in progress: a-1 acme entry point",
                 "",
@@ -668,8 +682,10 @@ class OpeningScreenTest(SectionCase):
         self.set_state(snapshot("running the audit", "task paused"))
         self.open(project=None)
         # The listing the daemon wrote carries each project's own state as that
-        # project's entry states it, beside each project's own work block.
-        self.assertEqual(self.session.section[:5], expected)
+        # project's entry states it, as a persistent region of the fixed screen
+        # beside each project's own work block.
+        self.assertEqual(self.session.listing_region[:5], expected)
+        self.assertEqual(self.session.listing_region[5], interactive.LISTING_RULE)
         self.assertIn("acme (acme-1)", self.session.section)
         self.assertIn("beta (beta-1)", self.session.section)
         shown = self.screen.text()
@@ -686,7 +702,7 @@ class OpeningScreenTest(SectionCase):
         self.set_state(moved)
         self.read()
         self.assertEqual(
-            self.session.section[:5],
+            self.session.listing_region[:5],
             [
                 "Projects: 2",
                 "* acme-1  acme",
@@ -715,7 +731,7 @@ class OpeningScreenTest(SectionCase):
         self.set_state(silent)
         self.read()
         self.assertEqual(
-            self.session.section[:5],
+            self.session.listing_region[:5],
             [
                 "Projects: 2",
                 "* acme-1  acme",
@@ -1007,6 +1023,55 @@ class MovingWorkTest(SectionCase):
 
         self.assertEqual(self.screen.getvalue(), before)
         self.assertEqual(self.screen.text().count(status), 1)
+
+
+class PersistentListingRegionTest(unittest.TestCase):
+    """The unfiltered list is a persistent region of the fixed screen."""
+
+    LIST = [
+        "Projects: 2",
+        "* acme-1  acme  task paused",
+        "* beta-1  beta  working on the release",
+        interactive.LISTING_RULE,
+    ]
+
+    def frame_rows(self, height: int):
+        comp = screen.Composition(dict(LABELS))
+        comp.set_project_list(self.LIST)
+        comp.set_section(
+            [
+                "acme (acme-1)",
+                "  queued 1, next: a-1 acme entry point",
+                "",
+                "beta (beta-1)",
+                "  in progress: b-1 beta entry point",
+                "",
+            ],
+            limit=None,
+            wrap=True,
+        )
+        self.assertEqual(comp.project_list_lines(100), self.LIST)
+        lines, _cursor = comp.frame(100, height, "", PROMPT, 0)
+        return [row.rstrip() for row in lines]
+
+    def test_the_list_is_drawn_above_the_work_rows_and_the_input_window(self) -> None:
+        rows = self.frame_rows(30)
+        start = rows.index("Projects: 2")
+        self.assertEqual(rows[start:start + 4], self.LIST)
+        self.assertEqual(rows[start + 4], "acme (acme-1)")
+        self.assertIn("  in progress: b-1 beta entry point", rows)
+        self.assertTrue(
+            any(row.startswith(screen.INPUT_TOP_LEFT) for row in rows), rows
+        )
+        self.assertTrue(rows[-1].startswith(screen.INPUT_BOTTOM_LEFT))
+
+    def test_the_list_stays_whole_when_the_display_is_short(self) -> None:
+        rows = self.frame_rows(10)
+        start = rows.index("Projects: 2")
+        self.assertEqual(rows[start:start + 4], self.LIST)
+        self.assertEqual(rows[start + 4][:1], screen.INPUT_TOP_LEFT)
+        self.assertTrue(rows[-1].startswith(screen.INPUT_BOTTOM_LEFT))
+        self.assertIn("forgel>", "\n".join(rows))
 
 
 class AnswerRenderingTest(unittest.TestCase):

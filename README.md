@@ -280,10 +280,11 @@ count is left out rather than shown as a zero, and a project with no task at all
 says so instead of borrowing another project's work. When no project is selected
 the section shows the work the daemon reports for every project it holds,
 unfiltered and without attributing any of it to a project of the session's own:
-the daemon's own list of the projects it holds stays in the work area as the
-engine wrote it, each project with its own identity and the state the engine
-words for it kept current as that project's work moves, whole and contiguous
-and closed by its own rule, beside each project's own work under that
+the daemon's own list of the projects it holds is a fixed region of the screen
+redrawn with every frame as the engine wrote it, each project with its own
+identity and the state the engine words for it kept current as that project's
+work moves, whole and contiguous and closed by its own rule, never scrolling
+away with the journal, beside each project's own work under that
 project's own name, with the task in progress, the last completed task with
 that project's number of completed tasks and the next queued task with that
 project's number still queued. When one project's work moves, its own entry in
@@ -640,14 +641,15 @@ explicit project, or it has no project at all.
   owner sends, and whenever the daemon reports something new — so the work of
   every project appears unfiltered as it arrives, and none of those projects
   becomes the session's project. The report names every project the daemon
-  holds. The daemon's own list is kept in the work area as it wrote it, with the
-  rows it wrote it in: each project's identity stands whole with its own state
-  kept current as that project's work moves, as the engine words it, so a screen
-  too narrow for the whole report never breaks an identity apart or leaves one
-  project's state reading against another project, and the list stays whole and
-  contiguous, closed by its own rule, readable on
-  the screen beside the per-project work rows instead of being pushed out of view
-  as the journal grows or carried away by a report that states less. Each
+  holds. The daemon's own list is a fixed region of the screen redrawn with
+  every frame as the daemon wrote it, with the rows it wrote it in: each
+  project's identity stands whole with its own state kept current as that
+  project's work moves, as the engine words it, so a screen too narrow for the
+  whole report never breaks an identity apart or leaves one project's state
+  reading against another project, and the list stays whole and contiguous,
+  closed by its own rule, readable on the screen beside the per-project work
+  rows instead of being pushed out of view as the journal grows or carried away
+  by a report that states less; it is not journal content. Each
   project's own state is read on that project's own key and shown under its own
   key as well, including the task state and release stage it reports, so a
   listing summary never hides a project's work and no project's state stands in

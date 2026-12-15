@@ -2251,6 +2251,199 @@ class RealTerminalScreenNoProjectTest(RealTerminalCase):
         )
         self.assertEqual(self.process.wait(timeout=10), 0)
 
+    def test_the_daemon_one_line_listing_stays_on_screen_after_a_long_journal(
+        self,
+    ) -> None:
+        """The gate's own situation: a one-line listing, two projects, a long journal."""
+        paused = {
+            "id": "20260101000100_paused-task",
+            "state": "paused",
+            "title": "paused work",
+        }
+        kite = {"id": "20260101000105_kite-task", "state": "done", "title": "kite"}
+        first = [paused, kite]
+        live = {
+            "id": "20260101000201_live-task",
+            "state": "running",
+            "title": "live work",
+        }
+        done = {"id": "20260101000200_done-task", "state": "done", "title": "done work"}
+        second = [live, done]
+        first_key = "terminal-e2e-2d6d2b3d"
+        second_key = "terminal-e2e-second-1"
+
+        def held(first_state, second_state, first_tasks, second_tasks, answer, text=None):
+            value = state(
+                [],
+                stage="audit",
+                projects=[
+                    {
+                        "id": first_key,
+                        "name": "terminal e2e",
+                        "state": first_state,
+                    },
+                    {
+                        "id": second_key,
+                        "name": "terminal e2e second",
+                        "state": second_state,
+                    },
+                ],
+                projects_text=(
+                    "Projects: 2\n"
+                    "* %s  terminal e2e  %s\n"
+                    "* %s  terminal e2e second  %s"
+                    % (first_key, first_state, second_key, second_state)
+                    if text is None
+                    else text
+                ),
+                work={first_key: first_tasks, second_key: second_tasks},
+                say=[{"text": answer}, {"final": {"ok": True}}],
+            )
+            return value
+
+        self.set_state(
+            held(
+                "task paused",
+                "working on the release",
+                first,
+                second,
+                "answer 0",
+            )
+        )
+        self.read_until(
+            lambda shown: "task paused" in shown
+            and "working on the release" in shown,
+            "the one-line listing never reached the screen",
+        )
+        # Accumulate enough journal lines to scroll far past the 30-row viewport.
+        for index in range(1, 11):
+            self.set_state(
+                held(
+                    "task paused",
+                    "working on the release %d" % index,
+                    first,
+                    second,
+                    "answer %d" % index,
+                )
+            )
+            self.send("write it down %d\r" % index)
+            self.read_until(
+                lambda shown, text="answer %d" % index: text in shown,
+                "the answer %d never reached the screen" % index,
+            )
+            self.read_for(0.2)
+        self.visible_until(
+            lambda rows: any("working on the release 10" in row for row in rows)
+            and "Projects: 2" in rows,
+            "the last state never reached the rendered screen",
+        )
+        self.assertGreater(
+            len([row for row in self.display.history if row.strip()]),
+            30,
+            "the journal did not outgrow the viewport",
+        )
+        expected = [
+            "Projects: 2",
+            "* %s  terminal e2e  task paused" % first_key,
+            "* %s  terminal e2e second  working on the release 10" % second_key,
+        ]
+        # On the judged screen the list block stands whole and contiguous from
+        # its header to its closing rule, right above the per-project work
+        # rows, with the input window visible at the same time.
+        self.assertEqual(self.listing_block(), expected)
+        rows = self.visible_rows()
+        self.assertTrue(
+            rows[rows.index("Projects: 2") + len(expected)].startswith(
+                interactive.LISTING_RULE[0]
+            ),
+            "the listing is not closed by its rule:\n%s" % "\n".join(rows),
+        )
+        self.assertEqual(rows[rows.index("Projects: 2") + len(expected) + 1], self.FIRST)
+        self.assertIn(self.SECOND, rows)
+        blocks = self.blocks()
+        self.assertIn("completed 1, last: 20260101000105_kite-task kite", blocks[self.FIRST])
+        self.assertIn(
+            "in progress: 20260101000201_live-task live work", blocks[self.SECOND]
+        )
+        self.assertIn("release stage: audit", blocks[self.SECOND])
+        self.assertTrue(any(row.startswith("┌") for row in rows))
+        self.assertTrue(any(row.startswith("└") for row in rows))
+        self.assertTrue(any("forgel>" in row for row in rows))
+
+        # The other project's state moves past the stale listing text: its own
+        # entry is kept current in place while the first project's entry, the
+        # closing rule, both work blocks and the input window stay on screen.
+        moved = held(
+            "task paused",
+            "waiting for the review",
+            first,
+            second,
+            "answer 11",
+        )
+        moved["projects_text"] = (
+            "Projects: 2\n"
+            "* %s  terminal e2e  task paused\n"
+            "* %s  terminal e2e second  working on the release 10"
+            % (first_key, second_key)
+        )
+        self.set_state(moved)
+        expected[2] = "* %s  terminal e2e second  waiting for the review" % second_key
+        self.visible_until(
+            lambda rows: self.listing_rows() == expected
+            and rows[rows.index("Projects: 2") + len(expected)].startswith(
+                interactive.LISTING_RULE[0]
+            )
+            and self.FIRST in rows
+            and self.SECOND in rows
+            and any(row.startswith("┌") for row in rows),
+            "the moved state never reached the persistent listing",
+        )
+
+        # The first project's work changes as well: its own entry and block
+        # change while the other project's entry and block stay as they are.
+        moved_first = first + [
+            {"id": "20260101000106_new-task", "state": "done", "title": "new"}
+        ]
+        both = held(
+            "running the audit",
+            "waiting for the review",
+            moved_first,
+            second,
+            "answer 12",
+            text=(
+                "Projects: 2\n"
+                "* %s  terminal e2e  task paused\n"
+                "* %s  terminal e2e second  waiting for the review"
+                % (first_key, second_key)
+            ),
+        )
+        self.set_state(both)
+        expected[1] = "* %s  terminal e2e  running the audit" % first_key
+        self.visible_until(
+            lambda rows: self.listing_rows() == expected
+            and rows[rows.index("Projects: 2") + len(expected)].startswith(
+                interactive.LISTING_RULE[0]
+            )
+            and self.FIRST in rows
+            and self.SECOND in rows
+            and any(row.startswith("┌") for row in rows),
+            "the first project's moved state never reached the persistent listing",
+        )
+        blocks = self.blocks()
+        self.assertIn(
+            "completed 2, last: 20260101000106_new-task new", blocks[self.FIRST]
+        )
+        self.assertIn(
+            "in progress: 20260101000201_live-task live work", blocks[self.SECOND]
+        )
+
+        self.send("\x04")
+        self.read_until(
+            lambda _shown: self.process.poll() is not None,
+            "the session never ended",
+        )
+        self.assertEqual(self.process.wait(timeout=10), 0)
+
 
 if __name__ == "__main__":
     unittest.main()
