@@ -11,9 +11,13 @@ layout left anywhere on the screen.
 
 from __future__ import annotations
 
+import fcntl
 import os
+import pty
+import struct
 import sys
 import tempfile
+import termios
 import unittest
 from pathlib import Path
 
@@ -731,12 +735,18 @@ class TightWindowTest(Painted):
 class _Screen:
     """Output that is a terminal: what is written is drawn on its window."""
 
-    def __init__(self, display: Window) -> None:
+    def __init__(self, display: Window, descriptor=None) -> None:
         self.display = display
         self.written: list = []
+        self.descriptor = descriptor
 
     def isatty(self) -> bool:
         return True
+
+    def fileno(self) -> int:
+        if self.descriptor is None:
+            raise OSError("this screen has no descriptor")
+        return self.descriptor
 
     def write(self, text: str) -> int:
         self.written.append(text)
@@ -910,6 +920,78 @@ class SessionResizeTest(unittest.TestCase):
         self.assertEqual(self.session.composer.text(), "the words already typed!")
         self.assertTrue(self.window_message().endswith("typed!"),
                         "\n".join(self.window_rows()))
+
+
+class RealWindowSizeTest(Painted):
+    """The session follows the size the real terminal reports, at every size."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        saved = dict(os.environ)
+        self.addCleanup(self.restore, saved)
+        os.environ["NO_COLOR"] = "1"
+        self.master, self.slave = pty.openpty()
+        self.addCleanup(os.close, self.master)
+        self.addCleanup(os.close, self.slave)
+        self.display = Window(44, 16)
+        self.set_size(44, 16)
+        self.out = _Screen(self.display, self.slave)
+        self.session = interactive.InteractiveSession(
+            Engine("forgel"),
+            Session(Path(self.tmp.name) / "session.json"),
+            self.out,
+            self.out,
+            terminal=Terminal(self.out, self.out),
+        )
+        self.session.composition.add_owner("ask")
+        self.session.composition.add_answer()
+        self.session.composition.append_text("an answer that was already written")
+        self.session.paint()
+
+    def restore(self, saved: dict) -> None:
+        os.environ.clear()
+        os.environ.update(saved)
+
+    def set_size(self, columns: int, height: int) -> None:
+        fcntl.ioctl(
+            self.slave,
+            termios.TIOCSWINSZ,
+            struct.pack("HHHH", height, columns, 0, 0),
+        )
+        self.display.resize(columns, height)
+
+    def resize(self, columns: int, height: int) -> None:
+        self.set_size(columns, height)
+        self.session.paint()
+
+    def test_the_real_terminal_size_is_not_raised_to_a_minimum(self) -> None:
+        for columns, height in ((12, 8), (6, 3), (40, 16), (2, 1)):
+            self.set_size(columns, height)
+            self.assertEqual(self.session.terminal.size(), (columns, height))
+
+    def test_narrow_and_short_windows_keep_one_complete_frame(self) -> None:
+        text = "the words already typed"
+        for key in text:
+            self.session.dispatch(Key("char", key))
+        expected = "".join(text.split())
+
+        for columns, height in ((12, 8), (8, 6), (6, 3), (16, 6), (40, 16)):
+            self.resize(columns, height)
+            rows, top, bottom = self.no_residue(self.display)
+            self.assertTrue(
+                plain(rows[top]).startswith(screen.INPUT_TOP_LEFT),
+                "\n".join(rows),
+            )
+            self.assertTrue(
+                plain(rows[bottom]).startswith(screen.INPUT_BOTTOM_LEFT),
+                "\n".join(rows),
+            )
+            for row in rows:
+                self.assertLessEqual(screen.visible_width(row), columns, row)
+            if height >= 8 or columns >= 40:
+                self.assertEqual(self.composed(self.display), expected)
+            self.assertEqual(self.session.composer.text(), text)
 
 
 if __name__ == "__main__":

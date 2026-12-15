@@ -99,8 +99,11 @@ class Terminal:
         """The visible width and height, in characters."""
         if self.size_override is not None:
             return self.size_override
-        columns, lines = shutil.get_terminal_size(FALLBACK_SIZE)
-        return max(20, columns), max(6, lines)
+        try:
+            columns, lines = os.get_terminal_size(self.out.fileno())
+        except (AttributeError, OSError, ValueError):
+            columns, lines = shutil.get_terminal_size(FALLBACK_SIZE)
+        return max(1, columns), max(1, lines)
 
     def colour(self) -> bool:
         """Whether the terminal can be relied on to show colour and attributes.
