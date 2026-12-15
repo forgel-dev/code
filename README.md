@@ -280,9 +280,14 @@ count is left out rather than shown as a zero, and a project with no task at all
 says so instead of borrowing another project's work. When no project is selected
 the section shows the work the daemon reports for every project it holds,
 unfiltered and without attributing any of it to a project of the session's own:
-each project's own work stands under that project's own name, with the task in
-progress, the last completed task with that project's number of completed tasks
-and the next queued task with that project's number still queued. The
+the daemon's own list of the projects it holds stays in the work area as the
+engine reported it, each project with its own identity and the state the engine
+words for it whole and readable, beside each project's own work under that
+project's own name, with the task in progress, the last completed task with
+that project's number of completed tasks and the next queued task with that
+project's number still queued. When one project's work moves, its own entry in
+the list and its own rows change while the other projects' state stays in
+place. The
 completed-task history is no longer printed as a list — only the last completed
 task appears — so the section takes the same room whether one task or a hundred
 are finished. When the work moves — while your request runs and while you are
@@ -634,18 +639,20 @@ explicit project, or it has no project at all.
   owner sends, and whenever the daemon reports something new — so the work of
   every project appears unfiltered as it arrives, and none of those projects
   becomes the session's project. The report names every project the daemon
-  holds. The daemon's own list is shown as it wrote it, once, with the rows it
-  wrote it in: each project's identity stands whole with its own summary beneath
-  it, so a screen too narrow for the whole report never breaks an identity apart
-  or leaves one project's summary reading against another project. Each
+  holds. The daemon's own list is kept in the work area as it wrote it, with the
+  rows it wrote it in: each project's identity stands whole with its own state
+  as the engine words it, so a screen too narrow for the whole report never
+  breaks an identity apart or leaves one project's state reading against another
+  project, and the list stays readable on the screen beside the per-project work
+  rows instead of being pushed out of view as the journal grows. Each
   project's own state is read on that project's own key and shown under its own
   key as well, including the task state and release stage it reports, so a
   listing summary never hides a project's work and no project's state stands in
   for another's. Each project keeps its own message: when one project's work
-  moves, that project's message changes while the other projects' messages and
-  the earlier report stay where they were, so no project's message is dropped,
-  and the same holds while the owner waits at the prompt without sending a
-  request.
+  moves, that project's message and its entry in the list change while the
+  other projects' messages, states and the earlier report stay where they were,
+  so no project's message is dropped, and the same holds while the owner waits
+  at the prompt without sending a request.
 
 The project the engine is currently working on never becomes the session's
 project, neither at start nor later, and a daemon message that names a project
@@ -660,12 +667,15 @@ and neither is one that names no project at all, since it cannot belong to the
 active project — the header, the
 working-state section and the task list speak about it, and everything the
 session asks the engine concerns it, so tasks of another project never appear.
-With no project active the working-state section shows the work the daemon
-reports for every project it holds, unfiltered and without attributing any of
-it to a project of the session's own: each project's own work stands under that
-project's own name, with the task in progress, the last completed task with that
-project's number of completed tasks and the next queued task with that project's
-number still queued, while the header states that no project is set.
+With no project active the working-state section shows the daemon's own list of
+every project it holds, unfiltered and with each project's identity and the
+state the engine words for it whole and readable on the screen, beside the work
+the daemon reports for every project it holds, unfiltered and without
+attributing any of it to a project of the session's own: each project's own work
+stands under that project's own name, with the task in progress, the last
+completed task with that project's number of completed tasks and the next queued
+task with that project's number still queued, while the header states that no
+project is set.
 
 `switch to <key>` sets the active project for the rest of the session, and the
 top of the screen then shows it as your own selection. The switch belongs to

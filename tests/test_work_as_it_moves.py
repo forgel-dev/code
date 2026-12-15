@@ -1615,6 +1615,205 @@ class RealTerminalScreenNoProjectTest(RealTerminalCase):
         )
         self.assertEqual(self.process.wait(timeout=10), 0)
 
+    def hold_with_listing(self, first_state, second_state, first, second):
+        return state(
+            [],
+            projects=[
+                {
+                    "id": "terminal-e2e-2d6d2b3d",
+                    "name": "terminal e2e",
+                    "state": first_state,
+                },
+                {
+                    "id": "terminal-e2e-second-1",
+                    "name": "terminal e2e second",
+                    "state": second_state,
+                },
+            ],
+            projects_text=(
+                "Projects: 2\n"
+                "* terminal-e2e-2d6d2b3d  terminal e2e\n"
+                "    gen 1  %s\n"
+                "  terminal-e2e-second-1  terminal e2e second\n"
+                "    gen 1  %s" % (first_state, second_state)
+            ),
+            work={
+                "terminal-e2e-2d6d2b3d": first,
+                "terminal-e2e-second-1": second,
+            },
+            say=[{"text": "the journal grew"}, {"final": {"ok": True}}],
+        )
+
+    def listing_block(self):
+        rows = self.visible_rows()
+        self.assertIn(
+            "Projects: 2",
+            rows,
+            "the daemon's unfiltered listing is not on the screen:\n%s"
+            % "\n".join(rows),
+        )
+        start = rows.index("Projects: 2")
+        block = []
+        for row in rows[start:]:
+            if not row.strip():
+                break
+            block.append(row)
+        return block
+
+    def test_the_unfiltered_listing_and_both_projects_work_stay_on_screen(
+        self,
+    ) -> None:
+        kite = {"id": "20260101000105_kite-task", "state": "done", "title": "kite"}
+        first = [
+            {"id": "20260101000101_one-task", "state": "done", "title": "one"},
+            kite,
+        ]
+        plover = {
+            "id": "20260101000201_plover-task",
+            "state": "running",
+            "title": "plover",
+        }
+        finch = {"id": "20260101000200_finch-task", "state": "done", "title": "finch"}
+        second = [plover, finch]
+        self.set_state(
+            self.hold_with_listing("task paused", "running the audit", first, second)
+        )
+        self.read_until(
+            lambda shown: "task paused" in shown
+            and "running the audit" in shown
+            and "kite" in shown
+            and "plover" in shown,
+            "the listing and the work of both projects never reached the screen",
+        )
+        self.read_for(0.3)
+        self.assertEqual(
+            self.listing_block(),
+            [
+                "Projects: 2",
+                "* terminal-e2e-2d6d2b3d  terminal e2e",
+                "    gen 1  task paused",
+                "  terminal-e2e-second-1  terminal e2e second",
+                "    gen 1  running the audit",
+            ],
+        )
+        blocks = self.blocks()
+        self.assertIn(
+            "completed 2, last: 20260101000105_kite-task kite", blocks[self.FIRST]
+        )
+        self.assertIn(
+            "in progress: 20260101000201_plover-task plover", blocks[self.SECOND]
+        )
+
+        # A request grows the journal above the work area; the listing and the
+        # per-project rows stay readable on the rendered screen.
+        self.send("write it down\r")
+        self.read_until(
+            lambda shown: "the journal grew" in shown,
+            "the journal never grew",
+        )
+        self.read_for(0.4)
+        self.assertEqual(
+            self.listing_block(),
+            [
+                "Projects: 2",
+                "* terminal-e2e-2d6d2b3d  terminal e2e",
+                "    gen 1  task paused",
+                "  terminal-e2e-second-1  terminal e2e second",
+                "    gen 1  running the audit",
+            ],
+        )
+        blocks = self.blocks()
+        self.assertIn(
+            "completed 2, last: 20260101000105_kite-task kite", blocks[self.FIRST]
+        )
+        self.assertIn(
+            "in progress: 20260101000201_plover-task plover", blocks[self.SECOND]
+        )
+
+        # The first project's work moves: its own listing entry and its own
+        # block change while the other project's state and rows stay in place.
+        moved = [
+            {"id": "20260101000101_one-task", "state": "done", "title": "one"},
+            kite,
+            {"id": "20260101000106_new-task", "state": "done", "title": "new"},
+        ]
+        self.set_state(
+            self.hold_with_listing(
+                "waiting for the review", "running the audit", moved, second
+            )
+        )
+        self.read_until(
+            lambda shown: "waiting for the review" in shown and "new" in shown,
+            "the first project's moved state never appeared",
+        )
+        self.read_for(0.4)
+        self.assertEqual(
+            self.listing_block(),
+            [
+                "Projects: 2",
+                "* terminal-e2e-2d6d2b3d  terminal e2e",
+                "    gen 1  waiting for the review",
+                "  terminal-e2e-second-1  terminal e2e second",
+                "    gen 1  running the audit",
+            ],
+        )
+        blocks = self.blocks()
+        self.assertIn(
+            "completed 3, last: 20260101000106_new-task new", blocks[self.FIRST]
+        )
+        self.assertNotIn("plover", blocks[self.FIRST])
+        self.assertIn(
+            "in progress: 20260101000201_plover-task plover", blocks[self.SECOND]
+        )
+        self.assertNotIn("new-task", blocks[self.SECOND])
+
+        # The other project's work moves as well: its own listing entry and its
+        # own block change while the first project's stay where they are.
+        hers = {"id": "20260101000202_heron-task", "state": "running", "title": "heron"}
+        self.set_state(
+            self.hold_with_listing(
+                "waiting for the review",
+                "task paused",
+                moved,
+                [finch, dict(plover, state="done"), hers],
+            )
+        )
+        self.read_until(
+            lambda shown: "in progress: 20260101000202_heron-task heron" in shown,
+            "the second project's moved work never appeared",
+        )
+        self.read_for(0.4)
+        self.assertEqual(
+            self.listing_block(),
+            [
+                "Projects: 2",
+                "* terminal-e2e-2d6d2b3d  terminal e2e",
+                "    gen 1  waiting for the review",
+                "  terminal-e2e-second-1  terminal e2e second",
+                "    gen 1  task paused",
+            ],
+        )
+        blocks = self.blocks()
+        self.assertIn(
+            "completed 3, last: 20260101000106_new-task new", blocks[self.FIRST]
+        )
+        self.assertNotIn("heron", blocks[self.FIRST])
+        self.assertIn(
+            "in progress: 20260101000202_heron-task heron", blocks[self.SECOND]
+        )
+        self.assertIn(
+            "completed 2, last: 20260101000201_plover-task plover",
+            blocks[self.SECOND],
+        )
+        self.assertNotIn("new-task", blocks[self.SECOND])
+
+        self.send("\x04")
+        self.read_until(
+            lambda _shown: self.process.poll() is not None,
+            "the session never ended",
+        )
+        self.assertEqual(self.process.wait(timeout=10), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

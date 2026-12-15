@@ -464,6 +464,90 @@ class OpeningScreenTest(SectionCase):
         self.assertEqual(section[2], "  queued 1, next: t-2 the next task")
         self.assertIn("project: none (no project is set)", self.screen.text())
 
+    def test_the_daemon_listing_stays_beside_each_projects_work(self) -> None:
+        def snapshot(acme_state, beta_state):
+            return {
+                "": {
+                    "ok": True,
+                    "kind": "projects",
+                    "text": (
+                        "Projects: 2\n"
+                        "* acme-1  acme\n"
+                        "    gen 1  %s\n"
+                        "  beta-1  beta\n"
+                        "    gen 1  %s" % (acme_state, beta_state)
+                    ),
+                    "projects": [
+                        {"id": "acme-1", "name": "acme", "state": acme_state},
+                        {"id": "beta-1", "name": "beta", "state": beta_state},
+                    ],
+                },
+                "acme-1": state(
+                    [{"id": "a-1", "state": "pending", "title": "acme entry point"}]
+                ),
+                "beta-1": state(
+                    [{"id": "b-1", "state": "pending", "title": "beta entry point"}]
+                ),
+            }
+
+        self.set_state(snapshot("task paused", "running the audit"))
+        self.open(project=None)
+        self.assertEqual(
+            self.session.section,
+            [
+                "Projects: 2",
+                "* acme-1  acme",
+                "    gen 1  task paused",
+                "  beta-1  beta",
+                "    gen 1  running the audit",
+                "",
+                "acme (acme-1)",
+                "  queued 1, next: a-1 acme entry point",
+                "",
+                "beta (beta-1)",
+                "  queued 1, next: b-1 beta entry point",
+                "",
+            ],
+        )
+        shown = self.screen.text()
+        for row in (
+            "Projects: 2",
+            "* acme-1  acme",
+            "    gen 1  task paused",
+            "  beta-1  beta",
+            "    gen 1  running the audit",
+            "acme (acme-1)",
+            "beta (beta-1)",
+        ):
+            self.assertIn(row, shown)
+
+        # One project's work moves: its own entry in the unfiltered listing
+        # and its own work block change while the other project's stay as they
+        # were.
+        moved = snapshot("waiting for the review", "running the audit")
+        moved["acme-1"] = state(
+            [{"id": "a-1", "state": "running", "title": "acme entry point"}]
+        )
+        self.set_state(moved)
+        self.read()
+        self.assertEqual(
+            self.session.section,
+            [
+                "Projects: 2",
+                "* acme-1  acme",
+                "    gen 1  waiting for the review",
+                "  beta-1  beta",
+                "    gen 1  running the audit",
+                "",
+                "acme (acme-1)",
+                "  in progress: a-1 acme entry point",
+                "",
+                "beta (beta-1)",
+                "  queued 1, next: b-1 beta entry point",
+                "",
+            ],
+        )
+
     def test_only_the_selected_projects_tasks_are_shown(self) -> None:
         self.set_state(
             {

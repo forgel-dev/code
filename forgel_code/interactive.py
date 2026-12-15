@@ -3896,6 +3896,10 @@ class InteractiveSession:
         # The message already shown for each project, so a report that says the
         # same is not repeated while a changed one is written again.
         self.daemon_shown: Dict[Any, str] = {}
+        # The daemon's newest own listing of the projects it holds, as it wrote
+        # it, kept in the work area of no project so every project's identity and
+        # its own state stay whole on the screen as the work moves.
+        self.daemon_listing: str = ""
         # Whether the engine answered a supported version. A session opened on
         # an engine that could not be confirmed still runs: the failure is
         # stated in the session, and every later request retries the
@@ -4146,6 +4150,7 @@ class InteractiveSession:
         self.state_journal = []
         self.work_entries = []
         self.project_work = []
+        self.daemon_listing = ""
         self.release_stage = None
         self.activity_tasks = {}
         self.activity_stages = {}
@@ -4952,7 +4957,7 @@ class InteractiveSession:
             grouped = (
                 not self.project
                 and self.origin != UNKNOWN
-                and bool(self.project_work)
+                and (bool(self.project_work) or bool(self.daemon_listing))
             )
             changed = self.composition.set_section(
                 self.section,
@@ -5211,6 +5216,7 @@ class InteractiveSession:
         # row beneath, so a screen that breaks the text never splits an
         # identity or carries a state beside another project's identity.
         message = report_rows(listing.get("text") or "")
+        self.daemon_listing = message
         listed = lists_its_projects(message, entries)
         if message:
             reports.append(("text", message))
@@ -5314,6 +5320,7 @@ class InteractiveSession:
             listing = self.engine_read(["projects"])
         except EngineError:
             return None
+        self.daemon_listing = report_rows(listing.get("text") or "")
         work: List[Dict[str, Any]] = []
         projects: List[
             Tuple[str, str, List[Dict[str, Any]], Optional[str]]
@@ -5357,6 +5364,7 @@ class InteractiveSession:
         self.daemon_index = {}
         self.daemon_shown = {}
         self.daemon_question_keys = set()
+        self.daemon_listing = ""
 
     def show_daemon_messages(self) -> None:
         """Write the messages the daemon reported, once, in the order reported.
@@ -5371,6 +5379,15 @@ class InteractiveSession:
             if self.daemon_shown.get(key) == message:
                 continue
             self.daemon_shown[key] = message
+            if (
+                key == "text"
+                and self.terminal.is_tty()
+                and not self.project
+                and self.origin != UNKNOWN
+            ):
+                # The daemon's own listing is already drawn whole in the work
+                # area, so it is not written a second time into the journal.
+                continue
             fresh.append(redact(message))
         if fresh:
             self.notice("\n".join(fresh), masked=False)
@@ -5392,7 +5409,7 @@ class InteractiveSession:
         if not self.project:
             if self.origin == UNKNOWN:
                 return [_message("project_unknown", self.lang)]
-            if self.project_work:
+            if self.project_work or self.daemon_listing:
                 return self.project_section_lines()
             return work_section(self.work_entries, self.lang)
         return work_section(
@@ -5404,21 +5421,33 @@ class InteractiveSession:
         )
 
     def project_section_lines(self) -> List[str]:
-        """The work area of no project, each project under its own name.
+        """The work area of no project: every project's own state and work.
 
-        Every project the daemon holds states its own work in its own block:
-        its name and key on a line of their own, followed by its own task in
-        progress, its own completed count and last completed task and its own
-        queued count and next task. No project's task line is ever placed under
-        another project's name, and no project's rows stand in for another's.
+        The daemon's newest listing of the projects it holds is shown whole,
+        each project on the rows the engine wrote it in with its own identity
+        and its own state as the engine states it, so every project the daemon
+        holds is readable on the screen and none is withheld. Beside that each
+        project states its own work in its own block under its own name: its
+        task in progress, its completed count and last completed task and its
+        queued count and next task. The listing stays in the work area as the
+        work moves; no project's task line is ever placed under another
+        project's name, and no project's rows stand in for another's.
         """
         lines: List[str] = []
+        if self.daemon_listing:
+            lines.extend(self.daemon_listing.split("\n"))
+            if self.project_work:
+                lines.append("")
         for key, name, entries, stage in self.project_work:
             lines.append(project_label(name, key))
             rows = work_section(entries, self.lang, stage=stage)
             while len(rows) < MAX_SECTION_ROWS:
                 rows.append("")
             lines.extend("  " + row if row else "" for row in rows)
+        if not self.project_work:
+            if lines:
+                lines.append("")
+            lines.extend(work_section(self.work_entries, self.lang))
         return lines
 
     def show_section(self) -> None:
@@ -6333,6 +6362,7 @@ class InteractiveSession:
         self.state_journal = []
         self.work_entries = []
         self.project_work = []
+        self.daemon_listing = ""
         self.release_stage = None
         self.activity_tasks = {}
         self.activity_stages = {}
@@ -6359,6 +6389,7 @@ class InteractiveSession:
         self.state_journal = []
         self.work_entries = []
         self.project_work = []
+        self.daemon_listing = ""
         self.release_stage = None
         self.activity_tasks = {}
         self.activity_stages = {}
