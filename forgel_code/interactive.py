@@ -6077,10 +6077,14 @@ class InteractiveSession:
         # The work is followed while it runs, so the section names what is
         # being worked on and the stage the release reached as they move. The
         # read happens in this thread, between waiting for what the engine
-        # reports, so no second reader ever races the request.
+        # reports, so no second reader ever races the request. The first read
+        # waits a slice so the request's own command reaches the engine before
+        # any read made for its progress.
         while runner.running():
-            self.follow_work()
             runner.join(LIVE_STATE_INTERVAL)
+            if not runner.running():
+                break
+            self.follow_work()
         runner.join()
         return self.result
 
