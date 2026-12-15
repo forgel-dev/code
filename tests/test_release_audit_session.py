@@ -479,7 +479,9 @@ class WholeSessionProofTest(InstalledCase):
 
         The section stands directly above the framed input window, so what the
         section says is read from the rows that touch that frame; everything
-        above them is the journal.
+        above them is the journal. The in-flight indicator is a live row of its
+        own as well: it belongs to neither the journal nor the section, so it is
+        skipped while the section rows are read.
         """
         rows = [row.rstrip() for row in shown.split("\n")]
         top = len(rows)
@@ -489,8 +491,16 @@ class WholeSessionProofTest(InstalledCase):
                 break
         index = top - 1
         section = []
-        while index >= 0 and rows[index].startswith(SECTION_PREFIXES):
-            section.insert(0, rows[index])
+        while index >= 0 and (
+            rows[index] == ""
+            or rows[index].startswith(SECTION_PREFIXES)
+            or (
+                rows[index].startswith(screen.INDICATOR_MARKER + " ")
+                and "current action:" in rows[index]
+            )
+        ):
+            if rows[index].startswith(SECTION_PREFIXES):
+                section.insert(0, rows[index])
             index -= 1
         input_row = rows[top + 1] if top + 1 < len(rows) else ""
         return rows[: index + 1], section, input_row
