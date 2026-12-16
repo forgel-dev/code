@@ -52,10 +52,19 @@
 # available version is supported. Anything else ends the run as a failure that
 # names the required minimum, the version found or offered and the action the
 # user can take. A successful run always states the engine version in place and
-# how it was obtained. ``--client-only`` installs the client alone and touches
-# no engine. Reporting a target, and installing one, are the engine installer's
-# own jobs; this script only obtains it, decides and delegates, and it passes the
-# engine's own published inputs rather than options of its own.
+# how it was obtained.
+#
+# Once the engine and the client are both in place, the run checks the engine's
+# background worker through the engine's own daemon interface. A worker that was
+# running before the run is ended and replaced by one the installed engine copy
+# starts, on the installed engine version; when no worker was running, none is
+# started. A successful run states that outcome together with the installed
+# engine version. When the worker was running and cannot be ended or replaced,
+# the run fails with the cause and the next action and prints no success.
+# ``--client-only`` installs the client alone and touches neither the engine nor
+# its running worker. Reporting a target, and installing one, are the engine
+# installer's own jobs; this script only obtains it, decides and delegates, and
+# it passes the engine's own published inputs rather than options of its own.
 #
 # Environment variables:
 #   FORGEL_CODE_HOME            install prefix (default: $HOME/.local/share/forgel-code)
@@ -106,10 +115,20 @@ ENGINE_SOURCE_DIR=
 ENGINE_TMP=
 
 # What the engine part of the run learned, filled in before anything is decided.
-# A failure report quotes whichever of them are known.
+# A failure report quotes whichever of them are known. The engine version the
+# run settled and the outcome statements printed only once the whole combined
+# run succeeded are collected here.
 ENGINE_MINIMUM=
 ENGINE_PRESENT=
 ENGINE_AVAILABLE=
+ENGINE_FINAL=
+ENGINE_REPORT=
+WORKER_REPORT=
+
+# The bound in seconds for the engine to end a running background worker. The
+# replacement is part of the combined run, so a worker that does not end within
+# this bound fails the run instead of delaying it without limit.
+WORKER_STOP_LIMIT=10
 
 # What a fresh shell reports back: its own PATH and the path it resolves
 # ``forgel-code`` to. The prefixes keep the answer readable next to anything a
@@ -311,6 +330,65 @@ found = locate(target)
 if found is None:
     fail("the engine source %s carries no install.sh" % source)
 print(found)
+'
+
+# How the engine's background worker is inspected and directed. The engine's
+# daemon interface is the single source of the worker's identity: --status
+# reports whether a worker runs and which engine copy and version it runs,
+# --stop ends the running worker, and --ensure starts one from the engine copy
+# being run when none is running. The status helper prints the worker state as
+# lines the shell can read, or a cause and a non-zero status when the engine
+# cannot report it. The action helper runs one daemon action and prints a cause
+# and a non-zero status when it fails.
+WORKER_STATUS_HELPER='
+import sys
+
+sys.path.insert(0, sys.argv[1])
+from forgel_code.engine import Engine, EngineError
+
+try:
+    payload = Engine(sys.argv[2]).run(("daemon", "--status"))
+except EngineError as exc:
+    print(exc.message)
+    sys.exit(1)
+
+running = payload.get("running")
+if running is False:
+    print("none")
+    sys.exit(0)
+if running is not True:
+    print("the engine reported no background worker state")
+    sys.exit(1)
+pid = payload.get("pid")
+version = payload.get("version")
+engine = payload.get("engine")
+if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+    print("the engine reported a running worker without a process identifier")
+    sys.exit(1)
+if not isinstance(version, str) or not version.strip():
+    print("the engine reported a running worker without naming the engine version it runs")
+    sys.exit(1)
+if not isinstance(engine, str) or not engine.strip():
+    print("the engine reported a running worker without naming the engine copy it runs")
+    sys.exit(1)
+print("running")
+print(version.strip())
+print(engine.strip())
+print(pid)
+'
+
+WORKER_ACTION_HELPER='
+import sys
+
+sys.path.insert(0, sys.argv[1])
+from forgel_code.engine import Engine, EngineError
+
+try:
+    Engine(sys.argv[2]).run(("daemon", sys.argv[3]))
+except EngineError as exc:
+    print(exc.message)
+    sys.exit(1)
+print("ok")
 '
 
 # How the released client is identified when the run has neither a checkout nor
@@ -1245,9 +1323,6 @@ install_client() {
     if ! add_path; then
         return 1
     fi
-    # The installation is reported as a success only once the path it put in
-    # place has been checked; a run whose check failed never reaches this line.
-    echo "Forgel Code is installed."
     return 0
 }
 
@@ -1399,7 +1474,8 @@ install_engine() {
         present_ok=1
     fi
     if [ "$present_ok" = "1" ] && ! version_compare gt "$ENGINE_AVAILABLE" "$ENGINE_PRESENT"; then
-        echo "Engine: forgel $ENGINE_PRESENT kept; the available $ENGINE_AVAILABLE is not newer."
+        ENGINE_FINAL=$ENGINE_PRESENT
+        ENGINE_REPORT="Engine: forgel $ENGINE_PRESENT kept; the available $ENGINE_AVAILABLE is not newer."
         return 0
     fi
     if ! version_compare ge "$ENGINE_AVAILABLE" "$ENGINE_MINIMUM"; then
@@ -1410,11 +1486,160 @@ install_engine() {
         engine_failure "installing Forgel engine $ENGINE_AVAILABLE from $ENGINE_SOURCE failed"
         return 1
     fi
+    ENGINE_FINAL=$ENGINE_AVAILABLE
     if [ -n "$ENGINE_PRESENT" ]; then
-        echo "Engine: forgel $ENGINE_AVAILABLE replaced $ENGINE_PRESENT from $ENGINE_SOURCE."
+        ENGINE_REPORT="Engine: forgel $ENGINE_AVAILABLE replaced $ENGINE_PRESENT from $ENGINE_SOURCE."
     else
-        echo "Engine: forgel $ENGINE_AVAILABLE installed from $ENGINE_SOURCE; no engine was present."
+        ENGINE_REPORT="Engine: forgel $ENGINE_AVAILABLE installed from $ENGINE_SOURCE; no engine was present."
     fi
+    return 0
+}
+
+# Whether two versions name the same release under the project's ordering.
+versions_equal() {
+    if [ "$1" = "$2" ]; then
+        return 0
+    fi
+    if version_compare ge "$1" "$2" && version_compare ge "$2" "$1"; then
+        return 0
+    fi
+    return 1
+}
+
+# Ask the installed engine whether its background worker is running and which
+# engine copy and version it runs.
+worker_status() {
+    binary=$1
+    PYTHONPATH="$PREFIX" "$PYTHON" -c "$WORKER_STATUS_HELPER" "$PREFIX" "$binary"
+}
+
+# Ask the installed engine to end its running background worker, bounded so a
+# worker that never ends cannot hold the run open. Sets WORKER_STOP_CAUSE on
+# failure.
+worker_stop() {
+    binary=$1
+    WORKER_STOP_CAUSE=
+    if ! bounded_run "$WORKER_STOP_LIMIT" "$PYTHON" -c "$WORKER_ACTION_HELPER" "$PREFIX" "$binary" --stop; then
+        WORKER_STOP_CAUSE="cannot start a bounded step to end the background worker"
+        return 1
+    fi
+    case $CHECK_STATUS in
+        0)
+            return 0
+            ;;
+        124)
+            WORKER_STOP_CAUSE="the running background worker did not end within ${WORKER_STOP_LIMIT}s"
+            return 1
+            ;;
+        *)
+            WORKER_STOP_CAUSE=$(printf '%s\n' "$CHECK_OUTPUT" | tr '\n' ' ')
+            if [ -z "$WORKER_STOP_CAUSE" ]; then
+                WORKER_STOP_CAUSE="the engine could not end its background worker (status $CHECK_STATUS)"
+            fi
+            return 1
+            ;;
+    esac
+}
+
+# Ask the installed engine to start its background worker from the engine copy
+# now installed. Sets WORKER_START_CAUSE on failure.
+worker_start() {
+    binary=$1
+    WORKER_START_CAUSE=
+    if ! WORKER_START_OUTPUT=$("$PYTHON" -c "$WORKER_ACTION_HELPER" "$PREFIX" "$binary" --ensure 2>&1); then
+        WORKER_START_CAUSE=$(printf '%s\n' "$WORKER_START_OUTPUT" | tr '\n' ' ')
+        if [ -z "$WORKER_START_CAUSE" ]; then
+            WORKER_START_CAUSE="the installed engine could not start its background worker"
+        fi
+        return 1
+    fi
+    return 0
+}
+
+# The one failure report of the background worker part of the run: the cause,
+# the installed engine version and the action that can recover from it.
+worker_failure() {
+    echo "install.sh: $1" >&2
+    if [ -n "${ENGINE_FINAL:-}" ]; then
+        echo "install.sh: installed engine version: $ENGINE_FINAL" >&2
+    fi
+    echo "install.sh: what you can do: stop the engine's background worker for your user, then run the combined installation again with install.sh; if the worker still cannot be replaced, run 'install.sh --client-only' to install only the client." >&2
+    return 1
+}
+
+# Replace a background worker that was running before the run with one the
+# installed engine copy starts, leaving no worker when none was running. The
+# worker is identified, ended and started only through the installed engine's
+# own daemon interface, so no unrelated process and no engine state is touched.
+replace_worker() {
+    WORKER_REPORT=
+    installed=${ENGINE_FINAL:-}
+    if [ -z "$installed" ]; then
+        worker_failure "the installed engine version is unknown, so its background worker cannot be checked"
+        return 1
+    fi
+    if ! binary=$(engine_binary); then
+        worker_failure "the installed engine could not be found to check its background worker"
+        return 1
+    fi
+    if ! raw=$(worker_status "$binary" 2>&1); then
+        cause=$(printf '%s\n' "$raw" | tr '\n' ' ')
+        worker_failure "cannot determine whether the engine's background worker is running: ${cause:-the engine did not report its background worker}"
+        return 1
+    fi
+    state=$(printf '%s\n' "$raw" | sed -n '1p')
+    case $state in
+        none)
+            WORKER_REPORT="Worker: no worker was running on engine $installed."
+            return 0
+            ;;
+        running)
+            old_pid=$(printf '%s\n' "$raw" | sed -n '4p')
+            ;;
+        *)
+            worker_failure "the engine reported no usable background worker state"
+            return 1
+            ;;
+    esac
+    if ! worker_stop "$binary"; then
+        worker_failure "the running background worker could not be ended: ${WORKER_STOP_CAUSE:-the engine reported no cause}"
+        return 1
+    fi
+    if ! raw=$(worker_status "$binary" 2>&1); then
+        cause=$(printf '%s\n' "$raw" | tr '\n' ' ')
+        worker_failure "cannot determine whether the background worker ended: ${cause:-the engine did not report its background worker}"
+        return 1
+    fi
+    state=$(printf '%s\n' "$raw" | sed -n '1p')
+    if [ "$state" != "none" ]; then
+        worker_failure "the running background worker did not end after it was asked to stop"
+        return 1
+    fi
+    if ! worker_start "$binary"; then
+        worker_failure "the installed engine could not start its background worker: ${WORKER_START_CAUSE:-the engine reported no cause}"
+        return 1
+    fi
+    if ! raw=$(worker_status "$binary" 2>&1); then
+        cause=$(printf '%s\n' "$raw" | tr '\n' ' ')
+        worker_failure "cannot determine whether the replacement background worker is running: ${cause:-the engine did not report its background worker}"
+        return 1
+    fi
+    state=$(printf '%s\n' "$raw" | sed -n '1p')
+    if [ "$state" != "running" ]; then
+        worker_failure "the installed engine did not leave a background worker running"
+        return 1
+    fi
+    new_version=$(printf '%s\n' "$raw" | sed -n '2p')
+    new_pid=$(printf '%s\n' "$raw" | sed -n '4p')
+    if ! versions_equal "$new_version" "$installed"; then
+        worker_failure "the replacement background worker reports engine version $new_version instead of the installed engine version $installed"
+        return 1
+    fi
+    if [ -n "$old_pid" ] && [ "$new_pid" = "$old_pid" ]; then
+        worker_failure "the background worker still reports the previous process $old_pid"
+        return 1
+    fi
+    WORKER_REPORT="Worker: running worker replaced on engine $installed."
     return 0
 }
 
@@ -1482,7 +1707,15 @@ main() {
     case ${1:-} in
         '')
             install_client || return 1
-            install_engine
+            install_engine || return 1
+            replace_worker || return 1
+            if [ -n "$ENGINE_REPORT" ]; then
+                echo "$ENGINE_REPORT"
+            fi
+            if [ -n "$WORKER_REPORT" ]; then
+                echo "$WORKER_REPORT"
+            fi
+            echo "Forgel Code is installed."
             ;;
         --client-only)
             if [ "$#" -gt 1 ]; then
@@ -1491,7 +1724,8 @@ main() {
                 return 2
             fi
             install_client || return 1
-            report_client_only
+            report_client_only || return 1
+            echo "Forgel Code is installed."
             ;;
         --uninstall)
             uninstall

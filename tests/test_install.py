@@ -179,6 +179,13 @@ def _clean_environment() -> dict:
         "FORGEL_STUB_ENGINE_TARGET",
         "FORGEL_STUB_MODE",
         "FORGEL_STUB_USER_SHELL",
+        "FORGEL_STUB_WORKER_STATE",
+        "FORGEL_STUB_WORKER_LOG",
+        "FORGEL_STUB_WORKER_IGNORE_TERM",
+        "FORGEL_STUB_WORKER_STATUS_EXIT",
+        "FORGEL_STUB_WORKER_STOP_EXIT",
+        "FORGEL_STUB_WORKER_STOP_NOOP",
+        "FORGEL_STUB_WORKER_ENSURE_EXIT",
         "PYTHONPATH",
         "PIP_INDEX_URL",
         "PIP_EXTRA_INDEX_URL",
@@ -273,6 +280,8 @@ def _engine_environment(home: Path) -> dict:
         "FORGEL_ENGINE_SOURCE": str(source),
         "FORGEL_STUB_ENGINE_AVAILABLE": _declared_minimum(),
         "FORGEL_STUB_ENGINE_LOG": str(home / "engine-argv.log"),
+        "FORGEL_STUB_WORKER_STATE": str(home / "worker-state"),
+        "FORGEL_STUB_WORKER_LOG": str(home / "worker-events.log"),
     }
 
 

@@ -148,6 +148,18 @@ class EngineKeptTest(EngineCase):
         asked = os.path.join(self.tmp, "engine-asked.log")
         binary = Path(self.env["FORGEL_ENGINE"])
         binary.parent.mkdir(parents=True, exist_ok=True)
+        no_worker = json.dumps(
+            {
+                "ok": True,
+                "kind": "daemon",
+                "text": "No background worker is running.",
+                "error": "",
+                "running": False,
+                "pid": None,
+                "engine": "",
+                "version": "",
+            }
+        )
         binary.write_text(
             "#!/bin/sh\n"
             "echo \"$*\" >>%s\n"
@@ -155,7 +167,11 @@ class EngineKeptTest(EngineCase):
             "    echo %s\n"
             "    exit 0\n"
             "fi\n"
-            "exit 1\n" % (shlex.quote(asked), shlex.quote(report)),
+            "if [ \"$1\" = daemon ] && [ \"$2\" = --status ]; then\n"
+            "    echo %s\n"
+            "    exit 0\n"
+            "fi\n"
+            "exit 1\n" % (shlex.quote(asked), shlex.quote(report), shlex.quote(no_worker)),
             encoding="utf-8",
         )
         binary.chmod(0o755)
@@ -167,7 +183,7 @@ class EngineKeptTest(EngineCase):
         with open(asked, encoding="utf-8") as handle:
             self.assertEqual(
                 [line.strip() for line in handle if line.strip()],
-                ["version --json"],
+                ["version --json", "daemon --status --json"],
             )
         self.assertEqual(self.install_calls(), [])
         self.assertIn("Engine: forgel %s kept" % version, result.stdout)

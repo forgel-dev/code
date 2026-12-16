@@ -106,6 +106,17 @@ engine is left exactly as it is, so an existing newer engine is never taken
 backwards. A run started in the same terminal before the engine's start-up
 setting is active still finds the engine where the engine's installer placed it.
 
+Once the engine and the client are in place, the same run also takes care of
+the engine's background worker. When a worker was already running before the
+run, the run ends it and starts one from the engine copy it installed, including
+a combined run that only changes the client and keeps the engine version. When
+no worker was running, the run starts none. A successful run states whether a
+running worker was replaced on the installed engine version or that no worker
+was running, together with that engine version. Repeated runs are safe and
+leave exactly one worker on the installed engine copy. When a running worker
+cannot be ended or the installed engine cannot start its replacement, the run
+ends as a failure naming the cause and the next action, and prints no success.
+
 ### Engine version
 
 The client declares one minimum supported engine version: it accepts an engine
@@ -163,11 +174,12 @@ curl -fsSL https://raw.githubusercontent.com/forgel-dev/code/main/install.sh | s
 ```
 
 installs the client alone. That route neither queries nor installs nor changes
-any engine, and an engine present beforehand stays exactly as it was. It is the
-route for a reader whose engine is already in place and satisfies the client's
-declared minimum supported engine version. Without such an engine the
-engine-backed commands keep failing until one is in place; the default
-installation at the top of this section is the way to obtain a supported one.
+any engine, and an engine present beforehand stays exactly as it was, together
+with any background worker already running. It is the route for a reader whose
+engine is already in place and satisfies the client's declared minimum supported
+engine version. Without such an engine the engine-backed commands keep failing
+until one is in place; the default installation at the top of this section is
+the way to obtain a supported one.
 
 The client has no dependencies and builds through the small in-tree PEP 517
 backend (`_build_backend.py`), so the installer never needs a package index.

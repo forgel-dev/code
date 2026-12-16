@@ -454,7 +454,44 @@ The client never invents a question and never answers one on the owner's
 behalf: an answer is recorded only from the owner's own pick or typed words, and
 a question the engine does not report as pending any more stops being shown.
 
-## 12. Nothing else
+## 12. The engine's background worker
+
+The engine's background worker is identified and managed only through the
+engine's own `daemon` command. The combined installation asks the installed
+engine about its worker once the engine and the client are both in place, ends
+any worker that was running and starts one from the engine copy now installed.
+
+`forgel daemon --status --json` reports whether a worker runs. The answer is the
+usual envelope with `ok` true and a top-level `running` boolean. When a worker
+is running the answer also carries the top-level fields `pid` (a positive
+integer), `engine` (the engine copy the worker was started from) and `version`
+(the engine version that copy reports):
+
+```json
+{"ok": true, "kind": "daemon", "text": "The background worker is running.", "error": "", "running": true, "pid": 4321, "engine": "/home/me/.local/bin/forgel", "version": "0.4.0"}
+```
+
+When no worker is running the answer carries `"running": false` and no worker
+fields. A failure exits non-zero or answers with `"ok": false`, names the cause
+and reports no worker state.
+
+`forgel daemon --stop --json` ends the worker the engine identifies as its own.
+It asks the worker to stop and ends it forcibly when it does not stop, returns
+success only once no worker runs, and fails with a non-zero status or
+`"ok": false` naming the cause when the worker cannot be ended. It terminates
+no unrelated process and discards or edits no engine state.
+
+`forgel daemon --ensure --json` starts a worker from the engine copy that runs
+the command when none is running, and leaves one worker running when one is
+already running. It succeeds only when a worker runs from that engine copy and
+fails with a non-zero status or `"ok": false` naming the cause otherwise.
+
+Guaranteed by the engine side: a status answer names the worker the engine owns
+and the engine copy it runs, a successful stop leaves no worker of the engine
+running, and a successful ensure leaves one worker started from the engine copy
+that answered. Not guaranteed: the wording of the answers.
+
+## 13. Nothing else
 
 No other engine interface, mode, input, field or report form is used or
 assumed anywhere in the client or in the project's stand-ins for the engine.
