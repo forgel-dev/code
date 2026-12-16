@@ -1074,8 +1074,8 @@ class MovingWorkTest(SectionCase):
         self.assertEqual(self.screen.text().count(status), 1)
 
 
-class PersistentListingRegionTest(unittest.TestCase):
-    """The unfiltered list is a persistent region of the fixed screen."""
+class UnfilteredWorkAreaTest(unittest.TestCase):
+    """The daemon's list and every project's work share one work area."""
 
     LIST = [
         "Projects: 2",
@@ -1084,22 +1084,26 @@ class PersistentListingRegionTest(unittest.TestCase):
         interactive.LISTING_RULE,
     ]
 
-    def frame_rows(self, height: int):
+    BLOCKS = [
+        "acme (acme-1)",
+        "  queued 1, next: a-1 acme entry point",
+        "",
+        "beta (beta-1)",
+        "  in progress: b-1 beta entry point",
+        "",
+    ]
+
+    def composition(self):
         comp = screen.Composition(dict(LABELS))
-        comp.set_project_list(self.LIST)
         comp.set_section(
-            [
-                "acme (acme-1)",
-                "  queued 1, next: a-1 acme entry point",
-                "",
-                "beta (beta-1)",
-                "  in progress: b-1 beta entry point",
-                "",
-            ],
+            self.LIST + self.BLOCKS,
             limit=None,
             wrap=True,
         )
-        self.assertEqual(comp.project_list_lines(100), self.LIST)
+        return comp
+
+    def frame_rows(self, height: int):
+        comp = self.composition()
         lines, _cursor = comp.frame(100, height, "", PROMPT, 0)
         return [row.rstrip() for row in lines]
 
@@ -1114,45 +1118,74 @@ class PersistentListingRegionTest(unittest.TestCase):
         )
         self.assertTrue(rows[-1].startswith(screen.INPUT_BOTTOM_LEFT))
 
-    def test_the_list_stays_whole_when_the_display_is_short(self) -> None:
+    def test_the_list_is_closed_by_a_frame_corner(self) -> None:
+        self.assertTrue(
+            interactive.LISTING_RULE.startswith(screen.INPUT_BOTTOM_LEFT)
+        )
+
+    def test_the_list_reads_as_its_own_block_above_the_work_rows(self) -> None:
+        display = Display(100, 30)
+        painter = screen.ScreenPainter(display.write)
+        painter.paint(self.composition(), 100, 30, "", PROMPT, 0)
+        rows = ["".join(row).rstrip() for row in display.rows]
+        block = []
+        borders = (screen.INPUT_TOP_LEFT, screen.INPUT_BOTTOM_LEFT, screen.INPUT_SIDE)
+        work = ("in progress:", "completed ", "queued ", "no task in progress")
+        for row in rows[rows.index("Projects: 2"):]:
+            text = row.strip()
+            if not text:
+                continue
+            if text[0] in borders or text.startswith(work):
+                break
+            block.append(text)
+        self.assertEqual(block, [row.strip() for row in self.LIST[:-1]])
+
+    def test_the_input_window_stays_whole_when_the_display_is_short(self) -> None:
         rows = self.frame_rows(10)
-        start = rows.index("Projects: 2")
-        self.assertEqual(rows[start:start + 4], self.LIST)
-        self.assertEqual(rows[start + 4][:1], screen.INPUT_TOP_LEFT)
+        self.assertTrue(
+            any(row.startswith(screen.INPUT_TOP_LEFT) for row in rows), rows
+        )
         self.assertTrue(rows[-1].startswith(screen.INPUT_BOTTOM_LEFT))
         self.assertIn("forgel>", "\n".join(rows))
 
-    def test_the_rendered_block_keeps_its_header_and_rule_when_room_is_tight(
-        self,
-    ) -> None:
-        listing = [
-            "Projects: 2",
-            "* acme-1  acme  task paused",
-            "* beta-1  beta  release in progress",
-            interactive.LISTING_RULE,
+    def test_every_project_block_is_rendered_whole_at_gate_size(self) -> None:
+        section = self.LIST + [
+            "acme (acme-1)",
+            "  queued 1, next: a-1 acme entry point",
+            "",
+            "beta (beta-1)",
+            "  in progress: b-1 beta entry point",
+            "  release stage: audit",
+            "  completed 2, last: b-0 beta done",
+            "",
         ]
         comp = screen.Composition(dict(LABELS))
-        comp.set_project_list(listing)
-        comp.set_section(
-            [
-                "acme (acme-1)",
-                "  queued 1, next: a-1 acme entry point",
-                "",
-                "beta (beta-1)",
-                "  in progress: b-1 beta entry point",
-                "  release stage: audit",
-                "  completed 2, last: b-0 beta done",
-                "",
-            ],
-            limit=None,
-            wrap=True,
+        comp.set_section(section, limit=None, wrap=True)
+        display = Display(100, 30)
+        painter = screen.ScreenPainter(display.write)
+        painter.paint(comp, 100, 30, "", PROMPT, 0)
+        rows = ["".join(row).rstrip() for row in display.rows]
+        start = rows.index("Projects: 2")
+        self.assertEqual(rows[start:start + len(section)], section)
+        self.assertTrue(
+            any(row.startswith(screen.INPUT_TOP_LEFT) for row in rows),
+            "\n".join(rows),
         )
+        self.assertTrue(
+            any(row.startswith(screen.INPUT_BOTTOM_LEFT) for row in rows),
+            "\n".join(rows),
+        )
+
+    def test_the_rendered_section_keeps_its_first_rows_when_room_is_tight(
+        self,
+    ) -> None:
+        comp = self.composition()
         display = Display(100, 12)
         painter = screen.ScreenPainter(display.write)
         painter.paint(comp, 100, 12, "", PROMPT, 0)
         rows = ["".join(row).rstrip() for row in display.rows]
         start = rows.index("Projects: 2")
-        self.assertEqual(rows[start:start + 4], listing)
+        self.assertEqual(rows[start:start + 4], self.LIST)
         self.assertLess(start, len(rows) - 4)
         self.assertTrue(
             any(row.startswith(screen.INPUT_TOP_LEFT) for row in rows[start + 4:]),

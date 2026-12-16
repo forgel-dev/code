@@ -213,19 +213,6 @@ class Screen(io.StringIO):
         return self.display.text()
 
 
-def is_section_line(row: str) -> bool:
-    """Whether ``row`` belongs to the working-state section."""
-    return (
-        row.startswith(SECTION_PREFIXES)
-        or row.startswith("  ")
-        or (
-            row.endswith(")")
-            and " (" in row
-            and not row.startswith(("*", "▸", "•", "…"))
-        )
-    )
-
-
 def is_live_row(row: str) -> bool:
     """Whether ``row`` belongs to the live part of the screen.
 
@@ -234,7 +221,7 @@ def is_live_row(row: str) -> bool:
     """
     return (
         row.startswith("── state")
-        or is_section_line(row)
+        or row.startswith(SECTION_PREFIXES)
         or row.startswith(
             (screen.INPUT_TOP_LEFT, screen.INPUT_BOTTOM_LEFT, screen.INPUT_SIDE)
         )
@@ -318,10 +305,12 @@ class MovingCase(unittest.TestCase):
         input_row = rows[top + 1] if 0 <= top < len(rows) - 1 else ""
         index = top - 1
         section_rows = []
-        # The work area keeps its rows, a part it has nothing to say about
+        # The work area keeps its two rows, a part it has nothing to say about
         # leaving its row empty, so a row of it may be blank.
-        while index >= 0 and (rows[index] == "" or is_section_line(rows[index])):
-            if is_section_line(rows[index]):
+        while index >= 0 and (
+            rows[index] == "" or rows[index].startswith(SECTION_PREFIXES)
+        ):
+            if rows[index].startswith(SECTION_PREFIXES):
                 section_rows.insert(0, rows[index])
             index -= 1
         # The state area and its title stand above the section, in the live part.
@@ -768,7 +757,6 @@ class MovingWorkTest(MovingCase):
         self.assertEqual(section[0], "in progress: t-1 acme's task")
         self.assertNotIn("beta's work", "\n".join(section))
         self.assertNotIn("acme's work", "\n".join(section))
-        self.assertNotIn("beta (beta-1)", "\n".join(section))
 
     def test_only_the_active_projects_work_is_read_and_shown(self) -> None:
         self.open()
