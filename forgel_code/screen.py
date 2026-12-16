@@ -1788,33 +1788,29 @@ class Composition:
         if height is not None:
             # The live part never stands outside the display: the input window
             # gives way to its frame first and the rows above it keep what room
-            # the rest leaves. The unfiltered list stays whole while it fits;
-            # the state above it and the work rows beside it give way first.
+            # the rest leaves. The unfiltered listing stays whole whenever it
+            # fits the display; the state above it and the work rows beside it
+            # give way first, so the header and the top of the listing are
+            # never clipped.
             if self.task_view:
                 rows = min(rows, max(0, height - 1 - len(head)))
             else:
                 total = max(0, height - 1)
+                listing_fits = bool(listing) and len(listing) <= total
                 rows = min(rows, total)
-                # The unfiltered list keeps its whole block beside the input
-                # window while both fit: the state and work rows give way.
-                reserved = (
-                    len(listing)
-                    if listing and len(listing) + INPUT_MIN_ROWS <= total
-                    else 0
-                )
-                if total - rows < reserved:
-                    rows = max(
-                        INPUT_MIN_ROWS if reserved else 0, total - reserved
-                    )
+                if listing_fits and total - rows < len(listing):
+                    # The listing keeps its whole block: the input window takes
+                    # only the rows the listing leaves, and the work rows give
+                    # way before either.
+                    rows = max(0, total - len(listing))
                 keep = max(0, total - rows)
                 if len(head) > keep:
-                    if listing and keep >= len(listing):
+                    if listing_fits and keep >= len(listing):
                         room = keep - len(listing)
-                        kept_after = after + tail
-                        after_kept = kept_after[-room:] if room else []
-                        room -= len(after_kept)
-                        before_kept = before[-room:] if room else []
-                        head = before_kept + listing + after_kept
+                        kept_after = (after + tail)[-room:] if room else []
+                        room -= len(kept_after)
+                        kept_before = before[-room:] if room else []
+                        head = kept_before + listing + kept_after
                     else:
                         head = head[len(head) - keep:] if keep else []
         input_region, cursor = self.input_lines(width, text, prompt, caret, rows)
@@ -2486,10 +2482,13 @@ class ScreenPainter:
         # beside itself, so a row of it that already says what it says is not
         # written a second time.
         limit = max(0, height - 1)
-        room = max(0, limit - INPUT_MIN_ROWS)
-        if len(project_list) > room:
-            project_list = project_list[:room]
-        rest = max(0, room - len(project_list))
+        # The unfiltered listing keeps its whole block whenever it fits the
+        # display at all: its header, every project's entry and its closing
+        # rule are never clipped while the state and work rows give way.
+        if len(project_list) > limit:
+            project_list = project_list[:limit]
+        room = max(0, limit - len(project_list) - INPUT_MIN_ROWS)
+        rest = max(0, room)
         if len(question) > rest:
             question = question[:rest]
         if len(indicator) > max(0, rest - len(question)):

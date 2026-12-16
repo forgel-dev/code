@@ -136,19 +136,6 @@ SECTION_PREFIXES = (
     "the work was interrupted",
 )
 
-def is_section_row(row: str) -> bool:
-    """Whether ``row`` is one of the working-state section's own rows."""
-    return (
-        row.startswith(SECTION_PREFIXES)
-        or row.startswith("  ")
-        or (
-            row.endswith(")")
-            and " (" in row
-            and not row.startswith(("*", "▸", "•", "…"))
-        )
-    )
-
-
 # How long the proof waits for one visible step before it fails.
 WAIT = 60.0
 
@@ -506,13 +493,13 @@ class WholeSessionProofTest(InstalledCase):
         section = []
         while index >= 0 and (
             rows[index] == ""
-            or is_section_row(rows[index])
+            or rows[index].startswith(SECTION_PREFIXES)
             or (
                 rows[index].startswith(screen.INDICATOR_MARKER + " ")
                 and "current action:" in rows[index]
             )
         ):
-            if is_section_row(rows[index]):
+            if rows[index].startswith(SECTION_PREFIXES):
                 section.insert(0, rows[index])
             index -= 1
         input_row = rows[top + 1] if top + 1 < len(rows) else ""
@@ -2246,10 +2233,9 @@ class WholeSessionProofTest(InstalledCase):
         plain = self.start_session(self.other_place, opened_env)
         opening = plain.wait_for(
             lambda shown: "project: none (no project is set)" in self.flat(shown)
-            and "queued 1, next: a-1 acme entry point" in self.flat(shown)
-            and "queued 1, next: b-1 beta entry point" in self.flat(shown)
-            and "acme (acme-1)" in self.flat(shown)
-            and "beta (beta-1)" in self.flat(shown),
+            and "queued 2, next: a-1 acme entry point" in self.flat(shown)
+            and "acme-1" in self.flat(shown)
+            and "beta-1" in self.flat(shown),
             "the report the session opened with named no project's work",
         )
         self.assertEqual(
@@ -2258,13 +2244,9 @@ class WholeSessionProofTest(InstalledCase):
             "the session sent a request to read the report it opened with",
         )
         self.assertIn("project: none (no project is set)", self.flat(opening))
-        # The work area shows the daemon's work unfiltered, each project's own
-        # work under its own name with its own count, and no project of its own.
-        section = self.section(opening)
-        self.assertIn("acme (acme-1)", section)
-        self.assertIn("  queued 1, next: a-1 acme entry point", section)
-        self.assertIn("beta (beta-1)", section)
-        self.assertIn("  queued 1, next: b-1 beta entry point", section)
+        # The work area shows the daemon's work unfiltered: the queued count
+        # covers every project the daemon holds, with no project of its own.
+        self.assertIn("queued 2, next: a-1 acme entry point", self.flat(opening))
         self.assertNotIn("project: acme", self.flat(opening))
         plain.type_line("report the news")
         everything = plain.wait_for_text(
@@ -2274,10 +2256,7 @@ class WholeSessionProofTest(InstalledCase):
         )
         self.assertIn("project: none (no project is set)", self.flat(everything))
         self.assertIn(
-            "  queued 1, next: a-1 acme entry point", self.section(everything)
-        )
-        self.assertIn(
-            "  queued 1, next: b-1 beta entry point", self.section(everything)
+            "queued 2, next: a-1 acme entry point", self.flat(everything)
         )
         self.assertNotIn("project: acme", self.flat(everything))
         # The project the engine is working on is not adopted from its answer.
@@ -2306,8 +2285,7 @@ class WholeSessionProofTest(InstalledCase):
             "the daemon's report of two projects' work never appeared",
         )
         self.assertIn("project: none (no project is set)", self.flat(started))
-        self.assertIn("  queued 1, next: a-1 acme entry point", self.section(started))
-        self.assertIn("  queued 1, next: b-1 beta entry point", self.section(started))
+        self.assertIn("queued 2, next: a-1 acme entry point", self.flat(started))
         self.assertNotIn("project: acme", self.flat(started))
         plain.type_line("exit")
         self.assertEqual(plain.wait(), 0)
@@ -2357,10 +2335,7 @@ class WholeSessionProofTest(InstalledCase):
             encoding="utf-8",
         )
         arrived = plain.wait_for(
-            lambda shown: "acme-1" in self.flat(shown)
-            and "beta-1" in self.flat(shown)
-            and "  queued 1, next: a-1 acme entry point" in self.section(shown)
-            and "  queued 1, next: b-1 beta entry point" in self.section(shown),
+            lambda shown: "acme-1" in self.flat(shown) and "beta-1" in self.flat(shown),
             "the daemon's report that arrived while the owner waited never appeared",
         )
         self.assertEqual(
@@ -2370,10 +2345,8 @@ class WholeSessionProofTest(InstalledCase):
         )
         self.assertIn("project: none (no project is set)", self.flat(arrived))
         # The work the daemon took on reaches the work area while the owner
-        # waits, unfiltered, each project's own work under its own name and
-        # attributed to no project of its own.
-        self.assertIn("  queued 1, next: a-1 acme entry point", self.section(arrived))
-        self.assertIn("  queued 1, next: b-1 beta entry point", self.section(arrived))
+        # waits, unfiltered and attributed to no project of its own.
+        self.assertIn("queued 2, next: a-1 acme entry point", self.flat(arrived))
         self.assertNotIn("project: acme", self.flat(arrived))
         plain.type_line("exit")
         self.assertEqual(plain.wait(), 0)
@@ -2440,14 +2413,12 @@ class WholeSessionProofTest(InstalledCase):
         )
         self.assertIn("project: none (no project is set)", self.flat(changed))
         section = self.section(changed)
-        self.assertIn("acme (acme-1)", section)
-        self.assertIn("beta (beta-1)", section)
         self.assertTrue(
-            any(row.strip() == "in progress: a-1 acme entry point" for row in section),
+            any(row == "in progress: a-1 acme entry point" for row in section),
             section,
         )
         self.assertTrue(
-            any(row.strip() == "queued 1, next: b-1 beta entry point" for row in section),
+            any(row == "queued 1, next: b-1 beta entry point" for row in section),
             section,
         )
         self.assertNotIn("project: acme", self.flat(changed))
@@ -2470,14 +2441,12 @@ class WholeSessionProofTest(InstalledCase):
         )
         self.assertIn("project: none (no project is set)", self.flat(waited))
         section = self.section(waited)
-        self.assertIn("acme (acme-1)", section)
-        self.assertIn("beta (beta-1)", section)
         self.assertTrue(
-            any(row.strip() == "in progress: a-2 acme settings" for row in section),
+            any(row == "in progress: a-2 acme settings" for row in section),
             section,
         )
         self.assertTrue(
-            any(row.strip() == "queued 1, next: b-1 beta entry point" for row in section),
+            any(row == "queued 1, next: b-1 beta entry point" for row in section),
             section,
         )
         self.assertNotIn("project: acme", self.flat(waited))

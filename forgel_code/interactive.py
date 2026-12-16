@@ -3631,6 +3631,40 @@ def _listing_entry_end(row: str, key: str, name: str) -> int:
     return end
 
 
+# The wording of the work rows: a project's work wording is shown in its own
+# work rows below the listing and never inside the listing block.
+WORK_WORDING = (
+    "in progress:",
+    "no task in progress",
+    "completed ",
+    "queued ",
+    "release stage:",
+    "failed:",
+    "interrupted:",
+)
+
+
+def is_work_wording(text: str) -> bool:
+    """Whether ``text`` carries the wording of work rather than a project name."""
+    lowered = str(text or "").lower()
+    return any(marker in lowered for marker in WORK_WORDING)
+
+
+def _listing_entry_row(entry: Any) -> Optional[str]:
+    """One row of the listing that names one project by its own identity."""
+    if isinstance(entry, dict):
+        key = entry_project(entry) or ""
+        if not key:
+            return None
+        name = _field(entry, ("name", "title")) or key
+        if name and name != key:
+            return "* %s  %s" % (key, name)
+        return "* %s" % key
+    if isinstance(entry, str) and entry.strip():
+        return "* %s" % entry.strip()
+    return None
+
+
 def listing_with_current_states(text: str, entries: Sequence[Any]) -> str:
     """The daemon's own listing with each project's own state kept current.
 
@@ -3643,30 +3677,56 @@ def listing_with_current_states(text: str, entries: Sequence[Any]) -> str:
     current as work in any project changes. A state row of one entry is never
     another project's identity row, and a state is compared as the whole
     wording it is, so a shorter new wording is not mistaken for the longer old
-    one. A listing naming no project is left as it is.
+    one. The wording of work never enters the listing block: an entry whose
+    own state words work keeps only its identity and name, and a row of work
+    wording is left out, because the work stands in each project's own work
+    rows below the listing. A report that carries no listing text still names
+    its projects in the listing, built from the projects it holds. A listing
+    naming no project is left as it is.
     """
     rows = [row for row in report_rows(text).split("\n") if row]
     if not rows:
-        return ""
+        rows = [
+            row
+            for row in (_listing_entry_row(entry) for entry in entries or [])
+            if row
+        ]
+        if rows:
+            rows.insert(0, "Projects: %d" % len(rows))
     keys = [
         entry_project(entry) or ""
         for entry in entries or []
         if isinstance(entry, dict)
     ]
     keys = [key for key in keys if key]
+    names: Dict[str, str] = {}
     for entry in entries or []:
         if not isinstance(entry, dict):
             continue
         key = entry_project(entry) or ""
-        state = report_state_text(entry)
-        if not key or not state:
+        if not key:
             continue
         name = _field(entry, ("name", "title")) or ""
+        names[key] = name
+        state = report_state_text(entry)
+        if is_work_wording(state):
+            state = ""
         position = _listing_identity_row(rows, key)
         if position is None:
             continue
         generation = _field(entry, ("generation", "gen")) or ""
         if _listing_state_follows(rows, position, keys):
+            if not state:
+                following = rows[position + 1]
+                stripped = following.strip()
+                if stripped.startswith("gen ") and "  " in stripped:
+                    head = stripped.partition("  ")[0]
+                    rows[position + 1] = (
+                        following[: _row_indent(following)] + head
+                    )
+                else:
+                    rows[position + 1] = ""
+                continue
             if _listing_state_text(rows[position + 1]) == state:
                 continue
             rows[position + 1] = _listing_state_row(
@@ -3674,10 +3734,102 @@ def listing_with_current_states(text: str, entries: Sequence[Any]) -> str:
             )
             continue
         end = _listing_entry_end(rows[position], key, name)
+        if not state:
+            if end >= 0 and is_work_wording(rows[position][end:]):
+                rows[position] = rows[position][:end].rstrip()
+            continue
         if end < 0 or rows[position][end:].strip() == state:
             continue
         rows[position] = rows[position][:end].rstrip() + "  " + state
-    return "\n".join(rows)
+    cleaned: List[str] = []
+    for row in rows:
+        if not row.strip():
+            continue
+        if is_work_wording(row):
+            kept = None
+            for key, name in names.items():
+                if _key_span(row, key) >= 0 and not row.lstrip().startswith("gen "):
+                    end = _listing_entry_end(row, key, name)
+                    if end >= 0:
+                        kept = row[:end].rstrip()
+                    break
+                if name and name in row and not row.lstrip().startswith("gen "):
+                    end = row.find(name)
+                    if end >= 0:
+                        end += len(name)
+                        while end < len(row) and row[end] in ")]}":
+                            end += 1
+                        kept = row[:end].rstrip()
+                    break
+            if kept is not None:
+                cleaned.append(kept)
+            continue
+        cleaned.append(row)
+    # The listing block keeps the header, each project's identity row and its
+    # own state row, and drops any other row the report carried: the block is
+    # one whole list of projects and never fills the screen with extra text.
+    kept_rows: List[str] = []
+    for row in cleaned:
+        if row.lstrip().startswith("Projects:"):
+            kept_rows.append(row)
+            continue
+        if row.lstrip().startswith("gen "):
+            if kept_rows and not kept_rows[-1].lstrip().startswith("Projects:"):
+                kept_rows.append(row)
+            continue
+        named = _names_any_project(row, keys) or any(
+            name and name in row for name in names.values()
+        )
+        if named:
+            kept_rows.append(row)
+            continue
+        if (
+            kept_rows
+            and not kept_rows[-1].lstrip().startswith("Projects:")
+            and _row_indent(row) > _row_indent(kept_rows[-1])
+        ):
+            kept_rows.append(row)
+    cleaned = kept_rows
+    # Each entry under the header carries its own project's name.
+    for position, row in enumerate(cleaned):
+        if row.lstrip().startswith("Projects:") or row.lstrip().startswith("gen "):
+            continue
+        for key, name in names.items():
+            if not name or name == key or name in row:
+                continue
+            if _key_span(row, key) >= 0:
+                cleaned[position] = row.rstrip() + "  " + name
+                break
+    # Every project the report holds keeps its entry under the header, even
+    # when the daemon's own text left one out or named none of them.
+    listed = "\n".join(cleaned)
+    for entry in entries or []:
+        row = _listing_entry_row(entry)
+        if not row:
+            continue
+        if isinstance(entry, dict):
+            key = entry_project(entry) or ""
+            name = _field(entry, ("name", "title")) or ""
+        else:
+            key = name = str(entry).strip()
+        if key and _key_span(listed, key) >= 0:
+            continue
+        if name and key != name and name in listed:
+            continue
+        state = report_state_text(entry) if isinstance(entry, dict) else ""
+        if state and not is_work_wording(state):
+            row += "  " + state
+        cleaned.append(row)
+        listed += "\n" + row
+    if cleaned and keys and not cleaned[0].lstrip().startswith("Projects:"):
+        cleaned.insert(0, "Projects: %d" % len(keys))
+    elif not cleaned and keys:
+        cleaned = ["Projects: %d" % len(keys)]
+        for entry in entries or []:
+            row = _listing_entry_row(entry)
+            if row:
+                cleaned.append(row)
+    return "\n".join(cleaned)
 
 
 def work_section(
@@ -3943,6 +4095,11 @@ class InteractiveSession:
         self.project_work: List[
             Tuple[str, str, List[Dict[str, Any]], Optional[str]]
         ] = []
+        # Whether the daemon's report states each project's own state. Such a
+        # report shows every project's own work under its own name beside the
+        # daemon's list; a report that names only its projects keeps the compact
+        # unfiltered section of every project's work.
+        self.project_states = False
         self.release_stage: Optional[str] = None
         # The task states and release stages the session last saw for each
         # project, so only the changes the engine reports are shown as activity
@@ -4310,6 +4467,7 @@ class InteractiveSession:
         self.state_journal = []
         self.work_entries = []
         self.project_work = []
+        self.project_states = False
         self.daemon_listing = ""
         self.release_stage = None
         self.activity_tasks = {}
@@ -5120,7 +5278,8 @@ class InteractiveSession:
             grouped = (
                 not self.project
                 and self.origin != UNKNOWN
-                and (bool(self.project_work) or bool(self.daemon_listing))
+                and self.project_states
+                and bool(self.project_work)
             )
             changed = self.composition.set_section(
                 self.section,
@@ -5245,10 +5404,13 @@ class InteractiveSession:
                         daemon_work,
                         has_projects,
                         daemon_projects,
+                        daemon_states,
                     ) = daemon
                     self.remember_daemon_messages(reports)
                     self.daemon_question_keys = set(questions)
                     found |= questions
+                    if daemon_projects is not None:
+                        self.project_states = daemon_states
                 if has_projects:
                     tasks, status = None, None
                 else:
@@ -5294,6 +5456,7 @@ class InteractiveSession:
                 self.work_entries = daemon_work
             if daemon_projects is not None:
                 self.project_work = daemon_projects
+                self.project_states = daemon_states
             self.release_stage = None
         if status is None:
             release = _message("release_unknown", self.lang)
@@ -5347,6 +5510,7 @@ class InteractiveSession:
             List[Dict[str, Any]],
             bool,
             List[Tuple[str, str, List[Dict[str, Any]], Optional[str]]],
+            bool,
         ]
     ]:
         """Read what the daemon reports about every project, with none set.
@@ -5354,14 +5518,19 @@ class InteractiveSession:
         The daemon names every project it holds; the state each project is in
         is that project's own state, read on its own key, so no project's state
         stands in for another's, no project's work is hidden behind the
-        listing's own summary, and the work area shows all of them unfiltered,
-        each under its own name, without attributing any of it to a project of
-        this session. The daemon's own listing is shown once with the rows it
-        wrote it in, and each project's own work keeps its own place so a
-        change of one project's work appears while the other projects' messages
-        stay where they are. A question the daemon waits for is shown as well,
-        and an engine that cannot answer reports nothing at all rather than
-        emptying what the session already showed.
+        listing's own summary, and the work area shows all of them unfiltered
+        without attributing any of it to a project of this session. A report
+        that writes the list itself and states every project's work is shown
+        once, as the daemon wrote it; a report that only names its projects, or
+        states the work of only some of them, has the work of each project read
+        on its own key, so every project's work reaches the screen. ``True`` is
+        returned when the report states each project's own state, so the screen
+        shows each project's own work under its own name. Every message keeps
+        the project it belongs to, so a change of one project's work appears
+        while the other projects' messages stay where they are. A question the
+        daemon waits for is shown as well, and an engine that cannot answer
+        reports nothing at all rather than emptying what the session already
+        showed.
         """
         try:
             listing = self.engine_read(["projects"])
@@ -5375,15 +5544,18 @@ class InteractiveSession:
         ] = []
         entries = list(listing.get("projects") or [])
         # The report keeps the rows the daemon wrote it in: each project stands
-        # whole on the row naming it by its own key, with its own state on the
+        # whole on the row naming it by its own key, with its own work on the
         # row beneath, so a screen that breaks the text never splits an
-        # identity or carries a state beside another project's identity.
+        # identity or carries a state beside another project's identity — and
+        # a listing that already states every project is not repeated as one
+        # row per project below itself.
         message = report_rows(listing.get("text") or "")
         self.remember_daemon_listing(message, entries)
         listed = lists_its_projects(message, entries)
         if message:
             reports.append(("text", message))
         has_projects = False
+        stated = False
         for position, entry in enumerate(entries):
             if not entry:
                 continue
@@ -5392,6 +5564,8 @@ class InteractiveSession:
             if isinstance(entry, dict):
                 questions |= self.collect_questions(entry, entry_project(entry))
                 held, name, report = project_report(entry)
+                if report_state_text(entry):
+                    stated = True
                 if not held:
                     held = entry_project(entry) or ""
                 if not name:
@@ -5404,19 +5578,12 @@ class InteractiveSession:
                 project_entries, stage = state
                 work.extend(project_entries)
                 projects.append((held, name or held, project_entries, stage))
-                if report and not listed:
-                    # The daemon's own words for one project keep their own
-                    # place when the listing did not already state them.
-                    reports.append((("report", key), report))
-                # The project's own state read on its own key is what belongs
-                # to it, even when the daemon's listing stated a summary of its
-                # own; its own work keeps its own message and stays current.
-                work_report = self.project_work_report(
-                    held, name, project_entries, stage
-                )
-                if work_report:
-                    reports.append((key, work_report))
-            elif report and not listed:
+            if listed:
+                # The list the daemon wrote states each whole project already.
+                continue
+            if not report and held and state is not None:
+                report = self.project_work_report(held, name, state[0], state[1])
+            if report:
                 reports.append((key, report))
         newest = self.newest_daemon_listing()
         if newest is not None:
@@ -5434,7 +5601,7 @@ class InteractiveSession:
                         break
                 if not replaced:
                     reports.insert(0, ("text", newest_message))
-        return reports, questions, work, has_projects, projects
+        return reports, questions, work, has_projects, projects, stated
 
     def project_work_state(
         self, key: str
@@ -5485,15 +5652,17 @@ class InteractiveSession:
         Tuple[
             List[Dict[str, Any]],
             List[Tuple[str, str, List[Dict[str, Any]], Optional[str]]],
+            bool,
         ]
     ]:
         """Read the work of every project the daemon holds, with none set.
 
         The daemon names the projects it holds and the work each of them is in
         is read on that project's own key, so the work area shows all of it
-        unfiltered, each project's own work under its own name, and attributes
-        none of it to a project of this session. A read that fails gives
-        nothing, so the work area is left as it stands.
+        unfiltered and attributes none of it to a project of this session.
+        ``True`` is returned when the report states each project's own state,
+        so the work area shows each project's own work under its own name. A
+        read that fails gives nothing, so the work area is left as it stands.
         """
         try:
             listing = self.engine_read(["projects"])
@@ -5506,10 +5675,13 @@ class InteractiveSession:
         projects: List[
             Tuple[str, str, List[Dict[str, Any]], Optional[str]]
         ] = []
+        stated = False
         for entry in listing.get("projects") or []:
             if isinstance(entry, dict):
                 key = entry_project(entry) or ""
                 name = _field(entry, ("name", "title")) or key
+                if report_state_text(entry):
+                    stated = True
             elif isinstance(entry, str):
                 key = name = entry.strip()
             else:
@@ -5524,7 +5696,11 @@ class InteractiveSession:
         if newest is not None:
             newest_text, newest_entries = newest
             self.remember_daemon_listing(newest_text, newest_entries)
-        return work, projects
+            for entry in newest_entries:
+                if isinstance(entry, dict) and report_state_text(entry):
+                    stated = True
+                    break
+        return work, projects, stated
 
     def remember_daemon_listing(
         self, text: str, entries: Sequence[Any]
@@ -5538,9 +5714,11 @@ class InteractiveSession:
         the projects without the list of every project beside them.
         """
         message = report_rows(text)
-        if not message:
+        if not message and not entries:
             return
-        self.daemon_listing = listing_with_current_states(message, entries)
+        listing = listing_with_current_states(message, entries)
+        if listing:
+            self.daemon_listing = listing
 
     def newest_daemon_listing(self) -> Optional[Tuple[str, List[Any]]]:
         """The newest listing of the projects the daemon holds, if it answers.
@@ -5624,7 +5802,7 @@ class InteractiveSession:
         if not self.project:
             if self.origin == UNKNOWN:
                 return [_message("project_unknown", self.lang)]
-            if self.project_work or self.daemon_listing:
+            if self.project_states and self.project_work:
                 return self.project_section_lines()
             return work_section(self.work_entries, self.lang)
         return work_section(
@@ -5638,12 +5816,13 @@ class InteractiveSession:
     def listing_region_lines(self) -> List[str]:
         """The unfiltered list of every project, as the fixed screen shows it.
 
-        With no project set the daemon's own listing of every project it holds
-        is a region of its own on the fixed part of the screen, closed by its
-        own rule so the per-project work rows beside it never read as part of
-        the list. It is redrawn with every frame and never travels with the
-        scrolling journal. With a project set, or when the project could not
-        be determined, there is no such region.
+        With no project set the listing of every project the daemon holds is a
+        region of its own on the fixed part of the screen, with its header,
+        every project's entry and its closing rule; the per-project work rows
+        stand below it and never read as part of the list. It is redrawn with
+        every frame and never travels with the scrolling journal. With a
+        project set, or when the project could not be determined, there is no
+        such region.
         """
         if self.project or self.origin == UNKNOWN or not self.daemon_listing:
             return []
@@ -5813,9 +5992,10 @@ class InteractiveSession:
             result = self.read_daemon_work()
             if result is None:
                 return False
-            work, projects = result
+            work, projects, stated = result
             self.work_entries = work
             self.project_work = projects
+            self.project_states = stated
             self.release_stage = None
             return self.update_section()
         try:
@@ -5861,9 +6041,10 @@ class InteractiveSession:
             result = self.read_daemon_work()
             if result is None:
                 return
-            work, projects = result
+            work, projects, stated = result
             self.work_entries = work
             self.project_work = projects
+            self.project_states = stated
             self.release_stage = None
             self.show_section()
             self.paint()
@@ -6034,15 +6215,17 @@ class InteractiveSession:
                         entries,
                         _has_projects,
                         projects,
+                        stated,
                     ) = daemon
                     self.remember_daemon_messages(reports)
                     self.daemon_question_keys = set(questions)
                     found |= questions
                     # The work area follows the work the daemon reported for
-                    # every project it holds, each project's own work under its
-                    # own name, with none of it taken for this session's own.
+                    # every project it holds, with none of it taken for this
+                    # session's own.
                     self.work_entries = entries
                     self.project_work = projects
+                    self.project_states = stated
                     self.release_stage = None
             session = self.read_session_state()
             if session is None:
@@ -6592,6 +6775,7 @@ class InteractiveSession:
         self.state_journal = []
         self.work_entries = []
         self.project_work = []
+        self.project_states = False
         self.daemon_listing = ""
         self.release_stage = None
         self.activity_tasks = {}
@@ -6619,6 +6803,7 @@ class InteractiveSession:
         self.state_journal = []
         self.work_entries = []
         self.project_work = []
+        self.project_states = False
         self.daemon_listing = ""
         self.release_stage = None
         self.activity_tasks = {}

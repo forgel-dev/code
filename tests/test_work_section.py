@@ -4,8 +4,7 @@ The first screen carries one section of at most two rows: the task in progress,
 the last completed task with the number of completed tasks and the next queued
 task with the number still queued, of the selected project only — or, with no
 project selected, the work the daemon reports for every project it holds,
-unfiltered, each project's own work under its own name and attributed to no
-project of the session's own. The whole
+unfiltered and attributed to no project of the session's own. The whole
 completed-task history is no longer printed, and work that moves changes the
 section's own rows in place without adding a line or repeating a section that
 says what it already says.
@@ -171,22 +170,8 @@ class Screen(io.StringIO):
 
 def is_section_row(row: str) -> bool:
     """Whether ``row`` is one of the working-state section's own rows."""
-    return (
-        row.startswith(
-            (
-                "in progress: ",
-                "completed ",
-                "queued ",
-                "no task in progress",
-                "no project selected",
-            )
-        )
-        or row.startswith("  ")
-        or (
-            row.endswith(")")
-            and " (" in row
-            and not row.startswith(("*", "▸", "•", "…"))
-        )
+    return row.startswith(
+        ("in progress: ", "completed ", "queued ", "no task in progress", "no project selected")
     )
 
 
@@ -457,11 +442,12 @@ class OpeningScreenTest(SectionCase):
         self.open(project=None)
         self.assertFalse(self.store.selected())
         _journal, section, _input = self.layout()
-        # The work the daemon reports is shown unfiltered, each project's own
-        # work under its own name, with no project of the session's own named.
-        self.assertEqual(section[0], "acme (acme-1)")
-        self.assertEqual(section[1], "  in progress: t-1 the daemon's task")
-        self.assertEqual(section[2], "  queued 1, next: t-2 the next task")
+        self.assertLessEqual(len(section), 2, section)
+        # The work the daemon reports is shown unfiltered, with no project of
+        # the session's own named.
+        self.assertEqual(section[0], "in progress: t-1 the daemon's task")
+        self.assertIn("queued 1, next: t-2 the next task", section[1])
+        self.assertNotIn("acme", "\n".join(section))
         self.assertIn("project: none (no project is set)", self.screen.text())
 
     def test_the_daemon_listing_stays_beside_each_projects_work(self) -> None:
@@ -605,6 +591,69 @@ class OpeningScreenTest(SectionCase):
                 "Projects: 2",
                 "* acme-1  acme  running the audit",
                 "  beta-1  beta  waiting for the review",
+            ],
+        )
+
+    def test_work_wording_stays_out_of_the_listing_block(self) -> None:
+        listed = (
+            "Projects: 2\n"
+            "* acme-1  acme  task paused\n"
+            "* beta-1  beta  completed 1, last: b-1 beta entry point"
+        )
+        updated = interactive.listing_with_current_states(
+            listed,
+            [
+                {
+                    "id": "acme-1",
+                    "name": "acme",
+                    "state": "task paused",
+                },
+                {
+                    "id": "beta-1",
+                    "name": "beta",
+                    "state": (
+                        "in progress: b-2 beta work · release stage: audit"
+                        " · completed 1, last: b-1 beta entry point"
+                    ),
+                },
+            ],
+        )
+        self.assertEqual(
+            updated.split("\n"),
+            [
+                "Projects: 2",
+                "* acme-1  acme  task paused",
+                "* beta-1  beta",
+            ],
+        )
+        for wording in (
+            "in progress:",
+            "completed ",
+            "queued ",
+            "release stage:",
+            "last:",
+            "next:",
+        ):
+            self.assertNotIn(wording, updated)
+
+    def test_a_listing_built_from_the_projects_it_holds_names_each_one(self) -> None:
+        updated = interactive.listing_with_current_states(
+            "",
+            [
+                {"id": "acme-1", "name": "acme", "state": "task paused"},
+                {
+                    "id": "beta-1",
+                    "name": "beta",
+                    "state": "in progress: b-1 beta work",
+                },
+            ],
+        )
+        self.assertEqual(
+            updated.split("\n"),
+            [
+                "Projects: 2",
+                "* acme-1  acme  task paused",
+                "* beta-1  beta",
             ],
         )
 
@@ -1072,6 +1121,47 @@ class PersistentListingRegionTest(unittest.TestCase):
         self.assertEqual(rows[start + 4][:1], screen.INPUT_TOP_LEFT)
         self.assertTrue(rows[-1].startswith(screen.INPUT_BOTTOM_LEFT))
         self.assertIn("forgel>", "\n".join(rows))
+
+    def test_the_rendered_block_keeps_its_header_and_rule_when_room_is_tight(
+        self,
+    ) -> None:
+        listing = [
+            "Projects: 2",
+            "* acme-1  acme  task paused",
+            "* beta-1  beta  release in progress",
+            interactive.LISTING_RULE,
+        ]
+        comp = screen.Composition(dict(LABELS))
+        comp.set_project_list(listing)
+        comp.set_section(
+            [
+                "acme (acme-1)",
+                "  queued 1, next: a-1 acme entry point",
+                "",
+                "beta (beta-1)",
+                "  in progress: b-1 beta entry point",
+                "  release stage: audit",
+                "  completed 2, last: b-0 beta done",
+                "",
+            ],
+            limit=None,
+            wrap=True,
+        )
+        display = Display(100, 12)
+        painter = screen.ScreenPainter(display.write)
+        painter.paint(comp, 100, 12, "", PROMPT, 0)
+        rows = ["".join(row).rstrip() for row in display.rows]
+        start = rows.index("Projects: 2")
+        self.assertEqual(rows[start:start + 4], listing)
+        self.assertLess(start, len(rows) - 4)
+        self.assertTrue(
+            any(row.startswith(screen.INPUT_TOP_LEFT) for row in rows[start + 4:]),
+            "\n".join(rows),
+        )
+        self.assertTrue(
+            any(row.startswith(screen.INPUT_BOTTOM_LEFT) for row in rows),
+            "\n".join(rows),
+        )
 
 
 class AnswerRenderingTest(unittest.TestCase):
