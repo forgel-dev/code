@@ -77,6 +77,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Point the README install, update and uninstall commands at the current `v0.2.0` release installer — the documented commands no longer fetch the stale install script, and all three name one and the same install-script URL.
 - Decide the installer's fresh-login-shell check by what that shell answers — the installation no longer abandons a new login shell that needs a while and judges it without its own answer: it waits for that shell to finish, so a shell that takes several seconds is verified by the location it reports, and reaching the check's own limit is always a failure that says the shell did not answer, never a pass and never silence. A shell that ends inside the limit with its own failure is reported with that outcome, which is distinguishable from the limit being reached, and no path through the check yields a verdict that differs from what the shell itself reported. Every run states what the fresh session resolved — the location at which `forgel-code` was found, or a plain statement that it was not found — and a failing run names the configuration change it made, where the client was placed, what the fresh session resolved and the concrete next step, and never states a successful installation, while a passing run states that the installation succeeded. The installation itself is unchanged: the client is placed where it was placed before, the `PATH` block is written exactly once, and a repeated run leaves the rest of the profile as it was. The client's own checks drive a real login shell that answers only after several seconds and one that never answers, and fail when a non-answering shell would be accepted as a pass or when the reported verdict does not follow what the shell answered.
 
+## [0.12.0] - 2026-12-17
+
+### Added
+
+- Keep live work activity in the order it happened — In the client's live view of running work, every status entry — task changes, tool activity and release-stage changes — must appear in the order it actually occurred, and once shown must stay in that order as later entries arrive, so the newest state is always presented after the older ones.
+
+
 ## [0.11.0] - 2026-12-17
 
 ### Added
