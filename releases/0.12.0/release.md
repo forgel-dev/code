@@ -6,7 +6,7 @@
 - Release train: `20261215193040356661_give-every-model-using-agent-native-tool-calling`
 - Preset: python
 - Version files: `forgel_code/__init__.py`
-- GitHub release: pending
+- GitHub release: https://github.com/forgel-dev/code/releases/tag/v0.12.0
 
 ## Tasks
 
