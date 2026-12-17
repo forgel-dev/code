@@ -273,8 +273,9 @@ survives until you copy it. The work state shows whether the session is ready,
 working or holding pending messages, and the input line is placed for the size
 the display has.
 
-Each sentence is handed to the engine's project agent as one free-form request
-and the agent's answer is shown in the session. The session also shows the
+Each message that is neither a slash operation nor a session-ending word is
+handed to the engine as one free-form model request and the model's answer is
+shown in the session. The session also shows the
 project it is working on and how it found it, and reads the task and release
 state from the engine when it opens, while one of your requests runs and after
 each of them, so what a request produced — including a change made elsewhere in
@@ -503,23 +504,22 @@ A text after the slash that names no command shows a list with no entry that
 says so, and Enter then sends nothing and leaves the text for you to correct.
 Wherever no list is open, the arrows and Enter keep exactly the meaning they had.
 
-Some sentences ask the session for one specific action:
+Every message you send takes one of three paths:
 
-| You write | What the session asks the engine for |
+| You write | What happens |
 | --- | --- |
-| a plain sentence | the project agent's answer |
-| `plan <goal>` | a plan for the goal, shown with its tasks in plan order and their states |
-| `accept <task>` | accepting that task |
-| `rework <task> <remarks>` | sending that task back with the remarks |
-| `retry <task>` | retrying that task |
-| `pause` | pausing work |
-| `resume` | resuming work |
-| `switch to <key>` | selecting another project; every later request and every later state shown uses the new project |
-| `leave`, `exit`, `quit`, or the end of the input | ending the session |
+| a message that opens with `/` | the session offers the engine's commands and forwards the chosen one to the engine as its own command |
+| a session-ending word — `exit`, `quit`, `leave`, `bye`, `logout`, `выход`, `выйти`, `пока`, `хватит`, `конец`, `завершить`, `заверши сеанс` — or the end of the input | the session ends |
+| any other message | the message goes to the engine as a model request exactly as you typed it and the model's answer is shown |
 
-A sentence that names no action, or more than one, gets a clarification and
-nothing is carried out. A request that becomes a plan shows its tasks in plan
-order, and one that becomes a task shows that task with its title and state.
+The client never parses, rewords or intercepts ordinary text. A message that
+names a task without naming an action, or that reads like an action — accepting
+or retrying a task, sending it back for rework, pausing or resuming work,
+naming a goal or switching the project — is handed to the engine as written and
+answered by the model; nothing you type is withheld or answered locally. A
+message that opens with a slash stays a slash operation and is never sent as a
+model request instead.
+
 When an engine call fails, the session shows the reason and the next possible
 step and stays usable for the next request; leaving after a failure needs no
 restart. Leaving ends the session even while the engine is still working on
@@ -530,11 +530,8 @@ client cannot read does not close the session either: the session says what
 happened and what to do next, keeps accepting messages, and retries the check
 so a later message works once a supported engine is in place. The explicit
 one-shot commands still report the same failure and exit non-zero. Replies
-follow the language of your message.
-
-Adopting a repository, creating a project, setting or changing a secret and
-changing configuration are not part of the conversation. A sentence never
-carries them out; the session only points you to the explicit command for them.
+follow the language of your message, while the text the engine receives stays
+exactly as you typed it.
 
 Leaving ends the session at once: the client sends nothing further to the
 engine. Key material never reaches the screen, because a value that names a
@@ -698,14 +695,11 @@ queued task with that project's number still queued, while a report that names
 only its projects keeps the compact unfiltered section of their work; the header
 states that no project is set.
 
-`switch to <key>` sets the active project for the rest of the session, and the
-top of the screen then shows it as your own selection. The switch belongs to
-that session alone: it is not recorded for the working place, so a later
-session opened in a folder of an attached project shows that folder's project
-and never the project you switched to. `clear the project` — also written
-`no project` — clears the active project: from then on the session is in its
-no-project mode, exactly as if no project had been set, and nothing you send is
-attributed to the project that was cleared.
+A session's active project is resolved when the session opens and keeps that
+choice for the whole session; ordinary text never switches or clears it. The
+choice belongs to that session alone and is not recorded for the working
+place, so a later session opened in a folder of an attached project shows that
+folder's project.
 
 Every project-scoped command then passes `--project <key>`. The client attaches
 the key to the engine command a request actually becomes: the client's accept,

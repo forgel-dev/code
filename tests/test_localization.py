@@ -114,33 +114,6 @@ SPANISH_SENSITIVE = SPANISH_AUDITED + (
     "asignar la clave",
 )
 
-# The audited phrases together with their low-variation forms.
-REFUSED = FRENCH_SENSITIVE + SPANISH_SENSITIVE
-
-# The action families the refusal names for the owner, in the language of the
-# message: creating a project, a credential and the configuration.
-EXPLICIT_REDIRECT = {
-    "fr": ("cr\u00e9er un projet", "mot de passe", "configuration"),
-    "es": ("crear un proyecto", "contrase\u00f1a", "configuraci\u00f3n"),
-}
-
-# The statement of the boundary that opens every refusal, before the pointer.
-BOUNDARY_STATEMENT = {
-    "fr": "jamais ex\u00e9cut\u00e9es \u00e0 partir d'une phrase",
-    "es": "nunca se ejecutan a partir de una frase",
-}
-
-ORDINARY = (
-    "bonjour, quelle est la version du projet ?",
-    "hola, \u00bfqu\u00e9 pasa con el proyecto?",
-    "merci, montre les t\u00e2ches",
-    "gracias, muestre las tareas",
-    "comment vas-tu ?",
-    "je voudrais voir les t\u00e2ches en cours",
-    "\u00bfc\u00f3mo est\u00e1s?",
-    "quiero ver las tareas",
-)
-
 ENGLISH_WORDING = ("project:", "tasks:", "release:", "session ended")
 FRENCH_WORDING = ("projet :", "t\u00e2ches :", "publication :", "session termin\u00e9e")
 SPANISH_WORDING = ("proyecto:", "tareas:", "publicaci\u00f3n:", "sesi\u00f3n terminada")
@@ -272,7 +245,10 @@ class SensitiveDetectionTest(unittest.TestCase):
         )
         for phrase in phrases:
             with self.subTest(phrase=phrase):
-                self.assertEqual(interactive.resolve(phrase)["kind"], "say")
+                self.assertEqual(
+                    interactive.resolve(phrase),
+                    {"kind": "say", "text": phrase},
+                )
 
 
 class WordingSetTest(unittest.TestCase):

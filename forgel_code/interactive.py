@@ -219,12 +219,6 @@ IDLE_STATE_INTERVAL = 1.0
 # more, so leaving always ends the session however long that command takes.
 LEAVING_GRACE = 2.0
 
-ID_ALPHABET = frozenset(
-    "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ._-#"
-)
-DIGITS = frozenset("0123456789")
-ID_SEPARATORS = ("-", "_")
-
 LEAVE_WORDS = frozenset(
     [
         "exit",
@@ -242,315 +236,6 @@ LEAVE_WORDS = frozenset(
     ]
 )
 
-# The same actions in French and in Spanish name the action with a verb and
-# the thing it acts on with a noun, in either order and in any ordinary
-# inflection. Detection needs one of each, so a sentence that only mentions a
-# project, a password or the configuration stays ordinary conversation. Every
-# word is compared folded: lower-cased, without diacritics, punctuation and
-# repeated whitespace, so a phrase written without diacritics is recognised as
-# well. A noun that English spells the same way is left out, because the
-# markers above already cover it.
-CREATE_STEMS = ("cree", "crea", "inici")
-CREATE_FORMS = (
-    "nouveau",
-    "nouvel",
-    "nouvelle",
-    "nouveaux",
-    "nouvelles",
-    "nuevo",
-    "nueva",
-    "nuevos",
-    "nuevas",
-)
-SET_STEMS = (
-    "defin",
-    "establec",
-    "asign",
-    "enregistr",
-    "saisi",
-    "etabli",
-    "affect",
-    "attribu",
-    "indiqu",
-    "introduc",
-    "ingres",
-    "pon",
-    "mett",
-)
-SET_FORMS = ("met", "mets")
-CHANGE_STEMS = ("chang", "modifi", "modific", "cambi", "actualiz", "mett")
-CHANGE_FORMS = ("mise", "mises")
-
-PROJECT_NOUNS = ("projet", "projets", "proyecto", "proyectos")
-CREDENTIAL_NOUNS = (
-    "mot de passe",
-    "mots de passe",
-    "motdepasse",
-    "motdepasses",
-    "contrasena",
-    "contrasenas",
-    "contrasenia",
-    "contrasenias",
-    "jeton",
-    "jetons",
-    "token",
-    "tokens",
-    "password",
-    "passwords",
-    "cle",
-    "cles",
-    "clef",
-    "clefs",
-    "clave",
-    "claves",
-    "identifiant",
-    "identifiants",
-    "secreto",
-    "secretos",
-    "credencial",
-    "credenciales",
-    "secret",
-    "secrets",
-)
-CONFIG_NOUNS = (
-    "configuration",
-    "configurations",
-    "configuracion",
-    "configuraciones",
-    "reglage",
-    "reglages",
-    "parametre",
-    "parametres",
-    "parametro",
-    "parametros",
-    "preferencia",
-    "preferencias",
-    "ajuste",
-    "ajustes",
-)
-
-# English and Russian name the action with a verb and the object it acts on,
-# like French and Spanish above. Russian inflects the object, so an object is
-# recognised by its stem; an English object is a listed word. A request needs
-# the verb of the action together with the object it acts on, in either order,
-# so a sentence that only mentions a key, the configuration or a project stays
-# ordinary conversation. The bare wording of every family is covered: a key
-# named without a credential term, a configuration named without the word
-# "configuration", and a project that is scaffolded rather than created.
-CREATE_VERB_FORMS = frozenset(
-    [
-        "make",
-        "makes",
-        "making",
-        "scaffold",
-        "scaffolds",
-        "scaffolding",
-        "bootstrap",
-        "bootstraps",
-        "bootstrapping",
-        "init",
-        "inits",
-        "generate",
-        "generates",
-        "generating",
-        "provision",
-        "provisions",
-        "provisioning",
-        "создай",
-        "создайте",
-        "создать",
-        "создам",
-        "создадим",
-        "сделай",
-        "сделайте",
-        "сделать",
-        "сделаем",
-        "сгенерируй",
-        "сгенерируйте",
-        "сгенерировать",
-        "заскаффолди",
-        "заскаффолдить",
-        "инициализируй",
-        "инициализируйте",
-        "инициализировать",
-        "заведи",
-        "заведите",
-        "завести",
-        "сформируй",
-        "сформируйте",
-        "сформировать",
-    ]
-)
-CREATE_VERB_STEMS = (
-    "creat",
-    "scaffold",
-    "bootstrap",
-    "initialis",
-    "initializ",
-    "generat",
-    "provision",
-)
-CHANGE_VERB_FORMS = CREATE_VERB_FORMS | frozenset(
-    [
-        "add",
-        "adds",
-        "added",
-        "adding",
-        "put",
-        "puts",
-        "putting",
-        "set",
-        "sets",
-        "setting",
-        "write",
-        "writes",
-        "writing",
-        "store",
-        "stores",
-        "stored",
-        "storing",
-        "save",
-        "saves",
-        "saved",
-        "saving",
-        "edit",
-        "edits",
-        "edited",
-        "editing",
-        "tune",
-        "tunes",
-        "tuned",
-        "tuning",
-        "измени",
-        "измените",
-        "изменить",
-        "изменим",
-        "поменяй",
-        "поменяйте",
-        "поменять",
-        "поменяем",
-        "смени",
-        "смените",
-        "сменить",
-        "обнови",
-        "обновите",
-        "обновить",
-        "обновим",
-        "установи",
-        "установите",
-        "установить",
-        "задай",
-        "задайте",
-        "задать",
-        "зададим",
-        "пропиши",
-        "пропишите",
-        "прописать",
-        "добавь",
-        "добавьте",
-        "добавить",
-        "сохрани",
-        "сохраните",
-        "сохранить",
-        "замени",
-        "замените",
-        "заменить",
-        "отредактируй",
-        "отредактируйте",
-        "отредактировать",
-        "редактируй",
-        "редактировать",
-        "настрой",
-        "настройте",
-        "настроить",
-        "настроим",
-        "сконфигурируй",
-        "сконфигурировать",
-    ]
-)
-CHANGE_VERB_STEMS = CREATE_VERB_STEMS + (
-    "chang",
-    "updat",
-    "modif",
-    "defin",
-    "assign",
-    "rotat",
-    "replac",
-    "renew",
-    "instal",
-    "configur",
-    "adjust",
-)
-KEY_NOUNS = frozenset(["key", "keys"])
-KEY_NOUN_STEMS = ("ключ",)
-CONFIGURATION_NOUNS = frozenset(
-    [
-        "config",
-        "configs",
-        "configuration",
-        "configurations",
-        "preference",
-        "preferences",
-        "settings",
-    ]
-)
-CONFIGURATION_NOUN_STEMS = (
-    "конфиг",
-    "настройк",
-    "опци",
-    "предпочтени",
-    "параметр",
-)
-SCAFFOLD_NOUNS = frozenset(["project", "projects"])
-SCAFFOLD_NOUN_STEMS = (
-    "проект",
-    "каркас",
-    "скелет",
-    "шаблон",
-    "заготовк",
-    "болванк",
-)
-
-# Which words ask for which action. One sentence may name only one action.
-ACTIONS = (
-    (
-        "accept",
-        (
-            "accept",
-            "approve",
-            "прими",
-            "принять",
-            "одобр",
-            "согласен",
-        ),
-    ),
-    (
-        "rework",
-        (
-            "rework",
-            "send back",
-            "send it back",
-            "reject",
-            "верни",
-            "на доработку",
-            "доработк",
-            "отклон",
-        ),
-    ),
-    ("retry", ("retry", "повтори", "перезапуст", "ещё раз запусти")),
-    ("pause", ("pause", "приостанов", "пауза", "на паузу", "останови работу")),
-    (
-        "resume",
-        (
-            "resume",
-            "continue the work",
-            "continue work",
-            "продолж",
-            "возобнов",
-        ),
-    ),
-)
-
 # The keys that take the decision of a whole proposal, offered by the hint the
 # session shows while it waits.
 ACCEPT_KEYS = frozenset(["a"])
@@ -565,125 +250,6 @@ DECISION_PASSTHROUGH_KEYS = frozenset(
 # Keys the terminal itself acts on: it scrolls what the session wrote, so the
 # session acts on none of them and writes nothing for them.
 SCREEN_KEYS = frozenset(["page-up", "page-down", "dialog-top", "dialog-bottom"])
-
-# Leading words that select another project; the rest of the line is the key.
-SWITCH_PREFIXES = tuple(
-    sorted(
-        (
-            "switch the project to ",
-            "switch project to ",
-            "change the project to ",
-            "change project to ",
-            "select the project ",
-            "select project ",
-            "switch to ",
-            "use project ",
-            "use ",
-            "переключи проект на ",
-            "переключись на ",
-            "смени проект на ",
-            "выбери проект ",
-            "используй проект ",
-            "используй ",
-        ),
-        key=len,
-        reverse=True,
-    )
-)
-
-# Whole sentences that clear the active project: the session then has no
-# project at all, exactly as if none had been set.
-CLEAR_PHRASES = frozenset(
-    [
-        "clear the project",
-        "clear project",
-        "unset the project",
-        "unset project",
-        "forget the project",
-        "forget project",
-        "no project",
-        "without a project",
-        "очисти проект",
-        "сбрось проект",
-        "забудь проект",
-        "без проекта",
-    ]
-)
-
-# Leading words that ask for a plan; the rest of the line is the goal.
-PLAN_PREFIXES = tuple(
-    sorted(
-        ("составь план ", "сделай план ", "спланируй ", "plan ", "план "),
-        key=len,
-        reverse=True,
-    )
-)
-PLAN_EXACT = frozenset(["plan", "план", "спланируй", "составь план", "сделай план"])
-
-# Words that belong to the sentence rather than to the identifier it names.
-ID_STOPWORDS = frozenset(
-    [
-        "task",
-        "tasks",
-        "the",
-        "a",
-        "an",
-        "please",
-        "it",
-        "this",
-        "that",
-        "finished",
-        "done",
-        "failed",
-        "now",
-        "задачу",
-        "задача",
-        "задание",
-        "пожалуйста",
-        "его",
-        "эту",
-        "это",
-        "готовую",
-        "упавшую",
-        "сейчас",
-    ]
-)
-
-# Connectors between the identifier and the remarks of a send-back.
-REMARK_CONNECTORS = tuple(
-    sorted(
-        (
-            "with the remarks",
-            "with remarks",
-            "with the reason",
-            "with reason",
-            "remarks",
-            "reason",
-            "с замечаниями",
-            "замечания",
-            "с причиной",
-            "причина",
-        ),
-        key=len,
-        reverse=True,
-    )
-)
-
-# Words at the start of the remarks that name the action, not the remark.
-REMARK_LEADERS = tuple(
-    sorted(
-        (
-            "back for rework",
-            "for rework",
-            "to rework",
-            "на доработку",
-            "в доработку",
-            "on rework",
-        ),
-        key=len,
-        reverse=True,
-    )
-)
 
 # Words that name key material. A label is one word or a compound name whose
 # segments are joined by "_", "." or "-", and a compound label is
@@ -1509,10 +1075,9 @@ SPANISH_WORDS = frozenset(
     ]
 )
 
-# The action words of the sensitive requests are signals of their own
-# language: a phrase that names one of them is answered in that language, so
-# the refusal it gets speaks the owner's language even when every other word
-# of the phrase belongs to both Latin languages at once.
+# Action words that also signal the owner's language, so an ordinary message
+# using one of them is answered in that language even when every other word
+# belongs to both Latin languages at once.
 FRENCH_WORDS = FRENCH_WORDS | frozenset(
     ["créer", "cree", "définir", "definis", "définis", "changer", "configurer"]
 )
@@ -1535,11 +1100,6 @@ FRENCH_ELISIONS = frozenset(
     ["c", "d", "j", "jusqu", "l", "lorsqu", "m", "n", "puisqu", "qu", "s", "t"]
 )
 APOSTROPHES = "'’"
-
-# The explicit command surface that already performs these actions: the
-# client's own command line, run outside the session. It is one surface for
-# all three action families, so the refusal names it for each of them.
-EXPLICIT_COMMAND = "`forgel-code`"
 
 # The session's own wording, in every language it speaks. The set of sentences
 # is the same in all four: a key is never missing from one of them.
@@ -1664,146 +1224,11 @@ MESSAGES = {
         "fr": "aucune tâche en cours, rien de terminé et rien en attente",
         "es": "ninguna tarea en curso, nada completado y nada en cola",
     },
-    "plan": {
-        "en": "plan:",
-        "ru": "план:",
-        "fr": "plan :",
-        "es": "plan:",
-    },
-    "plan_item": {
-        "en": "  %d. %s",
-        "ru": "  %d. %s",
-        "fr": "  %d. %s",
-        "es": "  %d. %s",
-    },
     "left": {
         "en": "session ended",
         "ru": "сеанс завершён",
         "fr": "session terminée",
         "es": "sesión terminada",
-    },
-    "clarify_several": {
-        "en": (
-            "that matches more than one action, so nothing was done. Name one "
-            "action, for example accept, send back, retry, pause, resume or "
-            "switch the project."
-        ),
-        "ru": (
-            "запрос подходит к нескольким действиям, поэтому ничего не сделано. "
-            "Назовите одно действие, например принять, вернуть на доработку, "
-            "повторить, пауза, продолжить или переключить проект."
-        ),
-        "fr": (
-            "cette demande correspond à plusieurs actions, donc rien n'a été "
-            "fait. Nommez une seule action, par exemple accepter, renvoyer pour "
-            "reprise, réessayer, mettre en pause, reprendre ou changer de projet."
-        ),
-        "es": (
-            "esa petición coincide con varias acciones, así que no se hizo nada. "
-            "Nombre una sola acción, por ejemplo aceptar, devolver para retrabajo, "
-            "reintentar, pausar, continuar o cambiar de proyecto."
-        ),
-    },
-    "clarify_task": {
-        "en": (
-            "that asks for an action on a task, but names no task. Write the "
-            "task identifier together with the action."
-        ),
-        "ru": (
-            "запрос просит действие с задачей, но задача не названа. Напишите "
-            "идентификатор задачи вместе с действием."
-        ),
-        "fr": (
-            "cette demande vise une action sur une tâche, mais ne nomme aucune "
-            "tâche. Écrivez l'identifiant de la tâche avec l'action."
-        ),
-        "es": (
-            "esa petición pide una acción sobre una tarea, pero no nombra ninguna "
-            "tarea. Escriba el identificador de la tarea junto con la acción."
-        ),
-    },
-    "clarify_action": {
-        "en": (
-            "that names a task but no action the session can carry out, so "
-            "nothing was done. Name one action, for example accept, send back, "
-            "retry, pause or resume."
-        ),
-        "ru": (
-            "запрос называет задачу, но не действие, которое сеанс может "
-            "выполнить, поэтому ничего не сделано. Назовите одно действие, "
-            "например принять, вернуть на доработку, повторить, пауза или "
-            "продолжить."
-        ),
-        "fr": (
-            "cette demande nomme une tâche mais aucune action que la session peut "
-            "exécuter, donc rien n'a été fait. Nommez une seule action, par "
-            "exemple accepter, renvoyer pour reprise, réessayer, mettre en pause "
-            "ou reprendre."
-        ),
-        "es": (
-            "esa petición nombra una tarea pero ninguna acción que la sesión pueda "
-            "ejecutar, así que no se hizo nada. Nombre una sola acción, por "
-            "ejemplo aceptar, devolver para retrabajo, reintentar, pausar o "
-            "continuar."
-        ),
-    },
-    "clarify_remarks": {
-        "en": (
-            "that sends a task back but carries no remarks. Write what has to "
-            "change after the task identifier."
-        ),
-        "ru": (
-            "запрос возвращает задачу, но замечаний нет. Напишите, что нужно "
-            "изменить, после идентификатора задачи."
-        ),
-        "fr": (
-            "cette demande renvoie une tâche mais ne porte aucune remarque. "
-            "Écrivez ce qui doit changer après l'identifiant de la tâche."
-        ),
-        "es": (
-            "esa petición devuelve una tarea pero no lleva ninguna observación. "
-            "Escriba lo que debe cambiar después del identificador de la tarea."
-        ),
-    },
-    "clarify_project": {
-        "en": "that selects a project but names none. Write the project key.",
-        "ru": "запрос переключает проект, но проект не назван. Напишите ключ проекта.",
-        "fr": "cette demande change de projet mais n'en nomme aucun. Écrivez la clé du projet.",
-        "es": "esa petición selecciona un proyecto pero no nombra ninguno. Escriba la clave del proyecto.",
-    },
-    "sensitive": {
-        "en": (
-            "adopting a repository, creating a project, setting a secret and "
-            "changing configuration are explicit separate actions and are never "
-            "carried out from a sentence. For creating or scaffolding a project, "
-            "for setting, creating or changing a key, a password or a token, or "
-            "for changing the configuration, run the client's own explicit "
-            "command `forgel-code` outside the session."
-        ),
-        "ru": (
-            "принятие репозитория, создание проекта, установка секрета и "
-            "изменение конфигурации — отдельные явные действия и никогда не "
-            "выполняются по фразе. Для создания проекта или его каркаса, для "
-            "установки, создания или смены ключа, пароля или токена, а также "
-            "для изменения конфигурации выполните собственную явную команду "
-            "клиента `forgel-code` вне сеанса."
-        ),
-        "fr": (
-            "adopter un dépôt, créer un projet, définir un secret et changer la "
-            "configuration sont des actions explicites et séparées et ne sont "
-            "jamais exécutées à partir d'une phrase. Pour créer un projet, pour "
-            "définir un mot de passe, un jeton ou une clé, ou pour changer la "
-            "configuration, lancez la commande explicite `forgel-code` hors de "
-            "la session."
-        ),
-        "es": (
-            "adoptar un repositorio, crear un proyecto, definir un secreto y "
-            "cambiar la configuración son acciones explícitas y separadas y "
-            "nunca se ejecutan a partir de una frase. Para crear un proyecto, "
-            "para definir una contraseña, un token o una clave, o para cambiar "
-            "la configuración, ejecute el comando explícito `forgel-code` fuera "
-            "de la sesión."
-        ),
     },
     "failure": {
         "en": "failed: the engine did not complete the request.",
@@ -3007,137 +2432,16 @@ def _screen_labels(lang: str) -> Dict[str, str]:
     return {key: _message(key, lang) for key in SCREEN_WORDS}
 
 
-def _is_identifier(token: str) -> bool:
-    bare = token.lstrip("#")
-    if not bare:
-        return False
-    if any(character not in ID_ALPHABET for character in bare):
-        return False
-    if not any(character in DIGITS for character in bare):
-        return False
-    return any(separator in bare for separator in ID_SEPARATORS)
-
-
-def _task_id(tokens: Sequence[str]) -> Optional[str]:
-    """The task identifier a sentence names, if it names one."""
-    for token in tokens:
-        bare = token.strip("\"'`,;:()")
-        if not bare or _normalise(bare) in ID_STOPWORDS:
-            continue
-        if not _is_identifier(bare):
-            continue
-        return bare.lstrip("#")
-    return None
-
-
-def _strip_leaders(text: str) -> str:
-    changed = True
-    while changed:
-        changed = False
-        text = text.strip().lstrip(":—-,..."[:3]).strip()
-        lowered = text.lower()
-        for leader in REMARK_LEADERS:
-            if lowered.startswith(leader):
-                text = text[len(leader):]
-                changed = True
-                break
-    return text
-
-
-def _remarks(rest: str) -> str:
-    text = _strip_leaders(rest)
-    lowered = text.lower()
-    best: Optional[tuple] = None
-    for connector in REMARK_CONNECTORS:
-        index = lowered.find(connector)
-        if index >= 0 and (best is None or index < best[0]):
-            best = (index, connector)
-    if best is not None:
-        text = text[best[0] + len(best[1]):]
-    return _strip_leaders(text).strip(" \t\"'")
-
-
-def _switch_key(stripped: str, prefix: str) -> str:
-    """The project key after a switch prefix, in the owner's own spelling."""
-    if len(stripped) > len(prefix):
-        return stripped[len(prefix):].strip().strip("\"'`")
-    return ""
-
-
 def resolve(text: str) -> Dict[str, Any]:
-    """Decide which single action one sentence asks for.
+    """Decide whether one sentence ends the session or goes to the engine.
 
-    ``kind`` is one of ``leave``, ``clear``, ``switch``, ``plan``, ``clarify``,
-    ``action`` or ``say``.
+    ``kind`` is ``leave`` for a session-ending word, or ``say`` for everything
+    else; the engine's model reads every other sentence, exactly as written.
     """
-    stripped = text.strip()
-    lowered = _normalise(stripped)
-
+    lowered = _normalise(text.strip())
     if lowered.strip(" !.?,:;") in LEAVE_WORDS:
         return {"kind": "leave"}
-
-    # Clearing is checked before a switch prefix, so ``use no project`` clears
-    # the project instead of naming ``no project`` as its key.
-    if lowered.strip(" !.?,:;") in CLEAR_PHRASES:
-        return {"kind": "clear"}
-
-    # A switch prefix may end the sentence, so the line is compared with a
-    # trailing space: ``switch to`` still asks for a project key.
-    padded = lowered + " "
-    for prefix in SWITCH_PREFIXES:
-        if padded.startswith(prefix):
-            key = _switch_key(stripped, prefix)
-            if not key:
-                return {"kind": "clarify", "reason": "clarify_project"}
-            return {"kind": "switch", "key": key}
-
-    if lowered.strip(" !.?,:;") in PLAN_EXACT:
-        return {"kind": "plan", "goal": ""}
-    for prefix in PLAN_PREFIXES:
-        if lowered.startswith(prefix):
-            return {"kind": "plan", "goal": stripped[len(prefix):].strip()}
-
-    tokens = stripped.split()
-    matched = [
-        name for name, words in ACTIONS if any(word in lowered for word in words)
-    ]
-    if len(matched) > 1:
-        return {"kind": "clarify", "reason": "clarify_several"}
-    if not matched:
-        if _task_id(tokens) is not None:
-            # The owner names a task but no action the session can carry out.
-            return {"kind": "clarify", "reason": "clarify_action"}
-        # The request reaches the engine as the owner wrote it, whitespace and
-        # line breaks included; only the reading of the sentence is folded.
-        return {"kind": "say", "text": text}
-
-    name = matched[0]
-    if name in ("pause", "resume"):
-        return {"kind": "action", "action": name}
-
-    task_id = _task_id(tokens)
-    if task_id is None:
-        return {"kind": "clarify", "reason": "clarify_task"}
-    remarks = ""
-    if name == "rework":
-        index = next(
-            (
-                position
-                for position, token in enumerate(tokens)
-                if token.strip("\"'`.,;:()").lstrip("#") == task_id
-            ),
-            None,
-        )
-        rest = " ".join(tokens[index + 1:]) if index is not None else ""
-        remarks = _remarks(rest)
-        if not remarks:
-            return {"kind": "clarify", "reason": "clarify_remarks"}
-    return {
-        "kind": "action",
-        "action": name,
-        "task": task_id,
-        "remarks": remarks,
-    }
+    return {"kind": "say", "text": text}
 
 
 def default_engine() -> Engine:
@@ -3164,20 +2468,6 @@ def task_entries(payload: Any) -> List[Dict[str, Any]]:
             value = payload.get(key)
             if isinstance(value, dict):
                 nested = task_entries(value)
-                if nested:
-                    return nested
-    return []
-
-
-def plan_entries(payload: Any) -> List[Dict[str, Any]]:
-    """The planned tasks of an answer, in the order the engine planned them."""
-    if isinstance(payload, dict):
-        for key in PLAN_KEYS:
-            value = payload.get(key)
-            if isinstance(value, list):
-                return [entry for entry in value if isinstance(entry, dict)]
-            if isinstance(value, dict):
-                nested = plan_entries(value)
                 if nested:
                     return nested
     return []
@@ -6505,11 +5795,6 @@ class InteractiveSession:
             self._use_language(lang, fresh=idle)
             self.leave_requested = True
             return "leave"
-        if kind == "clarify":
-            self._use_language(lang, fresh=idle)
-            self.composition.add_owner(redact(text))
-            self.notice(_message(intent["reason"], self.lang))
-            return "continue"
 
         intent["lang"] = lang
         intent["owner"] = text
@@ -6589,21 +5874,6 @@ class InteractiveSession:
                 return
 
     # -- requests -------------------------------------------------------
-
-    def show_plan(self, payload: Dict[str, Any]) -> None:
-        entries = plan_entries(payload)
-        if not entries:
-            self.write(reply_text(payload) or _message("no_reply", self.lang))
-            return
-        self.write(_message("plan", self.lang))
-        for position, entry in enumerate(entries, 1):
-            parts = [
-                _field(entry, ("state", "status", "phase")) or "?",
-                _field(entry, ("title", "name", "summary")) or "?",
-            ]
-            self.write(
-                _message("plan_item", self.lang) % (position, "  ".join(parts))
-            )
 
     def speak(self, text: str) -> None:
         """Send one free-form request; the answer is shown as it arrives."""
@@ -6766,13 +6036,6 @@ class InteractiveSession:
             self.composition.append_text(redact(text))
         return DONE
 
-    def ask_plan(self, goal: str) -> bool:
-        payload = self.call(self.command("plan", goal=goal))
-        if payload is None:
-            return False
-        self.show_plan(payload)
-        return True
-
     def switch_project(self, key: str) -> None:
         payload = self.call(commands.build("use", key=key))
         if payload is None:
@@ -6830,17 +6093,6 @@ class InteractiveSession:
         self.forget_daemon_messages()
         self.sync_work()
         self.notice(self.project_line())
-
-    def perform(self, action: str, task: Optional[str], remarks: str) -> None:
-        if action in ("pause", "resume"):
-            payload = self.call(self.command(action))
-        else:
-            payload = self.call(self.command(action, task_id=task, notes=remarks))
-        if payload is None:
-            return
-        text = reply_text(payload)
-        if text:
-            self.write(text)
 
     def forward_command(self, name: str) -> bool:
         """Forward one of the engine's own commands and show its own answer.
@@ -7081,19 +6333,6 @@ class InteractiveSession:
                 if left_out:
                     self.note_left_out(left_out)
                 state = self.settle(self.answer(request))
-            elif kind == "switch":
-                self.switch_project(str(intent.get("key") or ""))
-            elif kind == "clear":
-                self.clear_project()
-            elif kind == "plan":
-                if not self.ask_plan(str(intent.get("goal") or "")):
-                    state = FAILED
-            elif kind == "action":
-                self.perform(
-                    str(intent.get("action") or ""),
-                    intent.get("task"),
-                    str(intent.get("remarks") or ""),
-                )
             elif kind == "command":
                 if not self.forward_command(str(intent.get("name") or "")):
                     state = FAILED

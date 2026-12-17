@@ -1158,13 +1158,13 @@ class LeavingSessionTest(IdleCase):
 
     def test_leaving_the_session_ends_it_though_a_command_still_runs(self) -> None:
         self.set_state(STATE_ONE)
-        _, thread = self.start()
+        session, thread = self.start()
         output = self.out.getvalue
         self.assertTrue(wait_for(lambda: "release: 0.1.1 open" in output()))
 
         # The owner puts the session in a project and asks for a command step.
-        self.type("use acme\n")
-        self.type("resume\n")
+        session.switch_project("acme")
+        self.type("/resume\n")
         self.assertTrue(
             wait_for(lambda: any(call[:1] == ["resume"] for call in self.calls())),
             "the command never reached the engine: %r" % (self.calls(),),
@@ -1194,12 +1194,12 @@ class LeavingSessionTest(IdleCase):
         self.set_state(STATE_ONE)
         self.env["IDLE_STUB_REFUSE"] = "resume"
         self.env.pop("IDLE_STUB_STALL")
-        _, thread = self.start()
+        session, thread = self.start()
         output = self.out.getvalue
         self.assertTrue(wait_for(lambda: "release: 0.1.1 open" in output()))
 
-        self.type("use acme\n")
-        self.type("resume\n")
+        session.switch_project("acme")
+        self.type("/resume\n")
         self.assertTrue(
             wait_for(lambda: "the work cannot be resumed" in output()),
             "the refused command was not stated: %r" % output(),

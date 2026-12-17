@@ -15,11 +15,11 @@ has to see, and fails when any of them is withdrawn:
 * the conversation restored after the client is started again in the same
   working place and continued with its earlier turns, while another working
   place keeps its own conversation;
-* a project selected through the session's own interface, resumed inside that
-  session: the resume is accepted, everything shown as resumed state is that
-  project's, no invalid-request rejection appears anywhere in the session, and
-  a resume the engine refuses is stated in plain words while the session stays
-  usable and the terminal is given back as it was found;
+* a project taken from the startup folder, resumed inside that session: the
+  resume is accepted, everything shown as resumed state is that project's, no
+  invalid-request rejection appears anywhere in the session, and a resume the
+  engine refuses is stated in plain words while the session stays usable and
+  the terminal is given back as it was found;
 * the running work and its progress: the task being worked on and the stage a
   release has reached are named in the working-state section while the request
   runs, follow the work as it moves, keep the section in its place and its two
@@ -50,9 +50,8 @@ has to see, and fails when any of them is withdrawn:
   daemon's own message appears whatever project it belongs to, a change of one
   project's work leaves the other projects' messages and the earlier report
   where they were, and the session still states that no project is set, while
-  with a project set — selected through the session or taken from the startup
-  folder — only that project's messages appear and a message of another project
-  or of no project at all never does.
+  with a project set from the startup folder only that project's messages
+  appear and a message of another project or of no project at all never does.
 
 The client under test is the copy the real ``install.sh`` installed for ordinary
 use. It is started by name from a working place unrelated to the source tree, on
@@ -1072,9 +1071,10 @@ class WholeSessionProofTest(InstalledCase):
             """What a screen says with every break between its rows removed."""
             return "".join(text.split())
 
-        session = self.start_session(self.workplace)
-        # The owner selects the project through the session's own interface.
-        session.type_line("use acme")
+        selected_env = dict(self.terminal_env)
+        selected_env["DELIVERY_FOLDER_PROJECT"] = "acme"
+        session = self.start_session(self.workplace, selected_env)
+        # The session starts in the project of its startup folder.
         selected = session.wait_for(
             lambda shown: "project: acme" in flat(shown)
             and "acme entry point" in flat(shown),
@@ -1087,7 +1087,7 @@ class WholeSessionProofTest(InstalledCase):
         )
 
         # The owner asks to resume inside that project session.
-        session.type_line("resume")
+        session.type_line("/resume")
         resumed = session.wait_for(
             lambda shown: "The work is resumed." in flat(shown),
             "the session never accepted the resume of the selected project",
@@ -1118,15 +1118,14 @@ class WholeSessionProofTest(InstalledCase):
 
         # A resume the engine refuses is stated in plain words, and the session
         # stays usable until the owner leaves it.
-        refusing = dict(self.terminal_env)
+        refusing = dict(selected_env)
         refusing["DELIVERY_REFUSE_RESUME"] = "1"
         refused = self.start_session(self.workplace, refusing)
-        refused.type_line("use acme")
         refused.wait_for(
             lambda shown: "acme entry point" in flat(shown),
             "the refusing session never showed the selected project",
         )
-        refused.type_line("resume")
+        refused.type_line("/resume")
         stated = refused.wait_for(
             lambda shown: "failed:" in flat(shown)
             and "Theworkcannotberesumed" in joined(shown),
@@ -1159,18 +1158,17 @@ class WholeSessionProofTest(InstalledCase):
         # A command of the engine's own that does not answer does not hold the
         # session open either: the owner leaves, and the session ends and gives
         # the terminal back without waiting for that command.
-        holding = dict(self.terminal_env)
+        holding = dict(selected_env)
         holding["DELIVERY_STALL_COMMAND"] = "resume"
         release = self.base / "observation" / "release-the-command"
         holding["DELIVERY_RELEASE_COMMAND"] = str(release)
         self.addCleanup(lambda: release.unlink(missing_ok=True))
         leaving = self.start_session(self.workplace, holding)
-        leaving.type_line("use acme")
         leaving.wait_for(
             lambda shown: "acme entry point" in flat(shown),
             "the leaving session never showed the selected project",
         )
-        leaving.type_line("resume")
+        leaving.type_line("/resume")
         leaving.wait_for(
             lambda shown: "the agent is working" in flat(shown),
             "the command the owner left never reached the engine",
@@ -1185,7 +1183,7 @@ class WholeSessionProofTest(InstalledCase):
         plain_env = dict(self.terminal_env)
         plain_env["FORGEL_CODE_HOME"] = str(self.base / "observation" / "plain")
         plain = self.start_session(self.other_place, plain_env)
-        plain.type_line("resume")
+        plain.type_line("/resume")
         plain_stated = plain.wait_for(
             lambda shown: "The work is resumed." in flat(shown),
             "resume in a session with no project selected was not accepted",
@@ -1204,10 +1202,10 @@ class WholeSessionProofTest(InstalledCase):
 
     def test_the_running_work_and_its_progress_are_shown_live(self) -> None:
         """One session watches its work and a release move while they happen."""
-        session = self.start_session(self.workplace)
-        # The owner puts the session in the project whose work is watched, from
-        # the session's own input line.
-        session.type_line("use acme")
+        live_env = dict(self.terminal_env)
+        live_env["DELIVERY_FOLDER_PROJECT"] = "acme"
+        session = self.start_session(self.workplace, live_env)
+        # The session starts in the project whose work is watched.
         session.wait_for(
             lambda shown: "project: acme" in " ".join(shown.split()),
             "the session never showed the selected project",
@@ -2454,30 +2452,24 @@ class WholeSessionProofTest(InstalledCase):
         self.assertEqual(plain.wait(), 0)
         self.leaves_the_terminal_as_it_found_it(plain)
 
-        # -- a project selected through the session's own interface --------
-        selected = self.start_session(self.workplace, fresh("selected"))
-        selected.type_line("use acme")
-        selected.wait_for(
-            lambda shown: "project: acme" in self.flat(shown)
-            and "acme entry point" in self.flat(shown),
-            "the session never showed the project the owner selected",
+        # -- ordinary text goes to the engine as a model request ------------
+        asked = self.start_session(self.workplace, fresh("ordinary-text"))
+        asked.type_line("use acme")
+        answered = asked.wait_for(
+            lambda shown: "Understood." in self.flat(shown),
+            "the free-text request was never answered by the engine's model",
         )
-        selected.type_line("report the news")
-        selected.wait_for_text("the acme work moved")
-        selected.wait_for_text("state: ready for the next message")
-        self.assertNotIn(
-            "a message of no project",
-            selected.raw(),
-            "a message of no project appeared while a project was set",
+        self.assertIn("project: none (no project is set)", self.flat(answered))
+        self.assertTrue(
+            any(
+                record.get("text", "").startswith("use acme")
+                for record in self.starts()
+            ),
+            "the owner's text never reached the engine as a model request",
         )
-        self.assertNotIn(
-            "the other work moved",
-            selected.raw(),
-            "another project's message appeared while a project was set",
-        )
-        selected.type_line("exit")
-        self.assertEqual(selected.wait(), 0)
-        self.leaves_the_terminal_as_it_found_it(selected)
+        asked.type_line("exit")
+        self.assertEqual(asked.wait(), 0)
+        self.leaves_the_terminal_as_it_found_it(asked)
 
         # -- a project taken from the startup folder -----------------------
         folder_env = fresh("from-folder")

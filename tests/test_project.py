@@ -288,6 +288,20 @@ class PlaceCase(unittest.TestCase):
         code = session.run()
         return code, out.getvalue()
 
+    def direct_session(self, place=None):
+        """A session whose project is resolved and which the test drives directly."""
+        os.environ.update(self.env)
+        out = io.StringIO()
+        session = interactive.InteractiveSession(
+            self.engine(),
+            self.store,
+            out,
+            io.StringIO(""),
+            place=str(place or self.place),
+        )
+        session.resolve_active_project()
+        return session, out
+
 
 class ResolutionTest(PlaceCase):
     """The resolution itself, before anything is shown."""
@@ -479,10 +493,10 @@ class ScreenTest(PlaceCase):
             self.assertIn("--project", call)
             self.assertEqual(call[call.index("--project") + 1], "acme", call)
 
-    def test_an_installation_request_names_no_project(self) -> None:
+    def test_an_installation_operation_names_no_project(self) -> None:
         self.attach(str(self.place), "acme")
         self.clear_calls()
-        self.run_session(["pause", "resume"])
+        self.run_session(["/pause", "/resume"])
         installation = [
             call for call in self.calls() if call and call[0] in ("pause", "resume")
         ]
@@ -575,7 +589,11 @@ class ScreenTest(PlaceCase):
     def test_a_switch_during_the_session_replaces_the_resolved_project(self) -> None:
         self.attach(str(self.place), "acme")
         self.clear_calls()
-        _, text = self.run_session(["switch to other", "status"])
+        session, out = self.direct_session()
+        session.paint()
+        session.switch_project("other")
+        session.refresh()
+        text = out.getvalue()
         self.assertIn("project: acme (from the startup folder)", text)
         self.assertIn("project: other (your own selection)", text)
         selected = [call for call in self.calls() if call[:2] == ["use", "other"]]
@@ -588,8 +606,10 @@ class ScreenTest(PlaceCase):
 
     def test_a_switch_is_not_overwritten_by_a_later_source(self) -> None:
         self.attach(str(self.place), "acme")
+        session, _out = self.direct_session()
         self.clear_calls()
-        self.run_session(["switch to other", "status"])
+        session.switch_project("other")
+        session.refresh()
         calls = self.calls()
         switched = [call for call in calls if call[:2] == ["use", "other"]]
         self.assertTrue(switched, calls)
@@ -603,7 +623,8 @@ class ScreenTest(PlaceCase):
 
     def test_a_switch_records_no_working_place(self) -> None:
         self.clear_calls()
-        self.run_session(["switch to other"])
+        session, _out = self.direct_session()
+        session.switch_project("other")
         recorded = [
             call
             for call in self.calls()
@@ -617,7 +638,8 @@ class ScreenTest(PlaceCase):
 
     def test_a_switch_does_not_decide_a_later_session_in_the_same_place(self) -> None:
         self.attach(str(self.place), "acme")
-        self.run_session(["switch to other"])
+        session, _out = self.direct_session()
+        session.switch_project("other")
         self.clear_calls()
         _, text = self.run_session()
         # The restored dialog still shows the switch that was made, but the
@@ -646,9 +668,14 @@ class ScreenTest(PlaceCase):
 
     def test_clearing_the_project_returns_the_session_to_no_project(self) -> None:
         self.attach(str(self.place), "acme")
-        _, text = self.run_session(
-            ["please look at the work", "clear the project", "status"]
-        )
+        session, out = self.direct_session()
+        session.paint()
+        session.submit("please look at the work")
+        self.assertTrue(session.wait_for_idle(20))
+        session.clear_project()
+        session.submit("status")
+        self.assertTrue(session.wait_for_idle(20))
+        text = out.getvalue()
         self.assertIn("project: acme (from the startup folder)", text)
         self.assertIn("project: none (no project is set)", text)
         calls = self.calls()
@@ -663,14 +690,21 @@ class ScreenTest(PlaceCase):
 
     def test_a_cleared_project_is_not_restored_by_the_folder(self) -> None:
         self.attach(str(self.place), "acme")
-        _, text = self.run_session(["clear the project", "please look at the work"])
+        session, out = self.direct_session()
+        session.clear_project()
+        session.submit("please look at the work")
+        self.assertTrue(session.wait_for_idle(20))
+        text = out.getvalue()
         self.assertIn("project: none (no project is set)", text)
         scoped = [call for call in self.calls() if call and call[0] == "say"]
         self.assertTrue(scoped, self.calls())
         self.assertNotIn("--project", scoped[0])
 
     def test_the_owner_can_set_a_project_without_a_folder(self) -> None:
-        _, text = self.run_session(["switch to acme", "status"])
+        session, out = self.direct_session()
+        session.switch_project("acme")
+        session.refresh()
+        text = out.getvalue()
         self.assertIn("project: acme (your own selection)", text)
         calls = self.calls()
         selected = calls.index(["use", "acme", "--json"])
@@ -748,9 +782,13 @@ class MessageModeTest(PlaceCase):
     def test_clearing_the_project_shows_the_previously_hidden_messages(self) -> None:
         self.attach(str(self.place), "acme")
         self.messages(("acme", "the acme work moved"), ("other", "the other work moved"))
-        _, text = self.run_session(
-            ["please look at the work", "clear the project", "please look again"]
-        )
+        session, out = self.direct_session()
+        session.submit("please look at the work")
+        self.assertTrue(session.wait_for_idle(20))
+        session.clear_project()
+        session.submit("please look again")
+        self.assertTrue(session.wait_for_idle(20))
+        text = out.getvalue()
         cleared = text.index("project: none (no project is set)")
         self.assertIn("the acme work moved", text[:cleared])
         self.assertNotIn("the other work moved", text[:cleared])
@@ -810,7 +848,11 @@ class MessageModeTest(PlaceCase):
         self.messages(
             ("acme", "the acme work moved"), ("other", "the other work moved")
         )
-        _, text = self.run_session(["clear the project", "please look at the work"])
+        session, out = self.direct_session()
+        session.clear_project()
+        session.submit("please look at the work")
+        self.assertTrue(session.wait_for_idle(20))
+        text = out.getvalue()
         cleared = text.index("project: none (no project is set)")
         # The cleared session shows the messages of both projects again, each
         # under the name of the project that reported it.

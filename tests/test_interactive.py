@@ -222,12 +222,12 @@ class SessionFlowTest(InteractiveCase):
         self.assertIn("t-1", text)
         self.assertGreaterEqual(len(self.calls()), 3)
 
-    def test_a_plan_is_shown_in_plan_order_with_states(self) -> None:
+    def test_goal_words_reach_the_engine_as_a_model_request(self) -> None:
         _, text = self.run_session(["plan ship v1"])
-        self.assertIn("plan:", text)
-        self.assertLess(text.index("first"), text.index("second"))
-        self.assertIn("planned", text)
-        self.assertIn(["plan", "--goal", "ship v1", "--json"], self.calls())
+        self.assertIn("the agent answered", text)
+        self.assertNotIn("plan:", text)
+        self.assertIn(["say", "--text", "plan ship v1", "--json"], self.calls())
+        self.assertFalse([call for call in self.calls() if call and call[0] == "plan"])
 
     def test_a_task_is_shown_with_its_title_and_state(self) -> None:
         _, text = self.run_session(["status"])
@@ -241,41 +241,54 @@ class SessionFlowTest(InteractiveCase):
         self.assertIn("tasks:", text)
         self.assertIn("release: 0.1.1 open", text)
 
-    def test_accept_and_rework_reach_the_engine(self) -> None:
+    def test_action_words_with_task_ids_reach_the_engine_as_model_requests(
+        self,
+    ) -> None:
         self.run_session(["accept t-2", "rework t-1 the button is dead"])
-        task_calls = self.task_calls()
-        self.assertIn(["task", "accept", "--task", "t-2", "--json"], task_calls)
-        self.assertIn(
-            [
-                "task",
-                "reject",
-                "--task",
-                "t-1",
-                "--notes",
-                "the button is dead",
-                "--json",
-            ],
-            task_calls,
+        self.assertEqual(self.task_calls(), [])
+        said = [
+            call[call.index("--text") + 1]
+            for call in self.calls()
+            if call and call[0] == "say"
+        ]
+        self.assertTrue(
+            any(text.startswith("accept t-2") for text in said), said
+        )
+        self.assertTrue(
+            any(text.startswith("rework t-1 the button is dead") for text in said),
+            said,
         )
 
-    def test_retry_pause_and_resume_reach_the_engine(self) -> None:
+    def test_retry_pause_and_resume_words_reach_the_engine_as_model_requests(
+        self,
+    ) -> None:
         self.run_session(["retry t-3", "pause", "resume"])
         calls = self.calls()
-        self.assertIn(["task", "retry", "--task", "t-3", "--json"], calls)
-        self.assertIn(["pause", "--json"], calls)
-        self.assertIn(["resume", "--json"], calls)
+        self.assertFalse(
+            [call for call in calls if call and call[0] in ("task", "pause", "resume")]
+        )
+        said = [
+            call[call.index("--text") + 1]
+            for call in calls
+            if call and call[0] == "say"
+        ]
+        for phrase in ("retry t-3", "pause", "resume"):
+            self.assertTrue(
+                any(text.startswith(phrase) for text in said), (phrase, said)
+            )
 
     def test_resume_after_a_project_is_selected_is_accepted(self) -> None:
-        _, text = self.run_session(["switch the project to acme", "resume"])
+        self.env["SESSION_STUB_PROJECT"] = "acme"
+        _, text = self.run_session(["/resume"])
 
         calls = self.calls()
-        selected = calls.index(["use", "acme", "--json"])
-        self.assertIn(["resume", "--json"], calls[selected + 1:])
+        self.assertIn(["resume", "--json"], calls)
         self.assertIn("the work is resumed", text)
         self.assertNotIn("failed:", text)
 
     def test_the_state_after_resume_is_read_for_the_selected_project(self) -> None:
-        self.run_session(["switch the project to acme", "resume"])
+        self.env["SESSION_STUB_PROJECT"] = "acme"
+        self.run_session(["/resume"])
         calls = self.calls()
         resumed = calls.index(["resume", "--json"])
         reads = [
@@ -289,11 +302,10 @@ class SessionFlowTest(InteractiveCase):
             self.assertIn("acme", call)
 
     def test_a_resume_the_engine_refuses_keeps_the_session_usable(self) -> None:
+        self.env["SESSION_STUB_PROJECT"] = "acme"
         self.env["SESSION_STUB_REJECT_RESUME"] = "1"
 
-        code, text = self.run_session(
-            ["switch the project to acme", "resume", "status"]
-        )
+        code, text = self.run_session(["/resume", "status"])
 
         self.assertEqual(code, 0)
         self.assertIn("failed:", text)
@@ -301,7 +313,25 @@ class SessionFlowTest(InteractiveCase):
         self.assertIn("t-1", text)
 
     def test_switching_project_applies_to_later_requests(self) -> None:
-        _, text = self.run_session(["switch the project to acme", "status"])
+        old = dict(os.environ)
+        os.environ.clear()
+        os.environ.update(self.env)
+        out = io.StringIO()
+        try:
+            session = interactive.InteractiveSession(
+                Engine(str(self.engine_path)),
+                self.store,
+                out,
+                io.StringIO(""),
+            )
+            session.resolve_active_project()
+            session.switch_project("acme")
+            session.submit("a later request")
+            self.assertTrue(session.wait_for_idle(20))
+        finally:
+            os.environ.clear()
+            os.environ.update(old)
+        text = out.getvalue()
         self.assertIn("project: acme", text)
         calls = self.calls()
         self.assertIn(["use", "acme", "--json"], calls)
@@ -315,27 +345,42 @@ class SessionFlowTest(InteractiveCase):
             self.assertIn("--project", call)
             self.assertIn("acme", call)
 
-    def test_task_actions_after_a_selected_project_name_it(self) -> None:
+    def test_task_action_words_after_a_selected_project_name_it(self) -> None:
+        self.env["SESSION_STUB_PROJECT"] = "acme"
         self.run_session(
             [
-                "switch the project to acme",
                 "accept t-2",
                 "rework t-1 the button is dead",
                 "retry t-3",
             ]
         )
         calls = self.calls()
-        for action in ("accept", "reject", "retry"):
-            matching = [call for call in calls if call[:2] == ["task", action]]
-            self.assertTrue(matching, action)
-            for call in matching:
-                # The client's own actions reach the engine as its ``task``
-                # command, which declares the project key.
-                self.assertEqual(call[call.index("--project") + 1], "acme", call)
+        self.assertEqual(self.task_calls(), [])
+        said = [call for call in calls if call and call[0] == "say"]
+        self.assertTrue(said, calls)
+        for call in said:
+            self.assertIn("--project", call)
+            self.assertEqual(call[call.index("--project") + 1], "acme", call)
 
     def test_a_refused_switch_keeps_the_previous_project(self) -> None:
         self.env["SESSION_STUB_REJECT_USE"] = "1"
-        _, text = self.run_session(["switch the project to ghost"])
+        old = dict(os.environ)
+        os.environ.clear()
+        os.environ.update(self.env)
+        out = io.StringIO()
+        try:
+            session = interactive.InteractiveSession(
+                Engine(str(self.engine_path)),
+                self.store,
+                out,
+                io.StringIO(""),
+            )
+            session.resolve_active_project()
+            session.switch_project("ghost")
+        finally:
+            os.environ.clear()
+            os.environ.update(old)
+        text = out.getvalue()
         self.assertFalse(self.store.selected())
         self.assertIn("unknown_project", text)
 
@@ -343,14 +388,14 @@ class SessionFlowTest(InteractiveCase):
 class FailureTest(InteractiveCase):
     def test_a_failure_shows_the_cause_and_the_next_step(self) -> None:
         self.env["SESSION_STUB_REJECT_USE"] = "1"
-        _, text = self.run_session(["switch the project to ghost"])
+        _, text = self.run_session(["/use"])
         self.assertIn("failed:", text)
         self.assertIn("unknown_project", text)
         self.assertIn("next step:", text)
 
     def test_the_session_stays_usable_after_a_failure(self) -> None:
         self.env["SESSION_STUB_REJECT_USE"] = "1"
-        code, text = self.run_session(["switch the project to ghost", "status"])
+        code, text = self.run_session(["/use", "status"])
         self.assertEqual(code, 0)
         self.assertIn("failed:", text)
         self.assertIn("t-1", text)
@@ -422,27 +467,44 @@ class EngineTroubleTest(InteractiveCase):
         self.assertGreaterEqual(text.count("reports 0.0.1"), 3)
 
 
-class ClarifyTest(InteractiveCase):
-    def test_several_matching_actions_ask_for_clarification(self) -> None:
-        _, text = self.run_session(["accept and rework t-1"])
-        self.assertIn("more than one action", text)
+class OrdinaryTextTest(InteractiveCase):
+    """Ordinary text reaches the engine as a model request, never locally."""
 
-    def test_an_ambiguous_request_performs_no_action(self) -> None:
+    def test_several_matching_actions_reach_the_engine_as_a_model_request(
+        self,
+    ) -> None:
+        _, text = self.run_session(["accept and rework t-1"])
+        self.assertIn("the agent answered", text)
+        self.assertNotIn("more than one action", text)
+        self.assertIn(
+            ["say", "--text", "accept and rework t-1", "--json"], self.calls()
+        )
+
+    def test_an_ambiguous_request_performs_no_local_action(self) -> None:
         self.run_session(["accept t-1 and retry t-2"])
         self.assertEqual(self.task_calls(), [])
+        said = [call for call in self.calls() if call and call[0] == "say"]
+        self.assertEqual(said[0][:2], ["say", "--text"])
 
-    def test_a_task_without_an_action_asks_for_clarification(self) -> None:
+    def test_a_task_without_an_action_is_sent_to_the_engine(self) -> None:
         _, text = self.run_session(["t-1"])
-        self.assertIn("no action", text)
-
-    def test_an_action_without_a_task_asks_for_a_task(self) -> None:
-        _, text = self.run_session(["accept it please"])
-        self.assertIn("names no task", text)
+        self.assertIn("the agent answered", text)
+        self.assertNotIn("no action", text)
+        self.assertIn(["say", "--text", "t-1", "--json"], self.calls())
         self.assertEqual(self.task_calls(), [])
 
-    def test_a_send_back_without_remarks_asks_for_remarks(self) -> None:
+    def test_an_action_without_a_task_is_sent_to_the_engine(self) -> None:
+        _, text = self.run_session(["accept it please"])
+        self.assertIn("the agent answered", text)
+        self.assertNotIn("names no task", text)
+        self.assertIn(["say", "--text", "accept it please", "--json"], self.calls())
+        self.assertEqual(self.task_calls(), [])
+
+    def test_a_send_back_without_remarks_is_sent_to_the_engine(self) -> None:
         _, text = self.run_session(["rework t-1"])
-        self.assertIn("carries no remarks", text)
+        self.assertIn("the agent answered", text)
+        self.assertNotIn("carries no remarks", text)
+        self.assertIn(["say", "--text", "rework t-1", "--json"], self.calls())
         self.assertEqual(self.task_calls(), [])
 
 
@@ -456,7 +518,8 @@ class SensitiveTest(InteractiveCase):
         ):
             with self.subTest(phrase=phrase):
                 self.assertEqual(
-                    interactive.resolve(phrase)["kind"], "say"
+                    interactive.resolve(phrase),
+                    {"kind": "say", "text": phrase},
                 )
 
 
@@ -543,34 +606,47 @@ class LeaveTest(InteractiveCase):
 class ResolveTest(unittest.TestCase):
     def test_a_plain_sentence_is_a_free_request(self) -> None:
         self.assertEqual(
-            interactive.resolve("what is left in the milestone?")["kind"], "say"
+            interactive.resolve("what is left in the milestone?"),
+            {"kind": "say", "text": "what is left in the milestone?"},
         )
 
-    def test_accept_names_the_task(self) -> None:
-        intent = interactive.resolve("accept t-7")
-        self.assertEqual(intent["kind"], "action")
-        self.assertEqual(intent["action"], "accept")
-        self.assertEqual(intent["task"], "t-7")
-
-    def test_sending_back_carries_the_remarks(self) -> None:
-        intent = interactive.resolve("send t-7 back for rework with remarks: no tests")
-        self.assertEqual(intent["kind"], "action")
-        self.assertEqual(intent["action"], "rework")
-        self.assertEqual(intent["task"], "t-7")
-        self.assertIn("no tests", intent["remarks"])
-
-    def test_switching_names_the_project(self) -> None:
-        self.assertEqual(
-            interactive.resolve("switch to acme"),
-            {"kind": "switch", "key": "acme"},
-        )
-
-    def test_switching_without_a_key_asks_for_one(self) -> None:
-        self.assertEqual(interactive.resolve("switch to")["reason"], "clarify_project")
+    def test_former_client_actions_are_free_requests_unaltered(self) -> None:
+        for phrase in (
+            "accept t-7",
+            "send t-7 back for rework with remarks: no tests",
+            "retry t-7",
+            "pause",
+            "resume",
+            "plan ship v1",
+            "switch to acme",
+            "switch to",
+            "clear the project",
+            "create a project",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(
+                    interactive.resolve(phrase),
+                    {"kind": "say", "text": phrase},
+                )
 
     def test_leaving_is_recognised(self) -> None:
-        self.assertEqual(interactive.resolve("leave")["kind"], "leave")
-        self.assertEqual(interactive.resolve("пока")["kind"], "leave")
+        for phrase in (
+            "exit",
+            "quit",
+            "leave",
+            "bye",
+            "logout",
+            "выход",
+            "выйти",
+            "пока",
+            "хватит",
+            "конец",
+            "завершить",
+            "заверши сеанс",
+            "leave.",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(interactive.resolve(phrase)["kind"], "leave")
 
     def test_other_requests_stay_free_text(self) -> None:
         for phrase in (
@@ -582,7 +658,10 @@ class ResolveTest(unittest.TestCase):
             "поменяй конфигурацию",
         ):
             with self.subTest(phrase=phrase):
-                self.assertEqual(interactive.resolve(phrase)["kind"], "say")
+                self.assertEqual(
+                    interactive.resolve(phrase),
+                    {"kind": "say", "text": phrase},
+                )
 
 
 class ThinClientTest(unittest.TestCase):
