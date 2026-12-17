@@ -1854,8 +1854,9 @@ class LogPainter:
         self.question = ""
         # The task list or detail as a captured stream last wrote it.
         self.task_view = ""
-        # The actions whose outcome was not known when their turn came, kept
-        # in the order they happened and written once their outcome is known.
+        # The entries whose turn came while an earlier action's outcome was
+        # still unknown, kept in the order they happened and written in that
+        # order once what stands ahead of them has settled.
         self.pending: list = []
         # The text of the turn still being written, the rows the window gives
         # it and the styling it is drawn with, so a window that changed size
@@ -2047,23 +2048,29 @@ class LogPainter:
             self.row_text = ""
 
     def _settle_pending(self, composition: "Composition") -> None:
-        """Write the actions that have settled since their turn was passed.
+        """Write the entries held while an earlier action was being carried out.
 
-        An action that was still being carried out when the answer moved on is
-        written once its outcome is known, at the point the journal reached;
-        its whole entry keeps its own place in what the session holds.
+        A started action is written once its outcome is known, and a later
+        status entry waits behind it so the journal keeps the order in which
+        the entries happened. Entries are written in that order as soon as
+        everything ahead of them has settled.
         """
         if self.tail or self.open_text or self.row_text:
             # A line is still growing; the entry joins the journal after it.
             return
-        waiting = []
+        written = 0
         for block, item in self.pending:
-            if block.state == LIVE and item.data.get("outcome") == ACTION_STARTED:
-                waiting.append((block, item))
-                continue
+            if (
+                block.state == LIVE
+                and item.kind == ACTION
+                and item.data.get("outcome") == ACTION_STARTED
+            ):
+                break
             for line in composition.item_lines(item, self.width):
                 self.write(line + "\n")
-        self.pending = waiting
+            written += 1
+        if written:
+            self.pending = self.pending[written:]
 
     def _block(self, block: Block, composition: "Composition") -> None:
         if block.role == "owner":
@@ -2079,6 +2086,14 @@ class LogPainter:
                 # The entry is written once its outcome is known; what comes
                 # after it is shown as it arrives, so the answer never waits
                 # for an action that has not reported an outcome yet.
+                if (block, item) not in self.pending:
+                    self.pending.append((block, item))
+                self.item += 1
+                continue
+            if self.pending and item.kind in (ACTION, ACTIVITY):
+                # A status entry that follows an action still being carried
+                # out keeps its place behind it instead of being written
+                # ahead of it.
                 if (block, item) not in self.pending:
                     self.pending.append((block, item))
                 self.item += 1
