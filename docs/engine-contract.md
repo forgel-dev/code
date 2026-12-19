@@ -46,7 +46,7 @@ Inputs are read from the environment and never prompted for:
 | --- | --- | --- |
 | `FORGEL_SOURCE` | the official distribution channel (PyPI) | the engine source tree, or a channel address |
 | `FORGEL_REF` | the latest stable release | a release version, or `latest` |
-| `FORGEL_PYTHON` | a supported interpreter already on `PATH` | the runtime interpreter |
+| `FORGEL_PYTHON` | a supported interpreter already on `PATH` | the runtime interpreter used to create the installation's dependency environment |
 | `FORGEL_INSTALL_ROOT` | `~/.local/share/forgel` | the install location |
 | `FORGEL_BIN_DIR` | `~/.local/bin` | the directory that holds the `forgel` command |
 
@@ -59,6 +59,33 @@ names the cause and the next action, and prints no version.
 
 Not guaranteed: the wording of progress and failure text; the client never
 reads it.
+
+## 2a. The engine installation's dependency environment
+
+Every engine installation and update creates and owns a dedicated dependency
+environment and places in it the engine's runtime dependencies, including its
+repository-hosting integration and its token and cost accounting. The engine
+installation reaches that environment at `venv` inside `FORGEL_INSTALL_ROOT`,
+and its interpreter is `venv/bin/python` there. The installed engine and its
+background worker start only from that environment and never from the runtime
+that carried out the installation or from packages installed elsewhere on the
+machine.
+
+Guaranteed by the engine side: after a successful engine installation the
+dependency environment the installation created is reached at
+`<FORGEL_INSTALL_ROOT>/venv`, its interpreter is `<FORGEL_INSTALL_ROOT>/venv/bin/python`,
+and that interpreter belongs to the environment the engine runs from. A client
+installed together with the engine shares that same environment: it places
+itself in the environment the engine installation created, and its launcher runs
+that environment's interpreter, so every installed entry point and launcher
+starts from that one dependency set. When the engine installation is kept
+rather than installed, the environment it created earlier stays the one reached
+at that location.
+
+Not guaranteed: any other entry of the engine installation; the client relies
+only on the interpreter reached at `venv/bin/python` inside `FORGEL_INSTALL_ROOT`.
+The client installation adds its own package to that environment and never
+reads, changes or removes the engine's own files there.
 
 ## 3. Asking which version a target would install
 

@@ -178,7 +178,7 @@ class FreshShellAnswerTest(unittest.TestCase):
         )
         self.assertIn(str(self.profile), result.stderr)
         self.assertIn(
-            "the client was placed in: %s" % self.prefix,
+            "the client was placed in: %s" % (self.prefix / "venv"),
             result.stderr,
             "the failure did not name where the client was placed:\n%s" % result.stderr,
         )
@@ -201,7 +201,7 @@ class FreshShellAnswerTest(unittest.TestCase):
             % result.stderr,
         )
         self.assertIn(
-            "the client was placed in: %s" % self.prefix,
+            "the client was placed in: %s" % (self.prefix / "venv"),
             result.stderr,
             "the failure did not name where the client was placed:\n%s" % result.stderr,
         )

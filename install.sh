@@ -1,7 +1,8 @@
 #!/bin/sh
 # Forgel Code installer.
 #
-# One command installs the client into a per-user prefix:
+# One command installs the client into a dependency environment the installation
+# creates and owns, with no manual dependency, environment or activation step:
 #
 #   curl -fsSL https://raw.githubusercontent.com/forgel-dev/code/main/install.sh | sh
 #
@@ -10,10 +11,18 @@
 # script states no client version of its own, so an installed copy always reports
 # the version of the source it came from.
 #
-# The client goes into ${FORGEL_CODE_HOME:-$HOME/.local/share/forgel-code}, the
-# ``forgel-code`` launcher into ${FORGEL_CODE_BIN:-$HOME/.local/bin}, and that
-# directory is put on PATH through one marked block in the profile an
-# interactive login session of the login shell reads. The login shell is taken
+# The installed client and every launcher this script places run from that
+# dedicated dependency environment and never from a runtime or package collection
+# supplied elsewhere on the machine: the ``forgel-code`` launcher starts the
+# environment's own interpreter in isolated mode, so nothing outside the
+# environment can change what it imports. The client package is built in a
+# private area first and placed into the environment only once it was checked
+# there, so a package or environment that cannot be prepared leaves a previously
+# working installation working at its previous version and selects no partial or
+# competing environment. The launcher goes into
+# ${FORGEL_CODE_BIN:-$HOME/.local/bin}, and that directory is put on PATH
+# through one marked block in the profile an interactive login session of the
+# login shell reads. The login shell is taken
 # from $SHELL, then from the invoking process (ps), then from the account login
 # shell; a shell outside the zsh and bash families gets the block in
 # $HOME/.profile and a warning that names the edited file. After writing the
@@ -32,8 +41,12 @@
 # every exit path, and no record the check may have failed to write is needed to
 # find them. The installer records what the fresh session resolved, on the
 # passing and on the failing path, and a failure names the change it made, where
-# the client went and the next step. Re-running replaces the installation;
-# running with ``--uninstall`` removes it again.
+# the client went and the next step. Re-running the same version leaves one
+# installation, one dependency environment and one PATH block, a newer version
+# replaces the client and leaves no older copy selected, and running with
+# ``--uninstall`` takes the client back out of its environment, removes the
+# launcher and the PATH block, and removes a client-owned dependency environment
+# while keeping the owner's project data and unrelated files.
 #
 # Installing the client alone is not enough to use it, so the same run also
 # makes sure an engine the client supports is in place. The engine publishes its
@@ -54,6 +67,14 @@
 # user can take. A successful run always states the engine version in place and
 # how it was obtained.
 #
+# The engine installation creates and owns a dependency environment of its own,
+# reached at ``venv`` inside FORGEL_INSTALL_ROOT, and places the engine's runtime
+# dependencies — including its publishing integration and its usage accounting —
+# in it. A client installed together with the engine joins that same environment,
+# so the client command and the engine command both run from that one dependency
+# set. An installation with ``--client-only`` creates and owns the client's own
+# dedicated environment inside the client prefix instead.
+#
 # Once the engine and the client are both in place, the run checks the engine's
 # background worker through the engine's own daemon interface. A worker that was
 # running before the run is ended and replaced by one the installed engine copy
@@ -67,7 +88,7 @@
 # it passes the engine's own published inputs rather than options of its own.
 #
 # Environment variables:
-#   FORGEL_CODE_HOME            install prefix (default: $HOME/.local/share/forgel-code)
+#   FORGEL_CODE_HOME            client installation prefix (default: $HOME/.local/share/forgel-code)
 #   FORGEL_CODE_BIN             launcher directory (default: $HOME/.local/bin)
 #   FORGEL_CODE_SOURCE          local checkout to install from, without network
 #   FORGEL_CODE_TAG             published tag to install instead of the release the
@@ -82,6 +103,9 @@
 #                               engine's own installer from
 #                               (default: https://github.com/forgel-dev/forgel)
 #   FORGEL_ENGINE               engine binary whose version is read (default: forgel on PATH)
+#   FORGEL_INSTALL_ROOT         engine install location whose dependency environment
+#                               the installed client shares
+#                               (default: $HOME/.local/share/forgel)
 #
 # The script is POSIX ``sh`` and safe to pipe into: it never reads stdin.
 
@@ -104,6 +128,29 @@ BIN_DIR=${FORGEL_CODE_BIN:-$HOME_DIR/.local/bin}
 LAUNCHER=$BIN_DIR/forgel-code
 TAG=${FORGEL_CODE_TAG:-}
 REPOSITORY=${FORGEL_CODE_REPOSITORY:-https://github.com/forgel-dev/code}
+
+# The engine installation whose dependency environment the client shares: its
+# install location, taken with the engine installer's own default, and the
+# environment that installation creates and reaches there as ``venv``. With
+# ``--client-only``, or when no engine environment exists, the client creates
+# and owns its own environment inside its prefix.
+ENGINE_ROOT=${FORGEL_INSTALL_ROOT:-$HOME_DIR/.local/share/forgel}
+SHARED_ENV=$ENGINE_ROOT/venv
+
+# The state of the installation this run prepares. The work happens in a private
+# area first: STAGE holds the client package built from the source, BACKUP_DIR
+# what the installation held before, TARGET_ENV the dependency environment the
+# installed client runs from, and the rest makes a failure put the previous
+# installation back instead of leaving a partial one selected.
+STAGE=
+BACKUP_DIR=
+TARGET_ENV=
+CLIENT_VERSION_LINE=
+MIN_ENGINE=
+PUBLISHED_TARGET=
+CREATED_ENV=
+LAUNCHER_WRITTEN=
+CLIENT_ONLY=0
 
 # The engine side of the installation: the source the engine and its own
 # installer are obtained from, the installer obtained from it, the local copy of
@@ -343,11 +390,10 @@ print(found)
 WORKER_STATUS_HELPER='
 import sys
 
-sys.path.insert(0, sys.argv[1])
 from forgel_code.engine import Engine, EngineError
 
 try:
-    payload = Engine(sys.argv[2]).run(("daemon", "--status"))
+    payload = Engine(sys.argv[1]).run(("daemon", "--status"))
 except EngineError as exc:
     print(exc.message)
     sys.exit(1)
@@ -380,11 +426,10 @@ print(pid)
 WORKER_ACTION_HELPER='
 import sys
 
-sys.path.insert(0, sys.argv[1])
 from forgel_code.engine import Engine, EngineError
 
 try:
-    Engine(sys.argv[2]).run(("daemon", sys.argv[3]))
+    Engine(sys.argv[1]).run(("daemon", sys.argv[2]))
 except EngineError as exc:
     print(exc.message)
     sys.exit(1)
@@ -429,17 +474,21 @@ usage() {
     cat <<'USAGE'
 Usage: install.sh [--client-only] [--uninstall] [--help]
 
-Installs the Forgel Code client into ${FORGEL_CODE_HOME:-$HOME/.local/share/forgel-code}
-and its launcher into ${FORGEL_CODE_BIN:-$HOME/.local/bin}, adding that directory
-to PATH with one marked block in the profile the login shell reads. The client
-installed is the newest published release, and its version is the one that
-released source declares. The result is checked in a freshly started login
-interactive shell under a bounded time limit. The same run also makes sure an
-engine the client supports is in place, and states which engine version it ended
-with and how it was obtained.
+Installs the Forgel Code client into a dependency environment the installation
+creates and owns, and its launcher into ${FORGEL_CODE_BIN:-$HOME/.local/bin},
+adding that directory to PATH with one marked block in the profile the login
+shell reads. No manual dependency, environment or activation step is needed.
+The client installed is the newest published release, and its version is the
+one that released source declares. The result is checked in a freshly started
+login interactive shell under a bounded time limit. The same run also makes
+sure an engine the client supports is in place and shares the dependency
+environment with it, and states which engine version it ended with and how it
+was obtained.
 
-  --client-only  install the client alone and leave any engine untouched
-  --uninstall    remove the installation, the launcher and the PATH block
+  --client-only  install the client alone with its own dependency environment
+                 and leave any engine untouched
+  --uninstall    remove the client, its launcher, its PATH block and the
+                 client-owned dependency environment, keeping project data
   --help         show this text
 
 The engine and the engine's own installer come from
@@ -1193,7 +1242,7 @@ verification_failure() {
     echo "install.sh: configuration change: the PATH block below was added to $profile" >&2
     echo "install.sh: login shell: $shell" >&2
     echo "install.sh: profile file: $profile" >&2
-    echo "install.sh: the client was placed in: $PREFIX" >&2
+    echo "install.sh: the client was placed in: ${TARGET_ENV:-$PREFIX}" >&2
     echo "install.sh: launcher: $LAUNCHER" >&2
     echo "install.sh: PATH block written:" >&2
     print_block >&2
@@ -1238,16 +1287,315 @@ verify_profile() {
     return 1
 }
 
+# Report a failure of the dependency environment part of the run: the step that
+# failed, its cause and the action the owner can take next. A run that ends
+# here prints no installed version and leaves a previously working installation
+# as it was.
+environment_failure() {
+    echo "install.sh: failed step: $1" >&2
+    echo "install.sh: cause: $2" >&2
+    echo "install.sh: what you can do: $3" >&2
+    return 1
+}
+
+# A private working area for this run: the client package is built there and
+# what the installation held before is kept there, so nothing outside it is
+# changed until the new installation was checked.
+create_install_stage() {
+    parent=${TMPDIR:-/tmp}
+    if [ -z "$parent" ] || [ ! -d "$parent" ]; then
+        parent=/tmp
+    fi
+    candidate=$parent/forgel-code-stage.$(random_token)
+    if ! (umask 077 && mkdir -m 700 "$candidate" 2>/dev/null); then
+        environment_failure "create a private directory to prepare the installation in" "cannot create a directory under $parent" "check that $parent is writable, then run install.sh again"
+        return 1
+    fi
+    STAGE=$candidate
+    BACKUP_DIR=$STAGE/previous
+    if ! mkdir -p "$BACKUP_DIR" 2>/dev/null; then
+        environment_failure "create a private directory to prepare the installation in" "cannot create $BACKUP_DIR" "check the free space under $parent, then run install.sh again"
+        return 1
+    fi
+    return 0
+}
+
+# Build the client package from the source into the private working area. A
+# package that cannot be built changes nothing outside that area.
+stage_client() {
+    # pip reports into the private area: a run that fails must report no
+    # installed version, and a package staged there is not installed yet.
+    if ! "$PYTHON" -m pip install --target "$STAGE/site" --upgrade --no-cache-dir --no-build-isolation --no-compile --disable-pip-version-check --no-warn-script-location "$SOURCE" >"$STAGE/pip.log" 2>&1; then
+        cause=$(tail -n 1 "$STAGE/pip.log" 2>/dev/null) || cause=
+        environment_failure "install Forgel Code into the installation's dependency environment" "the client package could not be prepared from $SOURCE: ${cause:-pip reported no cause}" "check that $SOURCE is readable and that $PYTHON runs pip, then run install.sh again"
+        return 1
+    fi
+    return 0
+}
+
+# The version report of the prepared client, run from the private area.
+staged_version_report() {
+    ( cd "$STAGE" && PYTHONPATH="$STAGE/site" "$PYTHON" -s -m forgel_code --version )
+}
+
+# The minimum supported engine version, exactly as the prepared client declares
+# it: the declaration is the single source, so the installation and the client
+# can never disagree about it.
+staged_minimum_engine() {
+    ( cd "$STAGE" && PYTHONPATH="$STAGE/site" "$PYTHON" -s -c 'import forgel_code; print(forgel_code.MIN_ENGINE_VERSION)' )
+}
+
+# The package location of an installation-owned dependency environment.
+environment_packages() {
+    "$1/bin/python" -I -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])' 2>/dev/null
+}
+
+# The names a site-packages directory holds for the client.
+has_client_files() {
+    directory=$1
+    if [ -z "$directory" ] || [ ! -d "$directory" ]; then
+        return 1
+    fi
+    for entry in "$directory"/forgel_code "$directory"/forgel_code-*.dist-info; do
+        if [ -e "$entry" ]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Copy the client files of ``source`` into ``destination``, and nothing else.
+copy_client_files() {
+    source_directory=$1
+    destination=$2
+    if [ -z "$source_directory" ] || [ ! -d "$source_directory" ]; then
+        return 0
+    fi
+    if ! mkdir -p "$destination" 2>/dev/null; then
+        return 1
+    fi
+    for entry in "$source_directory"/forgel_code "$source_directory"/forgel_code-*.dist-info; do
+        if [ ! -e "$entry" ]; then
+            continue
+        fi
+        rm -rf "$destination/${entry##*/}" 2>/dev/null || return 1
+        if ! cp -Rp "$entry" "$destination/${entry##*/}"; then
+            return 1
+        fi
+    done
+    return 0
+}
+
+# Save the client files an environment holds now, so a failure puts them back.
+save_client_files() {
+    env=$1
+    destination=$2
+    rm -rf "$destination"
+    if ! mkdir -p "$destination" 2>/dev/null; then
+        return 1
+    fi
+    site=$(environment_packages "$env") || site=
+    copy_client_files "$site" "$destination"
+}
+
+# Take the client back out of an environment. Nothing else in the environment
+# is touched: the engine and its dependencies stay.
+remove_client_files() {
+    env=$1
+    site=$(environment_packages "$env") || return 1
+    if [ -z "$site" ] || [ ! -d "$site" ]; then
+        return 0
+    fi
+    for entry in "$site"/forgel_code "$site"/forgel_code-*.dist-info; do
+        if [ ! -e "$entry" ]; then
+            continue
+        fi
+        if ! rm -rf "$entry"; then
+            return 1
+        fi
+    done
+    return 0
+}
+
+# Put the saved client files back into an environment.
+restore_client_files() {
+    env=$1
+    saved=$2
+    if ! has_client_files "$saved"; then
+        return 0
+    fi
+    site=$(environment_packages "$env") || return 1
+    if [ -z "$site" ]; then
+        return 1
+    fi
+    copy_client_files "$saved" "$site"
+}
+
+# Put the staged client into an environment and check that it runs from there,
+# isolated from every runtime and package collection outside the environment.
+publish_client() {
+    env=$1
+    site=$(environment_packages "$env") || site=
+    if [ -z "$site" ]; then
+        environment_failure "place Forgel Code into the installation's dependency environment" "the dependency environment at $env cannot report its package location" "check that the environment at $env is intact, then run install.sh again"
+        return 1
+    fi
+    if ! mkdir -p "$site" 2>/dev/null; then
+        environment_failure "place Forgel Code into the installation's dependency environment" "cannot write into $site" "check that you own $env and that it is writable, then run install.sh again"
+        return 1
+    fi
+    # From here on the environment is changed, so a failure restores it.
+    PUBLISHED_TARGET=$env
+    if ! remove_client_files "$env"; then
+        environment_failure "place Forgel Code into the installation's dependency environment" "cannot replace the client files in $site" "check that you own $site and that it is writable, then run install.sh again"
+        return 1
+    fi
+    for entry in "$STAGE/site"/*; do
+        if [ ! -e "$entry" ]; then
+            continue
+        fi
+        name=${entry##*/}
+        if [ "$name" = "bin" ]; then
+            continue
+        fi
+        if ! cp -Rp "$entry" "$site/$name"; then
+            environment_failure "place Forgel Code into the installation's dependency environment" "cannot copy $name into $site" "check the free space and your permissions on $site, then run install.sh again"
+            return 1
+        fi
+    done
+    if ! report=$( ( cd "$STAGE" && "$env/bin/python" -I -m forgel_code --version ) 2>"$STAGE/publish.err" ); then
+        cause=$(tail -n 1 "$STAGE/publish.err" 2>/dev/null) || cause=
+        environment_failure "check Forgel Code inside the installation's dependency environment" "the client placed in $env does not run: ${cause:-no output}" "run install.sh again; if it repeats, report the failure"
+        return 1
+    fi
+    if [ "$(printf '%s\n' "$report" | head -n 1)" != "$CLIENT_VERSION_LINE" ]; then
+        environment_failure "check Forgel Code inside the installation's dependency environment" "the client placed in $env reported a version other than the source declares" "run install.sh again; if it repeats, report the failure"
+        return 1
+    fi
+    return 0
+}
+
+# Create the client's own dedicated dependency environment.
+create_client_environment() {
+    env=$1
+    parent=${env%/*}
+    if [ -n "$parent" ] && ! mkdir -p "$parent" 2>/dev/null; then
+        environment_failure "create the installation's dependency environment" "cannot create $parent" "check that you own $parent and that it is writable, then run install.sh again"
+        return 1
+    fi
+    if ! "$PYTHON" -m venv --copies --without-pip "$env" >"$STAGE/environment.err" 2>&1; then
+        cause=$(tail -n 1 "$STAGE/environment.err" 2>/dev/null) || cause=
+        environment_failure "create the installation's dependency environment" "the dependency environment at $env could not be created: ${cause:-no cause reported}" "check that $PYTHON can create a virtual environment and that $parent is writable, then run install.sh again"
+        return 1
+    fi
+    if [ ! -x "$env/bin/python" ]; then
+        rm -rf "$env" 2>/dev/null || true
+        environment_failure "create the installation's dependency environment" "the dependency environment at $env has no runnable interpreter" "check that $PYTHON can create a virtual environment, then run install.sh again"
+        return 1
+    fi
+    CREATED_ENV=$env
+    return 0
+}
+
+# Remember the client the machine holds before the engine part of the run
+# changes anything, so a failure after the engine replaced its environment still
+# leaves the previous client working.
+save_previous_client() {
+    if [ -x "$SHARED_ENV/bin/python" ]; then
+        save_client_files "$SHARED_ENV" "$BACKUP_DIR/previous-shared" || true
+    fi
+    if [ -x "$PREFIX/venv/bin/python" ]; then
+        save_client_files "$PREFIX/venv" "$BACKUP_DIR/previous-prefix" || true
+    fi
+    return 0
+}
+
+# The dependency environment the installed client runs from: the one the engine
+# installation created when the client is installed together with the engine,
+# and the client's own when it is installed alone or the engine installation
+# has no environment.
+choose_environment() {
+    if [ "$CLIENT_ONLY" = "1" ]; then
+        TARGET_ENV=$PREFIX/venv
+    elif [ -x "$SHARED_ENV/bin/python" ]; then
+        TARGET_ENV=$SHARED_ENV
+    else
+        TARGET_ENV=$PREFIX/venv
+    fi
+    if [ "$TARGET_ENV" != "$PREFIX/venv" ] || [ -x "$PREFIX/venv/bin/python" ]; then
+        return 0
+    fi
+    if [ -e "$PREFIX/venv" ]; then
+        if ! rm -rf "$PREFIX/venv" 2>/dev/null; then
+            environment_failure "create the installation's dependency environment" "cannot replace the incomplete environment at $PREFIX/venv" "remove $PREFIX/venv and run install.sh again"
+            return 1
+        fi
+    fi
+    create_client_environment "$PREFIX/venv"
+}
+
 write_launcher() {
-    mkdir -p "$BIN_DIR"
+    env=$1
+    if ! mkdir -p "$BIN_DIR" 2>/dev/null; then
+        return 1
+    fi
+    temporary=$BIN_DIR/.forgel-code.$$
     {
         printf '%s\n' '#!/bin/sh'
         printf '%s\n' '# Forgel Code launcher written by install.sh; do not edit.'
-        printf 'PYTHONPATH="%s${PYTHONPATH:+:$PYTHONPATH}"\n' "$PREFIX"
-        printf '%s\n' 'export PYTHONPATH'
-        printf 'exec "%s" -m forgel_code "$@"\n' "$PYTHON"
-    } > "$LAUNCHER"
-    chmod 755 "$LAUNCHER"
+        printf 'exec "%s/bin/python" -I -m forgel_code "$@"\n' "$env"
+    } > "$temporary" || { rm -f "$temporary"; return 1; }
+    chmod 755 "$temporary" || { rm -f "$temporary"; return 1; }
+    mv -f "$temporary" "$LAUNCHER" || { rm -f "$temporary"; return 1; }
+    return 0
+}
+
+# Put a failed installation back the way it was: the previous launcher, the
+# previous client files in the environment and no environment this run created
+# stays selected.
+rollback_client() {
+    if [ "$LAUNCHER_WRITTEN" = "1" ]; then
+        if [ -f "$BACKUP_DIR/launcher" ]; then
+            cp -p "$BACKUP_DIR/launcher" "$LAUNCHER" 2>/dev/null || true
+        else
+            rm -f "$LAUNCHER" 2>/dev/null || true
+        fi
+        LAUNCHER_WRITTEN=
+    fi
+    if [ -n "$PUBLISHED_TARGET" ]; then
+        remove_client_files "$PUBLISHED_TARGET" 2>/dev/null || true
+        restore_client_files "$PUBLISHED_TARGET" "$BACKUP_DIR/target-site" 2>/dev/null || true
+        PUBLISHED_TARGET=
+    fi
+    if [ -n "$CREATED_ENV" ]; then
+        rm -rf "$CREATED_ENV" 2>/dev/null || true
+        rmdir "${CREATED_ENV%/*}" 2>/dev/null || true
+        CREATED_ENV=
+    fi
+    return 0
+}
+
+# Drop what the installation no longer selects: the client-owned environment
+# when the client now runs from the engine's environment, and any copy an
+# earlier installation left directly in the prefix, so no older copy stays
+# behind to compete with the installed one.
+finalize_client() {
+    if [ "$TARGET_ENV" != "$PREFIX/venv" ] && [ -x "$PREFIX/venv/bin/python" ]; then
+        site=$(environment_packages "$PREFIX/venv") || site=
+        if has_client_files "$site"; then
+            rm -rf "$PREFIX/venv" 2>/dev/null || true
+        fi
+    fi
+    for legacy in "$PREFIX/forgel_code" "$PREFIX"/forgel_code-*.dist-info "$PREFIX/bin/forgel-code"; do
+        if [ -e "$legacy" ]; then
+            rm -rf "$legacy" 2>/dev/null || true
+        fi
+    done
+    if [ -d "$PREFIX" ]; then
+        rmdir "$PREFIX/bin" 2>/dev/null || true
+        rmdir "$PREFIX" 2>/dev/null || true
+    fi
+    return 0
 }
 
 add_path() {
@@ -1277,65 +1625,105 @@ add_path() {
     return 0
 }
 
-# What a previous installation left in the prefix. It is removed before the new
-# copy is installed, so a new version replaces the earlier one instead of being
-# installed beside it: one package, one installation record, one set of scripts.
-remove_previous_client() {
-    rm -rf "$PREFIX/forgel_code"
-    rm -rf "$PREFIX"/forgel_code-*.dist-info
-    rm -rf "$PREFIX/bin"
-}
-
-install_client() {
+# Prepare the client in a private area: choose the runtime interpreter, resolve
+# the source, build the client package there and read what the prepared client
+# declares. The installation on the machine is not touched yet.
+prepare_client() {
     if ! PYTHON=$(detect_python); then
-        echo "install.sh: no Python 3 interpreter found on PATH" >&2
+        environment_failure "choose the runtime interpreter for the installation's dependency environment" "no Python 3 interpreter was found on PATH" "install Python 3.9 or newer, or set FORGEL_CODE_PYTHON to one, then run install.sh again"
         return 1
     fi
     if ! "$PYTHON" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' >/dev/null 2>&1; then
-        echo "install.sh: $PYTHON is older than Python 3.9 or cannot run" >&2
+        environment_failure "choose the runtime interpreter for the installation's dependency environment" "$PYTHON is older than Python 3.9 or cannot run" "install Python 3.9 or newer, or set FORGEL_CODE_PYTHON to one, then run install.sh again"
         return 1
     fi
     if ! "$PYTHON" -c 'import pip' >/dev/null 2>&1; then
-        echo "install.sh: $PYTHON has no pip module; install pip and try again" >&2
+        environment_failure "install Forgel Code into the installation's dependency environment" "$PYTHON has no pip module" "install pip for $PYTHON, or set FORGEL_CODE_PYTHON to an interpreter that has it, then run install.sh again"
         return 1
     fi
     if ! SOURCE=$(resolve_source); then
         return 1
     fi
     echo "Installing Forgel Code from $SOURCE"
-    mkdir -p "$PREFIX"
-    remove_previous_client
-    if ! "$PYTHON" -m pip install --target "$PREFIX" --upgrade --no-deps --no-index --no-cache-dir --no-build-isolation --no-compile --disable-pip-version-check --no-warn-script-location "$SOURCE"; then
-        echo "install.sh: installing the client failed" >&2
+    if ! create_install_stage; then
         return 1
     fi
-    if ! write_launcher; then
-        echo "install.sh: cannot write $LAUNCHER" >&2
+    if ! stage_client; then
         return 1
     fi
-    if ! installed=$("$LAUNCHER" --version); then
-        echo "install.sh: the installed launcher does not run" >&2
+    if ! report=$(staged_version_report 2>"$STAGE/verify.err"); then
+        cause=$(tail -n 1 "$STAGE/verify.err" 2>/dev/null) || cause=
+        environment_failure "check the prepared Forgel Code client" "the prepared client does not run: ${cause:-no output}" "check that $SOURCE is readable and that $PYTHON runs it, then run install.sh again"
         return 1
     fi
-    printf '%s\n' "$installed"
-    echo "Client files placed in $PREFIX"
+    CLIENT_VERSION_LINE=$(printf '%s\n' "$report" | head -n 1)
+    case $CLIENT_VERSION_LINE in
+        'forgel-code '*) ;;
+        *)
+            environment_failure "check the prepared Forgel Code client" "the prepared client reported no version: ${CLIENT_VERSION_LINE:-no output}" "check the client source at $SOURCE, then run install.sh again"
+            return 1
+            ;;
+    esac
+    if ! MIN_ENGINE=$(staged_minimum_engine 2>"$STAGE/verify.err") || [ -z "$MIN_ENGINE" ]; then
+        MIN_ENGINE=
+        environment_failure "read the minimum supported engine version from the prepared client" "the prepared client declares no minimum supported engine version" "install Forgel Code from a source that declares it, then run install.sh again"
+        return 1
+    fi
+    return 0
+}
+
+# Place the prepared client into the dependency environment the installation
+# owns and write the launcher that runs from it. A failure restores what the
+# installation held before and selects nothing new.
+install_into_environment() {
+    if ! choose_environment; then
+        return 1
+    fi
+    if ! save_client_files "$TARGET_ENV" "$BACKUP_DIR/target-site"; then
+        environment_failure "place Forgel Code into the installation's dependency environment" "cannot read the previous client files in $TARGET_ENV" "check that you own $TARGET_ENV, then run install.sh again"
+        return 1
+    fi
+    # The engine part may have replaced the environment the client shared with a
+    # fresh one: the client it held before is the state a failure returns to.
+    if [ "$TARGET_ENV" = "$SHARED_ENV" ] && ! has_client_files "$BACKUP_DIR/target-site" && has_client_files "$BACKUP_DIR/previous-shared"; then
+        copy_client_files "$BACKUP_DIR/previous-shared" "$BACKUP_DIR/target-site" || true
+    fi
+    if ! publish_client "$TARGET_ENV"; then
+        rollback_client
+        return 1
+    fi
+    if [ -f "$LAUNCHER" ]; then
+        if ! cp -p "$LAUNCHER" "$BACKUP_DIR/launcher" 2>/dev/null; then
+            environment_failure "place the forgel-code command" "cannot save the existing $LAUNCHER" "check that you own $LAUNCHER, then run install.sh again"
+            rollback_client
+            return 1
+        fi
+    fi
+    if ! write_launcher "$TARGET_ENV"; then
+        environment_failure "place the forgel-code command" "cannot write $LAUNCHER" "check that you own ${LAUNCHER%/*} and that it is writable, then run install.sh again"
+        rollback_client
+        return 1
+    fi
+    LAUNCHER_WRITTEN=1
+    if ! report=$( ( cd "$STAGE" && "$LAUNCHER" --version ) 2>"$STAGE/launcher.err" ); then
+        cause=$(tail -n 1 "$STAGE/launcher.err" 2>/dev/null) || cause=
+        environment_failure "check the installed forgel-code command" "the installed command does not run: ${cause:-no output}" "run install.sh again; if it repeats, report the failure"
+        rollback_client
+        return 1
+    fi
+    if [ "$(printf '%s\n' "$report" | head -n 1)" != "$CLIENT_VERSION_LINE" ]; then
+        environment_failure "check the installed forgel-code command" "the installed command reported a version other than the source declares" "run install.sh again; if it repeats, report the failure"
+        rollback_client
+        return 1
+    fi
+    echo "Dependency environment: $TARGET_ENV"
     echo "Launcher placed at $LAUNCHER"
-    if ! add_path; then
-        return 1
-    fi
     return 0
 }
 
 # Order two versions with the project's release ordering.
 version_compare() {
     "$PYTHON" -c "$VERSION_HELPER" "$1" "$2" "$3" 2>/dev/null
-}
-
-# The minimum supported engine version, exactly as the installed client declares
-# it: the declaration is the single source, so the installation and the client
-# can never disagree about it.
-engine_minimum() {
-    PYTHONPATH="$PREFIX" "$PYTHON" -c 'import forgel_code; print(forgel_code.MIN_ENGINE_VERSION)' 2>/dev/null
 }
 
 # The engine binary whose report names the version in place. It is the one the
@@ -1364,11 +1752,11 @@ engine_binary() {
 
 # The version the engine in place reports, or nothing when no engine can be
 # asked. The engine is asked the way the client itself asks it, and the answer is
-# read with the client's own reader of that report, so the installation and the
-# client never disagree about which answer carries the version.
+# read with the prepared client's own reader of that report, so the installation
+# and the client never disagree about which answer carries the version.
 engine_present_version() {
     binary=$(engine_binary) || return 1
-    PYTHONPATH="$PREFIX" "$PYTHON" -c '
+    ( cd "$STAGE" && PYTHONPATH="$STAGE/site" "$PYTHON" -s -c '
 import sys
 from forgel_code.compat import reported_version
 from forgel_code.engine import Engine, EngineError
@@ -1380,7 +1768,7 @@ version = reported_version(payload)
 if version is None:
     sys.exit(1)
 print(version)
-' "$binary" 2>/dev/null
+' "$binary" 2>/dev/null )
 }
 
 # Obtain the engine's own installer from the configured engine source: from a
@@ -1430,6 +1818,7 @@ engine_install() {
 # required minimum, what was found, and the action that supplies a satisfying
 # engine.
 engine_failure() {
+    echo "install.sh: failed step: install the Forgel engine" >&2
     echo "install.sh: $1" >&2
     echo "install.sh: required minimum engine version: $ENGINE_MINIMUM" >&2
     if [ -n "$ENGINE_PRESENT" ]; then
@@ -1453,8 +1842,9 @@ engine_failure() {
 # the offered version is not strictly newer: nothing that is not newer is ever
 # installed over it.
 install_engine() {
-    if ! ENGINE_MINIMUM=$(engine_minimum) || [ -z "$ENGINE_MINIMUM" ]; then
-        echo "install.sh: the installed client declares no minimum supported engine version" >&2
+    ENGINE_MINIMUM=$MIN_ENGINE
+    if [ -z "$ENGINE_MINIMUM" ]; then
+        echo "install.sh: the prepared client declares no minimum supported engine version" >&2
         return 1
     fi
     ENGINE_PRESENT=
@@ -1507,10 +1897,11 @@ versions_equal() {
 }
 
 # Ask the installed engine whether its background worker is running and which
-# engine copy and version it runs.
+# engine copy and version it runs. The client code that asks answers from the
+# dependency environment the installation created, in isolated mode.
 worker_status() {
     binary=$1
-    PYTHONPATH="$PREFIX" "$PYTHON" -c "$WORKER_STATUS_HELPER" "$PREFIX" "$binary"
+    "$TARGET_ENV/bin/python" -I -c "$WORKER_STATUS_HELPER" "$binary"
 }
 
 # Ask the installed engine to end its running background worker, bounded so a
@@ -1519,7 +1910,7 @@ worker_status() {
 worker_stop() {
     binary=$1
     WORKER_STOP_CAUSE=
-    if ! bounded_run "$WORKER_STOP_LIMIT" "$PYTHON" -c "$WORKER_ACTION_HELPER" "$PREFIX" "$binary" --stop; then
+    if ! bounded_run "$WORKER_STOP_LIMIT" "$TARGET_ENV/bin/python" -I -c "$WORKER_ACTION_HELPER" "$binary" --stop; then
         WORKER_STOP_CAUSE="cannot start a bounded step to end the background worker"
         return 1
     fi
@@ -1546,7 +1937,7 @@ worker_stop() {
 worker_start() {
     binary=$1
     WORKER_START_CAUSE=
-    if ! WORKER_START_OUTPUT=$("$PYTHON" -c "$WORKER_ACTION_HELPER" "$PREFIX" "$binary" --ensure 2>&1); then
+    if ! WORKER_START_OUTPUT=$("$TARGET_ENV/bin/python" -I -c "$WORKER_ACTION_HELPER" "$binary" --ensure 2>&1); then
         WORKER_START_CAUSE=$(printf '%s\n' "$WORKER_START_OUTPUT" | tr '\n' ' ')
         if [ -z "$WORKER_START_CAUSE" ]; then
             WORKER_START_CAUSE="the installed engine could not start its background worker"
@@ -1559,6 +1950,7 @@ worker_start() {
 # The one failure report of the background worker part of the run: the cause,
 # the installed engine version and the action that can recover from it.
 worker_failure() {
+    echo "install.sh: failed step: replace the engine's background worker" >&2
     echo "install.sh: $1" >&2
     if [ -n "${ENGINE_FINAL:-}" ]; then
         echo "install.sh: installed engine version: $ENGINE_FINAL" >&2
@@ -1664,13 +2056,34 @@ uninstall_profile() {
 
 uninstall() {
     status=0
-    if [ -d "$PREFIX" ]; then
-        if rm -rf "$PREFIX"; then
-            echo "Removed $PREFIX"
-        else
-            echo "install.sh: cannot remove $PREFIX" >&2
+    # Take the client back out of the engine's shared dependency environment
+    # when it was installed there; the engine and its environment stay.
+    if [ -x "$SHARED_ENV/bin/python" ]; then
+        if ! remove_client_files "$SHARED_ENV"; then
+            echo "install.sh: cannot remove forgel-code from the dependency environment at $SHARED_ENV" >&2
             status=1
         fi
+    fi
+    # The dependency environment the client installation created for itself is
+    # removed with it, together with the client files an earlier installation
+    # placed directly in the prefix. Everything else under the client prefix —
+    # project data and unrelated files — is left exactly as it is.
+    if [ -d "$PREFIX/venv" ]; then
+        if rm -rf "$PREFIX/venv"; then
+            echo "Removed $PREFIX/venv"
+        else
+            echo "install.sh: cannot remove $PREFIX/venv" >&2
+            status=1
+        fi
+    fi
+    for legacy in "$PREFIX/forgel_code" "$PREFIX"/forgel_code-*.dist-info "$PREFIX/bin/forgel-code"; do
+        if [ -e "$legacy" ]; then
+            rm -rf "$legacy" 2>/dev/null || true
+        fi
+    done
+    if [ -d "$PREFIX" ]; then
+        rmdir "$PREFIX/bin" 2>/dev/null || true
+        rmdir "$PREFIX" 2>/dev/null || true
     fi
     if [ -f "$LAUNCHER" ]; then
         if rm -f "$LAUNCHER"; then
@@ -1703,12 +2116,37 @@ uninstall() {
     return "$status"
 }
 
+# Release the working area the installation was prepared in.
+cleanup_workspace() {
+    if [ -n "$STAGE" ]; then
+        rm -rf "$STAGE" 2>/dev/null || true
+        STAGE=
+    fi
+    if [ -n "$BACKUP_DIR" ]; then
+        rm -rf "$BACKUP_DIR" 2>/dev/null || true
+        BACKUP_DIR=
+    fi
+    return 0
+}
+
 main() {
     case ${1:-} in
         '')
-            install_client || return 1
-            install_engine || return 1
+            # The client is prepared first and the engine settled next, so the
+            # engine's dependency environment is in place before the client is
+            # placed into it. Nothing is reported as installed until the whole
+            # run succeeded.
+            prepare_client || return 1
+            save_previous_client || true
+            if ! install_engine; then
+                rollback_client
+                return 1
+            fi
+            install_into_environment || return 1
+            add_path || return 1
             replace_worker || return 1
+            finalize_client || true
+            echo "$CLIENT_VERSION_LINE"
             if [ -n "$ENGINE_REPORT" ]; then
                 echo "$ENGINE_REPORT"
             fi
@@ -1723,7 +2161,12 @@ main() {
                 usage >&2
                 return 2
             fi
-            install_client || return 1
+            CLIENT_ONLY=1
+            prepare_client || return 1
+            install_into_environment || return 1
+            add_path || return 1
+            finalize_client || true
+            echo "$CLIENT_VERSION_LINE"
             report_client_only || return 1
             echo "Forgel Code is installed."
             ;;
@@ -1742,7 +2185,7 @@ main() {
 }
 
 # Nothing this script started may outlive it, however it ends.
-trap 'cleanup_check' EXIT
+trap 'cleanup_check; cleanup_workspace' EXIT
 trap 'check_interrupted 129' HUP
 trap 'check_interrupted 130' INT
 trap 'check_interrupted 143' TERM

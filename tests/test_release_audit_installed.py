@@ -49,6 +49,7 @@ from tests.test_install import (
     INSTALL_SH,
     ROOT,
     _declared_minimum,
+    _installed_site,
     _installed_version,
     _marker_count,
     _run,
@@ -255,6 +256,10 @@ class InstalledCase(EngineCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)["version"]
 
+    def client_site(self) -> Path:
+        """The site-packages directory the installed client runs from."""
+        return _installed_site(self.shared_env)
+
 
 class InstalledCopyTest(InstalledCase):
     """Stable copy: started by name from anywhere, version reported, no source."""
@@ -266,7 +271,7 @@ class InstalledCopyTest(InstalledCase):
         completed = self.run_installed("--version")
 
         self.assertEqual(completed.returncode, 0, completed.stderr)
-        version = _installed_version(self.prefix)
+        version = _installed_version(self.client_site())
         self.assertEqual(version, _source_version())
         self.assertEqual(
             completed.stdout.splitlines(),
@@ -340,7 +345,7 @@ class InstalledCopyTest(InstalledCase):
         self.assertEqual(second.returncode, 0, self.report(second))
 
         self.assertEqual(
-            len(list(self.prefix.glob("forgel_code-*.dist-info"))),
+            len(list(self.client_site().glob("forgel_code-*.dist-info"))),
             1,
             "the second installation left a second client",
         )
@@ -482,7 +487,7 @@ class VersionIdentityTest(InstalledCase):
 
         self.assertEqual(result.returncode, 0, self.report(result))
         self.assert_reported(version, self.reported())
-        self.assertEqual(_installed_version(self.prefix), version)
+        self.assertEqual(_installed_version(self.client_site()), version)
 
     def test_changing_only_the_declaration_changes_the_installed_version(
         self,
@@ -515,7 +520,7 @@ class VersionIdentityTest(InstalledCase):
         self.assert_reported(version, after)
         self.assertNotIn(earlier, after)
         self.assertEqual(
-            sorted(p.name for p in self.prefix.glob("forgel_code-*.dist-info")),
+            sorted(p.name for p in self.client_site().glob("forgel_code-*.dist-info")),
             ["forgel_code-%s.dist-info" % version],
             "the earlier copy is still installed beside the new one",
         )
@@ -537,7 +542,7 @@ class VersionIdentityTest(InstalledCase):
         self.assert_reported(version, self.reported())
         self.assertEqual(self.reported(), before)
         self.assertEqual(
-            sorted(p.name for p in self.prefix.glob("forgel_code-*.dist-info")),
+            sorted(p.name for p in self.client_site().glob("forgel_code-*.dist-info")),
             ["forgel_code-%s.dist-info" % version],
         )
         self.assertEqual(
@@ -589,7 +594,7 @@ class ReleasedSourceTest(InstalledCase):
             % (self.release.repository, self.tag),
             result.stdout,
         )
-        self.assertEqual(_installed_version(self.prefix), self.version)
+        self.assertEqual(_installed_version(self.client_site()), self.version)
         report = self.run_installed("--version")
         self.assertEqual(report.returncode, 0, report.stderr)
         self.assertEqual(

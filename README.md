@@ -26,11 +26,27 @@ takes the released source of the client and installs it, so the client you get
 is a published release and `forgel-code --version` names the version that
 release declares.
 
-The installer puts the client into `~/.local/share/forgel-code` and a
-`forgel-code` launcher into `~/.local/bin`, then adds that directory to `PATH`
-through one marked block in the profile your login shell reads. No virtual
-environment and no activation step are involved, and the same command run again
-replaces the installation instead of duplicating anything.
+The installer creates and uses a dependency environment of its own for the
+installation and places in it every runtime dependency the installed products
+need. The installation owns that environment: the installed client and every
+launcher the installation places start from it and never from a runtime or a
+package collection supplied elsewhere on the machine, so the client keeps
+working when those outside locations are unavailable. No dependency,
+environment, activation or configuration step is needed before or after the
+installation — the client is usable at once, including from a terminal you
+start afterwards, with nothing to prepare by hand.
+
+The `forgel-code` launcher goes into `~/.local/bin`, and that directory is
+added to `PATH` through one marked block in the profile your login shell reads.
+The same command run again replaces the installation instead of duplicating
+anything and leaves one installation with one block; installing a newer version
+replaces both the previous installation and its environment and leaves no older
+copy selected.
+
+When the environment or a required dependency cannot be prepared, the run ends
+unsuccessfully, names the failed step and the next action, and reports no
+installed version. A previously working installation still works at its
+previous version and no partial or competing environment becomes selected.
 
 | Login shell | Profile file that receives the block |
 | --- | --- |
@@ -106,16 +122,27 @@ engine is left exactly as it is, so an existing newer engine is never taken
 backwards. A run started in the same terminal before the engine's start-up
 setting is active still finds the engine where the engine's installer placed it.
 
+The engine installation creates and owns a dependency environment of its own and
+places in it every runtime dependency the engine needs, including its publishing
+integration and its usage accounting. A client installed together with the
+engine shares that same environment, so the installed `forgel` command, the
+`forgel-code` command and every launcher the installation places start from that
+one dependency set and never from a runtime or package collection supplied
+elsewhere on the machine.
+
 Once the engine and the client are in place, the same run also takes care of
 the engine's background worker. When a worker was already running before the
 run, the run ends it and starts one from the engine copy it installed, including
-a combined run that only changes the client and keeps the engine version. When
-no worker was running, the run starts none. A successful run states whether a
-running worker was replaced on the installed engine version or that no worker
-was running, together with that engine version. Repeated runs are safe and
-leave exactly one worker on the installed engine copy. When a running worker
-cannot be ended or the installed engine cannot start its replacement, the run
-ends as a failure naming the cause and the next action, and prints no success.
+a combined run that only changes the client and keeps the engine version; the
+running background service therefore moves onto the newly installed copy, so
+later work is served by that copy, and it runs from the dependency environment
+created for the installation. When no worker was running, the run starts none. A
+successful run states whether a running worker was replaced on the installed
+engine version or that no worker was running, together with that engine version.
+Repeated runs are safe and leave exactly one worker on the installed engine copy.
+When a running worker cannot be ended or the installed engine cannot start its
+replacement, the run ends as a failure naming the cause and the next action, and
+prints no success.
 
 ### Engine version
 
@@ -173,13 +200,15 @@ FORGEL_ENGINE_SOURCE=https://example.test/forgel-mirror sh install.sh
 curl -fsSL https://raw.githubusercontent.com/forgel-dev/code/main/install.sh | sh -s -- --client-only
 ```
 
-installs the client alone. That route neither queries nor installs nor changes
-any engine, and an engine present beforehand stays exactly as it was, together
-with any background worker already running. It is the route for a reader whose
-engine is already in place and satisfies the client's declared minimum supported
-engine version. Without such an engine the engine-backed commands keep failing
-until one is in place; the default installation at the top of this section is
-the way to obtain a supported one.
+installs the client alone, with its own dedicated dependency environment created
+for that installation under the client installation prefix. That route neither
+queries nor installs nor changes any engine, and an engine present beforehand
+stays exactly as it was, together with any background worker already running.
+It is the route for a reader whose engine is already in place and satisfies the
+client's declared minimum supported engine version. Without such an engine the
+engine-backed commands keep failing until one is in place; the default
+installation at the top of this section is the way to obtain a supported one
+and share the engine's dependency environment with the client.
 
 The client has no dependencies and builds through the small in-tree PEP 517
 backend (`_build_backend.py`), so the installer never needs a package index.
@@ -190,11 +219,12 @@ Editable installs are not supported: the backend implements only the
 
 | Variable | Effect |
 | --- | --- |
-| `FORGEL_CODE_HOME` | installation prefix (default `~/.local/share/forgel-code`) |
+| `FORGEL_CODE_HOME` | installation prefix; a client installed alone creates and owns its dependency environment there (default `~/.local/share/forgel-code`) |
 | `FORGEL_CODE_BIN` | directory of the `forgel-code` launcher (default `~/.local/bin`) |
 | `FORGEL_CODE_PROFILE` | shell profile that receives the `PATH` block, instead of the detected one; the uninstall cleans it too |
 | `FORGEL_CODE_NO_MODIFY_PATH` | set it to leave the shell profile untouched |
 | `FORGEL_CODE_TAG` | install a published tag instead of the newest published release |
+| `FORGEL_INSTALL_ROOT` | engine install location whose dependency environment the client shares in a combined installation (default `~/.local/share/forgel`) |
 
 With `FORGEL_CODE_NO_MODIFY_PATH=1` no profile file is opened for writing, no
 fresh-shell check runs, the installer prints the exact line to add yourself and
@@ -215,22 +245,33 @@ minimum supported engine version.
 curl -fsSL https://raw.githubusercontent.com/forgel-dev/code/main/install.sh | sh
 ```
 
+Running the same install command again is the update: repeating it for the
+version already installed succeeds and leaves one installation with one
+contribution to your terminal start-up settings, and installing a newer version
+replaces the previous installation and its dependency environment and leaves no
+older copy selected.
+
 ### Uninstall
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/forgel-dev/code/main/install.sh | sh -s -- --uninstall
 ```
 
-The uninstall removes the client installation, the `forgel-code` launcher and
-the marked `PATH` block from every profile file this installer can have written:
-`~/.zshrc`, `~/.zprofile`, `~/.zshenv`, `~/.bash_profile`, `~/.bash_login`,
-`~/.profile` and `~/.bashrc`. When `FORGEL_CODE_PROFILE` names another file, the
-same run also removes the marked block from that exact file, so a block left
-behind by an install that edited a custom profile — including an install that
-wrote the block and then failed its fresh-shell check — does not survive. A file
-that is missing or carries no marker is left alone, no file is created, and the
-rest of each edited file is left unchanged. The uninstall installs nothing and
-leaves any engine in place.
+The uninstall takes back the installed client, the `forgel-code` launcher, the
+dependency environment the client installation created for itself and the marked
+`PATH` block from every profile file this installer can have written: `~/.zshrc`,
+`~/.zprofile`, `~/.zshenv`, `~/.bash_profile`, `~/.bash_login`, `~/.profile` and
+`~/.bashrc`. When the client shares the engine's dependency environment, the
+client is taken back out of that environment and the engine together with its
+environment stays in place. The owner's project data and every other unrelated
+file are preserved: a file or directory the client installation did not create
+is never removed. When `FORGEL_CODE_PROFILE` names another file, the same run
+also removes the marked block from that exact file, so a block left behind by an
+install that edited a custom profile — including an install that wrote the block
+and then failed its fresh-shell check — does not survive. A file that is missing
+or carries no marker is left alone, no file is created, and the rest of each
+edited file is left unchanged. The uninstall installs nothing and leaves any
+engine in place.
 
 ## Interactive session
 

@@ -374,11 +374,18 @@ def _path_occurrences(path_value: str, entry: Path) -> int:
 
 def _installed_version(target: Path) -> str:
     """The version METADATA of the installed distribution carries."""
-    for metadata in sorted(target.glob("forgel_code-*.dist-info/METADATA")):
+    for metadata in sorted(target.rglob("forgel_code-*.dist-info/METADATA")):
         for line in metadata.read_text(encoding="utf-8").splitlines():
             if line.startswith("Version: "):
                 return line.split(":", 1)[1].strip()
     raise AssertionError("no forgel_code dist-info with a Version in %s" % target)
+
+
+def _installed_site(target: Path) -> Path:
+    """The site-packages directory under ``target`` holding the client."""
+    for dist_info in sorted(target.rglob("forgel_code-*.dist-info")):
+        return dist_info.parent
+    raise AssertionError("no forgel_code dist-info under %s" % target)
 
 
 def _script_path(target: Path):
@@ -437,6 +444,10 @@ class _Installation:
         self.launcher = self.bin_dir / "forgel-code"
         # The engine a scenario starts with, and the one it ends with.
         self.engine = self.home / "engine" / "bin" / "forgel"
+        # The engine installation and the dependency environment it creates and
+        # owns; a client installed together with the engine runs from it.
+        self.engine_root = self.home / ".local" / "share" / "forgel"
+        self.shared_env = self.engine_root / "venv"
         self.env = _installer_environment(
             self.home,
             FORGEL_CODE_SOURCE=str(_shared_source()),
@@ -477,6 +488,8 @@ class InstallerCase(unittest.TestCase):
         self.profile = installation.profile
         self.launcher = installation.launcher
         self.engine = installation.engine
+        self.engine_root = installation.engine_root
+        self.shared_env = installation.shared_env
         self.env = installation.env
 
     def plain_install(self) -> subprocess.CompletedProcess:
@@ -504,6 +517,16 @@ class InstallerCase(unittest.TestCase):
         """The launcher from a shell that never activated anything."""
         return _run([str(self.launcher), "--version"], self.base, self.env)
 
+    def client_environment(self) -> Path:
+        """The dependency environment the installed client runs from."""
+        for candidate in (self.shared_env, self.prefix / "venv"):
+            if candidate.is_dir() and list(candidate.rglob("forgel_code-*.dist-info")):
+                return candidate
+        raise AssertionError(
+            "no installed client found in %s or %s"
+            % (self.shared_env, self.prefix / "venv")
+        )
+
     def assert_installed(self) -> None:
         self.assertTrue(
             self.launcher.is_file(), "no launcher at %s" % self.launcher
@@ -512,7 +535,7 @@ class InstallerCase(unittest.TestCase):
             os.access(str(self.launcher), os.X_OK),
             "the launcher is not executable",
         )
-        version = _installed_version(self.prefix)
+        version = _installed_version(self.client_environment())
         result = self.launcher_version()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines()[0], "forgel-code %s" % version)
@@ -524,7 +547,7 @@ _STDIN_TAIL = 'printf "forgel-stdin-tail-ok\\n"\n'
 
 
 class InstallerTest(InstallerCase):
-    """One command installs the client, without network and without a venv."""
+    """One command installs the client into its own dependency environment."""
 
     def test_script_is_executable_and_parses_with_sh(self) -> None:
         self.assertTrue(INSTALL_SH.is_file(), "no install.sh at the repository root")
@@ -552,7 +575,7 @@ class InstallerTest(InstallerCase):
         result = self.plain_install()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assert_installed()
-        self.assertEqual(_installed_version(self.prefix), _source_version())
+        self.assertEqual(_installed_version(self.client_environment()), _source_version())
 
     def test_profile_gets_one_marked_path_block(self) -> None:
         result = self.plain_install()
@@ -1589,9 +1612,13 @@ class InstallerOptOutTest(InstallerCase):
         result = self.opt_out_install()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.profiles(), [], "a shell profile was written")
+        # The launcher, the owner's home with the engine installation — and no
+        # entry anywhere else: a client installed with the engine lives in the
+        # dependency environment the engine installation created, not in a
+        # prefix of its own.
         self.assertEqual(
             sorted(path.name for path in self.base.iterdir()),
-            ["bin", "home", "prefix"],
+            ["bin", "home"],
             "the installer wrote outside its target directories",
         )
         for entry in self.home.iterdir():
