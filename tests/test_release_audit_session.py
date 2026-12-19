@@ -153,12 +153,21 @@ def wait_for_question_states(
 
     The engine records an answer before it settles the question it was given
     for, so the state a check asserts is waited for and then reported as it was
-    observed. A state that does not appear within the bound fails the check and
-    names the state that was waited for beside the state that was observed.
+    observed. A state file that is empty or not yet written when it is first
+    read is read again until it holds a state within the bound. A state that
+    does not appear within the bound fails the check and names the state that
+    was waited for beside the state that was observed.
     """
     deadline = time.monotonic() + timeout
-    observed = states_of()
-    while observed != expected:
+    observed = None
+    while True:
+        try:
+            observed = states_of()
+        except (OSError, ValueError):
+            pass
+        else:
+            if observed == expected:
+                return observed
         if time.monotonic() >= deadline:
             raise AssertionError(
                 "%s\nThe question state waited for: %r\n"
@@ -166,8 +175,6 @@ def wait_for_question_states(
                 % (description, expected, observed)
             )
         time.sleep(QUESTION_STATE_INTERVAL)
-        observed = states_of()
-    return observed
 
 
 def _record(path: Path):
@@ -1896,9 +1903,13 @@ class WholeSessionProofTest(InstalledCase):
             lambda shown: "question from the agent" not in self.flat(shown),
             "an answered question stayed on the screen",
         )
-        kept = json.loads(self.questions_state.read_text(encoding="utf-8"))
+        observed = wait_for_question_states(
+            self.question_states,
+            ["answered", "answered"],
+            "the engine still waited for a question the owner had answered",
+        )
         self.assertEqual(
-            [question.get("state") for question in kept],
+            observed,
             ["answered", "answered"],
             "the engine still waited for a question the owner had answered",
         )
@@ -2026,9 +2037,13 @@ class WholeSessionProofTest(InstalledCase):
             },
             "the typed answer was not delivered as exactly the owner's words",
         )
-        kept = json.loads(self.questions_state.read_text(encoding="utf-8"))
+        observed = wait_for_question_states(
+            self.question_states,
+            ["answered", "answered"],
+            "the engine still waited for a question the owner had answered",
+        )
         self.assertEqual(
-            [question.get("state") for question in kept],
+            observed,
             ["answered", "answered"],
             "the engine still waited for a question the owner had answered",
         )

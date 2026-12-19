@@ -255,6 +255,41 @@ class QuestionStateWaitTest(unittest.TestCase):
             "the state the check observed was not the one that had appeared",
         )
 
+    def test_the_state_is_observed_when_the_file_is_empty_at_first_read(self) -> None:
+        self.states_path.write_text("", encoding="utf-8")
+        later = threading.Timer(0.2, self.keep, args=("answered",))
+        later.start()
+        self.addCleanup(later.cancel)
+
+        observed = test_release_audit_session.wait_for_question_states(
+            self.states,
+            ["answered"],
+            "the engine still waited for the question the owner had answered",
+        )
+
+        self.assertEqual(
+            observed,
+            ["answered"],
+            "the state that arrived was not observed after an empty first read",
+        )
+
+    def test_the_state_is_observed_when_the_file_is_not_yet_written(self) -> None:
+        later = threading.Timer(0.2, self.keep, args=("answered",))
+        later.start()
+        self.addCleanup(later.cancel)
+
+        observed = test_release_audit_session.wait_for_question_states(
+            self.states,
+            ["answered"],
+            "the engine still waited for the question the owner had answered",
+        )
+
+        self.assertEqual(
+            observed,
+            ["answered"],
+            "the state that arrived was not observed when the file was not yet written",
+        )
+
     def test_the_state_that_is_already_there_is_taken_without_a_wait(self) -> None:
         self.keep("answered")
         started = time.monotonic()
@@ -306,6 +341,44 @@ class QuestionStateWaitTest(unittest.TestCase):
             bound + PAST_THE_LIMIT,
             "the check did not end at its bounded limit",
         )
+
+    def test_an_empty_or_missing_state_is_not_taken_as_the_expected_state(
+        self,
+    ) -> None:
+        for prepare in ("missing", "empty"):
+            with self.subTest(state=prepare):
+                if prepare == "empty":
+                    self.states_path.write_text("", encoding="utf-8")
+                elif self.states_path.exists():
+                    self.states_path.unlink()
+                bound = 0.3
+                started = time.monotonic()
+
+                with self.assertRaises(AssertionError) as caught:
+                    test_release_audit_session.wait_for_question_states(
+                        self.states,
+                        ["answered"],
+                        "the engine still waited for the question the owner "
+                        "had answered",
+                        timeout=bound,
+                    )
+                elapsed = time.monotonic() - started
+
+                report = str(caught.exception)
+                self.assertIn(
+                    "['answered']", report, "the waiting state was not reported"
+                )
+                self.assertIn(
+                    "None", report, "the missing observed state was not reported"
+                )
+                self.assertGreaterEqual(
+                    elapsed, bound, "the check gave up before its bounded limit"
+                )
+                self.assertLess(
+                    elapsed,
+                    bound + PAST_THE_LIMIT,
+                    "the check did not end at its bounded limit",
+                )
 
 
 if __name__ == "__main__":
