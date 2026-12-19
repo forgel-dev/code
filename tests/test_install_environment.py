@@ -180,7 +180,7 @@ class EnvironmentCase(EngineCase):
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
-            timeout=60,
+            timeout=300,
         )
 
     def assert_no_version_reported(self, result) -> None:

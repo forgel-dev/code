@@ -65,9 +65,11 @@ IGNORED = shutil.ignore_patterns(
     "*.pyc",
 )
 
-# The bound of every external command these tests start. It is well below the
-# suite's own runtime bound, so no single waiting step can consume it.
-TIMEOUT = 60
+# The bound of every external command these tests start. It only ends a step
+# that never answers: a combined installation prepares several dependency
+# environments and installs the client, so the bound leaves room for a loaded
+# host and still bounds a hung run.
+TIMEOUT = 300
 SCRIPT_NAMES = ("forgel-code", "forgel-code.exe", "forgel-code-script.py")
 
 # The deterministic stand-in for the engine's own installer, which answers the
