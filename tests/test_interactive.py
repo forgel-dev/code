@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT))
 from forgel_code import interactive  # noqa: E402
 from forgel_code.engine import Engine  # noqa: E402
 from forgel_code.session import Session  # noqa: E402
+from tests.fake_daemon import start_daemon  # noqa: E402
 
 # The stand-in answers like the engine's machine-readable form: one JSON object
 # per call. ``say`` answers with a reply, ``plan`` with planned tasks, and
@@ -125,14 +126,17 @@ class InteractiveCase(unittest.TestCase):
         self.log = self.home / "argv.log"
         self.session_file = self.home / "session" / "session.json"
         self.store = Session(self.session_file)
+        self.daemon = start_daemon(self, self.home / "engine-home")
         self.env = dict(os.environ)
         self.env["SESSION_STUB_PAYLOAD"] = json.dumps(STATE)
         self.env["SESSION_STUB_LOG"] = str(self.log)
         self.env["FORGEL_CODE_HOME"] = str(self.home / "session")
         self.env["FORGEL_ENGINE"] = str(self.engine_path)
+        self.env["FORGEL_HOME"] = str(self.daemon.home)
         self.env.pop("SESSION_STUB_REJECT_USE", None)
         self.env.pop("SESSION_STUB_REJECT_RESUME", None)
         self.env.pop("SESSION_STUB_PROJECT", None)
+        self.daemon.env = self.env
 
     def run_session(self, lines):
         old = dict(os.environ)
@@ -703,7 +707,8 @@ class OneShotUnchangedTest(InteractiveCase):
         payload = json.loads(out)
         self.assertTrue(payload["ok"])
         self.assertEqual(payload["command"], "status")
-        self.assertEqual(payload["result"], STATE)
+        for key, value in STATE.items():
+            self.assertEqual(payload["result"][key], value)
         self.assertEqual(out.strip().count("\n"), 0)
 
 

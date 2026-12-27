@@ -40,6 +40,7 @@ from forgel_code.screen import (  # noqa: E402
 )
 from forgel_code.session import Session  # noqa: E402
 from forgel_code.transcript import Transcript, place_key  # noqa: E402
+from tests.fake_daemon import close_session, start_daemon  # noqa: E402
 
 # The stand-in answers like the engine's machine-readable form. ``say`` answers
 # with the scripted reply of that position and reports the text as it arrives;
@@ -157,6 +158,7 @@ class ConversationCase(unittest.TestCase):
         # The working place these sessions are held in. It is named here so the
         # suite never depends on the directory the tests happen to run in.
         self.place = str(self.home / "workspace")
+        self.daemon = start_daemon(self, self.home / "engine-home")
         self.env = dict(os.environ)
         self.env.update(
             {
@@ -165,8 +167,10 @@ class ConversationCase(unittest.TestCase):
                 "CONVERSATION_ANSWERS": str(self.answers_log),
                 "FORGEL_CODE_HOME": str(self.home / "config"),
                 "FORGEL_ENGINE": str(self.engine_path),
+                "FORGEL_HOME": str(self.daemon.home),
             }
         )
+        self.daemon.env = self.env
         self.previous = dict(os.environ)
         os.environ.clear()
         os.environ.update(self.env)
@@ -181,13 +185,15 @@ class ConversationCase(unittest.TestCase):
         self.replies_file.write_text(json.dumps(replies), encoding="utf-8")
 
     def session(self, inp: str = "", place=None):
-        return interactive.InteractiveSession(
+        session = interactive.InteractiveSession(
             Engine(str(self.engine_path)),
             self.store,
             self.out,
             io.StringIO(inp),
             place=self.place if place is None else place,
         )
+        self.addCleanup(close_session, session)
+        return session
 
     def keep_turns(self, turns, place=None) -> Transcript:
         """Seed the conversation of this place as an earlier run left it."""

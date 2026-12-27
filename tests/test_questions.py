@@ -30,6 +30,7 @@ from forgel_code import interactive, screen, stream  # noqa: E402
 from forgel_code.engine import Engine  # noqa: E402
 from forgel_code.keys import Key  # noqa: E402
 from forgel_code.session import Session  # noqa: E402
+from tests.fake_daemon import close_session, start_daemon  # noqa: E402
 
 STUB = Path(__file__).resolve().parent / "stream_engine.py"
 
@@ -409,6 +410,7 @@ class StreamCase(unittest.TestCase):
         self.say_log = self.home / "say.log"
         self.answer_log = self.home / "answer.log"
         self.script_path = self.home / "script.json"
+        self.daemon = start_daemon(self, self.home / "engine-home")
         self.env = dict(os.environ)
         self.env.update(
             {
@@ -417,8 +419,10 @@ class StreamCase(unittest.TestCase):
                 "STREAM_ANSWER_LOG": str(self.answer_log),
                 "FORGEL_CODE_HOME": str(self.home / "config"),
                 "FORGEL_ENGINE": str(self.engine_path),
+                "FORGEL_HOME": str(self.daemon.home),
             }
         )
+        self.daemon.env = self.env
         self.previous = None
 
     def _launcher(self) -> Path:
@@ -442,17 +446,20 @@ class StreamCase(unittest.TestCase):
         self.script_path.write_text(json.dumps(steps), encoding="utf-8")
 
     def session(self, inp: str = ""):
-        self.previous = dict(os.environ)
+        if self.previous is None:
+            self.previous = dict(os.environ)
         os.environ.clear()
         os.environ.update(self.env)
         self.out = RecordingOutput()
-        return interactive.InteractiveSession(
+        session = interactive.InteractiveSession(
             Engine(str(self.engine_path)),
             Session(self.home / "config" / "session.json"),
             self.out,
             io.StringIO(inp),
             size=(80, 24),
         )
+        self.addCleanup(close_session, session)
+        return session
 
     def output(self) -> str:
         return self.out.getvalue()
@@ -952,7 +959,6 @@ class QuestionScopeTest(StreamCase):
 
     def test_the_keyboard_acts_inside_the_question_and_the_composed_text_stays(self) -> None:
         session = self.session()
-        self.previous = dict(os.environ)
         session.composer.replace("my own message")
         session.composition.add_answer()
         session.report_question(question(SINGLE))
@@ -1116,21 +1122,52 @@ class QuestionOutlivingItsRequestTest(StreamCase):
         self.assertIn(MULTIPLE["question"], self.screen(session, 200))
 
 
+class _AnswerChannel:
+    """A daemon channel that records delivered answer input or refuses it."""
+
+    def __init__(self, handle=None, closed: bool = False) -> None:
+        self.handle = handle
+        self.closed = closed
+        self.request_ids: List[str] = []
+
+    def answer_input(self, request_id: str, data: str) -> Dict[str, Any]:
+        if self.closed or self.handle is None:
+            from forgel_code.engine import EngineError
+
+            raise EngineError("the request input is closed")
+        self.request_ids.append(request_id)
+        handle = self.handle
+        if hasattr(handle, "closed") and handle.closed:
+            from forgel_code.engine import EngineError
+
+            raise EngineError("the request input is closed")
+        if hasattr(handle, "write"):
+            payload = data.encode("utf-8")
+            try:
+                handle.write(payload)
+            except ValueError:
+                from forgel_code.engine import EngineError
+
+                raise EngineError("the request input is closed") from None
+        return {"ok": True}
+
+
 class AnswerDeliveryRuleTest(unittest.TestCase):
     """The answer travels on the input of the request that is waiting for it."""
 
-    def runner(self, handle):
+    def runner(self, handle, *, request_id: Optional[str] = "run-1", closed: bool = False):
+        channel = _AnswerChannel(handle, closed=closed)
         runner = stream.Runner(
-            Engine("forgel"), ["say"], lambda event: None, lambda result: None
+            channel, "say", {}, lambda event: None, lambda result: None
         )
-        runner.process = type("Process", (), {"stdin": handle})()
+        runner.request_id = request_id
         return runner
 
     def test_an_answer_is_written_while_the_requests_input_is_open(self) -> None:
         handle = io.BytesIO()
         runner = self.runner(handle)
         # The answer the request already printed does not close its input: the
-        # decision is written while the engine can still read it.
+        # decision is delivered while the request can still receive it.
         runner.finished = True
 
         self.assertTrue(
@@ -1142,13 +1179,17 @@ class AnswerDeliveryRuleTest(unittest.TestCase):
         )
 
     def test_an_answer_to_a_request_with_no_input_is_not_delivered(self) -> None:
-        self.assertFalse(self.runner(None).answer({"question": "q-1"}))
+        self.assertFalse(
+            self.runner(None, request_id=None).answer({"question": "q-1"})
+        )
 
     def test_an_answer_to_a_closed_input_is_not_delivered(self) -> None:
         closed = io.BytesIO()
         closed.close()
 
-        self.assertFalse(self.runner(closed).answer({"question": "q-1"}))
+        self.assertFalse(
+            self.runner(closed).answer({"question": "q-1"})
+        )
 
 
 class EndingDuringQuestionTest(StreamCase):

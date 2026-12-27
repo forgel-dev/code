@@ -44,6 +44,7 @@ from forgel_code.keys import Key  # noqa: E402
 from forgel_code.session import Session  # noqa: E402
 from forgel_code.terminal import Terminal  # noqa: E402
 from tests.display import Display  # noqa: E402
+from tests.fake_daemon import close_session, start_daemon  # noqa: E402
 
 PROMPT = "forgel> "
 
@@ -244,14 +245,17 @@ class MovingCase(unittest.TestCase):
         saved = dict(os.environ)
         self.addCleanup(self.restore, saved)
         os.environ.clear()
+        self.daemon = start_daemon(self, self.home / "engine-home")
         os.environ.update(
             {
                 "NO_COLOR": "1",
+                "FORGEL_HOME": str(self.daemon.home),
                 "FORGEL_CODE_HOME": str(self.home / "session"),
                 "MOVING_STUB_STATE": str(self.state_file),
                 "MOVING_STUB_LOG": str(self.log),
             }
         )
+        self.daemon.env = dict(os.environ)
         self.set_state(state([]))
 
     def restore(self, saved: dict) -> None:
@@ -266,8 +270,10 @@ class MovingCase(unittest.TestCase):
     def open(self, project: str = "acme") -> interactive.InteractiveSession:
         if project is not None:
             os.environ["MOVING_STUB_PROJECT"] = project
+            self.daemon.env["MOVING_STUB_PROJECT"] = project
         else:
             os.environ.pop("MOVING_STUB_PROJECT", None)
+            self.daemon.env.pop("MOVING_STUB_PROJECT", None)
         self.screen = Screen(*self.size)
         self.session = interactive.InteractiveSession(
             Engine(str(self.engine_path)),
@@ -277,6 +283,7 @@ class MovingCase(unittest.TestCase):
             terminal=Terminal(self.screen, self.screen, size=self.size),
             place=str(self.home),
         )
+        self.addCleanup(close_session, self.session)
         self.session.resolve_active_project()
         self.session.refresh()
         self.session.paint()
@@ -944,6 +951,7 @@ class RealTerminalCase(unittest.TestCase):
         saved = dict(os.environ)
         self.addCleanup(self.restore, saved)
         os.environ.clear()
+        self.daemon = start_daemon(self, self.home / "engine-home")
         os.environ.update(
             {
                 "PATH": saved.get("PATH", "/usr/bin:/bin"),
@@ -953,12 +961,14 @@ class RealTerminalCase(unittest.TestCase):
                 "FORGEL_ENGINE": str(self.engine_path),
                 "FORGEL_CODE_NO_DAEMON": "1",
                 "FORGEL_CODE_HOME": str(self.home / "session"),
+                "FORGEL_HOME": str(self.daemon.home),
                 "MOVING_STUB_STATE": str(self.state_file),
                 "MOVING_STUB_LOG": str(self.log),
             }
         )
         if self.project:
             os.environ["MOVING_STUB_PROJECT"] = self.project
+        self.daemon.env = dict(os.environ)
         rows, columns = self.size[1], self.size[0]
         self.master, self.slave = pty.openpty()
         fcntl.ioctl(

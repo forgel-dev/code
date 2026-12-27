@@ -72,6 +72,7 @@ def check_that_fails_partway() -> type:
             # The stand-in engine answers only after a while, so the request this
             # check starts is still running when the check gives up.
             os.environ["FORGEL_STUB_SLEEP"] = str(IN_FLIGHT)
+            self.daemon.env["FORGEL_STUB_SLEEP"] = str(IN_FLIGHT)
             self.type("/status")
             self.press("enter")
             self.assertTrue(

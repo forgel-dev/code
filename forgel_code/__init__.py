@@ -1,4 +1,4 @@
-"""Thin console client for Forgel over the engine's machine-readable commands."""
+"""Thin console client for Forgel over the daemon HTTP API through its SDK."""
 
 __version__ = "0.13.0"
 

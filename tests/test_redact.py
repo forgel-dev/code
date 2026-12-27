@@ -19,74 +19,35 @@ sys.path.insert(0, str(ROOT))
 from forgel_code import interactive  # noqa: E402
 from forgel_code.engine import Engine  # noqa: E402
 from forgel_code.session import Session  # noqa: E402
+from tests.fake_daemon import response_handler, start_daemon  # noqa: E402
 
-# An engine whose reply and whose task titles carry key material.
-REPLY_ENGINE = textwrap.dedent(
-    """\
-    import json
-    import sys
+RELEASE = {"ok": True, "release": {"version": "0.1.1", "state": "open"}}
 
-    command = sys.argv[1] if len(sys.argv) > 1 else ""
-    if command == "say":
-        payload = {
-            "ok": True,
-            "reply": "'token': 'abc123' and the token: abc123 was stored",
-        }
-    elif command == "tasks":
-        payload = {
-            "ok": True,
-            "tasks": [
-                {"id": "t-1", "state": "ready", "title": "use password=hunter2"}
-            ],
-        }
-    else:
-        payload = {"ok": True, "release": {"version": "0.1.1", "state": "open"}}
-    sys.stdout.write(json.dumps(payload) + chr(10))
-    sys.stdout.flush()
-    """
-)
-
-# An engine that fails with key material in its error message.
-ERROR_ENGINE = textwrap.dedent(
-    """\
-    import sys
-
-    sys.stderr.write("denied: password: hunter2" + chr(10))
-    sys.exit(1)
-    """
-)
-
-# An engine whose reply puts the values of a label on the next line and
-# prefixes them with punctuation.
-NEWLINE_REPLY_ENGINE = textwrap.dedent(
-    """\
-    import json
-    import sys
-
-    payload = {
+# A daemon whose reply and whose task titles carry key material.
+REPLY = {
+    "*": RELEASE,
+    "say": {
         "ok": True,
-        "reply": "stored values:" + chr(10) + "password:" + chr(10) + "hunter2"
-        + chr(10) + "token: !abc123"
-    }
-    sys.stdout.write(json.dumps(payload) + chr(10))
-    sys.stdout.flush()
-    """
-)
+        "reply": "'token': 'abc123' and the token: abc123 was stored",
+    },
+    "tasks": {
+        "ok": True,
+        "tasks": [{"id": "t-1", "state": "ready", "title": "use password=hunter2"}],
+    },
+}
 
+# A daemon that fails with key material in its error message.
+ERROR = {"*": {"__error__": ("operation_failed", "denied: password: hunter2")}}
 
-def _launcher(directory: Path, script: str) -> Path:
-    stub = directory / "redact_stub.py"
-    stub.write_text(script, encoding="utf-8")
-    launcher = directory / "forgel"
-    launcher.write_text(
-        '#!/bin/sh\nexec %s %s "$@"\n'
-        % (shlex.quote(sys.executable), shlex.quote(str(stub))),
-        encoding="utf-8",
-    )
-    launcher.chmod(
-        launcher.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
-    )
-    return launcher
+# A daemon whose reply puts the values of a label on the next line and
+# prefixes them with punctuation.
+NEWLINE_REPLY = {
+    "*": RELEASE,
+    "say": {
+        "ok": True,
+        "reply": "stored values:\npassword:\nhunter2\ntoken: !abc123",
+    },
+}
 
 
 class RedactFormTest(unittest.TestCase):
@@ -396,11 +357,13 @@ class ScreenMaskingTest(unittest.TestCase):
         os.environ.clear()
         os.environ.update(self.backup)
 
-    def run_session(self, script: str, lines) -> str:
-        launcher = _launcher(self.home, script)
+    def run_session(self, responses, lines) -> str:
+        start_daemon(
+            self, self.home / "engine-home", handler=response_handler(responses)
+        )
         out = io.StringIO()
         session = interactive.InteractiveSession(
-            Engine(str(launcher)),
+            Engine(str(self.home / "forgel")),
             Session(self.home / "session" / "session.json"),
             out,
             io.StringIO("".join(line + "\n" for line in lines)),
@@ -409,27 +372,27 @@ class ScreenMaskingTest(unittest.TestCase):
         return out.getvalue()
 
     def test_an_engine_reply_is_masked_before_display(self) -> None:
-        text = self.run_session(REPLY_ENGINE, ["hello there"])
+        text = self.run_session(REPLY, ["hello there"])
         self.assertNotIn("abc123", text)
         self.assertIn("token: [redacted]", text)
 
     def test_a_quoted_label_in_an_engine_reply_is_masked(self) -> None:
-        text = self.run_session(REPLY_ENGINE, ["hello there"])
+        text = self.run_session(REPLY, ["hello there"])
         self.assertNotIn("abc123", text)
         self.assertIn("'token': '[redacted]'", text)
 
     def test_engine_state_shown_in_the_session_is_masked(self) -> None:
-        text = self.run_session(REPLY_ENGINE, ["hello there"])
+        text = self.run_session(REPLY, ["hello there"])
         self.assertNotIn("hunter2", text)
         self.assertIn("password=[redacted]", text)
 
     def test_an_engine_error_is_masked_before_display(self) -> None:
-        text = self.run_session(ERROR_ENGINE, ["hello there"])
+        text = self.run_session(ERROR, ["hello there"])
         self.assertNotIn("hunter2", text)
         self.assertIn("[redacted]", text)
 
     def test_a_value_on_the_next_line_of_a_reply_is_masked(self) -> None:
-        text = self.run_session(NEWLINE_REPLY_ENGINE, ["hello there"])
+        text = self.run_session(NEWLINE_REPLY, ["hello there"])
         self.assertNotIn("hunter2", text)
         self.assertIn("password:\n[redacted]", text)
         self.assertIn("token: [redacted]", text)

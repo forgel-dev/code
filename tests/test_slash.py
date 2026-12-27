@@ -29,6 +29,7 @@ from forgel_code.keys import Key  # noqa: E402
 from forgel_code.session import Session  # noqa: E402
 from forgel_code.terminal import Terminal  # noqa: E402
 from tests.display import Display  # noqa: E402
+from tests.fake_daemon import start_daemon  # noqa: E402
 
 STUB = Path(__file__).resolve().parent / "stub_engine.py"
 
@@ -225,15 +226,18 @@ class SessionCase(unittest.TestCase):
         saved = dict(os.environ)
         self.addCleanup(self._restore, saved)
         os.environ.clear()
+        self.daemon = start_daemon(self, self.home / "engine-home")
         os.environ.update(
             {
                 "NO_COLOR": "1",
+                "FORGEL_HOME": str(self.daemon.home),
                 "FORGEL_CODE_HOME": str(self.home / "config"),
                 "FORGEL_CODE_NO_DAEMON": "1",
                 "FORGEL_ENGINE": str(self.engine_path),
                 "FORGEL_STUB_LOG": str(self.log),
             }
         )
+        self.daemon.env = dict(os.environ)
 
     def _restore(self, saved) -> None:
         os.environ.clear()
@@ -449,6 +453,7 @@ class AcceptTest(SessionCase):
         os.environ["FORGEL_STUB_STDOUT"] = json.dumps(
             {"ok": True, "kind": "status", "text": "the release is being audited"}
         )
+        self.daemon.env["FORGEL_STUB_STDOUT"] = os.environ["FORGEL_STUB_STDOUT"]
         self.open()
         self.type("/")
         self.press("down")
@@ -504,6 +509,7 @@ class AcceptTest(SessionCase):
 
     def test_every_offered_command_reaches_the_engine_as_its_own_command(self) -> None:
         os.environ.pop("FORGEL_STUB_STDOUT", None)
+        self.daemon.env.pop("FORGEL_STUB_STDOUT", None)
         self.open()
         for name in OFFERED:
             with self.subTest(command=name):

@@ -1,27 +1,27 @@
-"""Read one engine request as it happens, instead of only when it ends.
+"""Read one daemon request as it happens, instead of only when it ends.
 
-The client's channel is the engine's standard output. That output is read as it
-arrives: every JSON object the engine prints is one event, and the object that
-closes the request is the answer. An event that carries output text appends it
-to the answer while the answer is still being produced.
+The client's channel is the daemon's published API through the client library.
+A streamed operation delivers its output pieces and its terminal outcome as
+they arrive: a piece carrying a structured progress record is one event of the
+run, and the terminal structured result closes the request. An event that
+carries output text appends it to the answer while the answer is still being
+produced.
 
-Nothing else is read: no event the engine does not print is invented, the model
-and the sandbox stay where they are, and an engine that prints only the closing
-answer still works, its answer simply arrives whole.
+Nothing else is read: no event the daemon does not report is invented, the
+model and the sandbox stay where they are, and a daemon that reports only the
+terminal outcome still works, its answer simply arrives whole.
 """
 
 from __future__ import annotations
 
-import codecs
 import json
-import os
-import select
-import subprocess
 import threading
-import time
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
-from .engine import Engine, EngineError, _structured_message, parse_json_object
+import sdk
+
+from .daemon import Daemon
+from .engine import EngineError
 from .project import project_names
 from .render import render_human
 from .screen import ACTION_DONE, ACTION_FAILED, ACTION_STARTED
@@ -188,15 +188,8 @@ FAILED_STATES = frozenset(
     ]
 )
 
-# How long a killed engine may take to end before it is killed outright.
-KILL_GRACE = 0.5
-
-# How long one read waits before the loop looks at the clock again.
-READ_SLICE = 0.2
-
-
 class Event:
-    """One thing the engine reported while it worked."""
+    """One thing the daemon reported while it worked."""
 
     __slots__ = ("kind", "data", "projects")
 
@@ -213,49 +206,8 @@ class Event:
         return "Event(%r, %r)" % (self.kind, self.data)
 
 
-class StreamDecoder:
-    """Split the engine's output into the JSON objects it prints."""
-
-    def __init__(self) -> None:
-        self.buffer = ""
-
-    def feed(self, text: str) -> List[Dict[str, Any]]:
-        self.buffer += text
-        objects: List[Dict[str, Any]] = []
-        decoder = json.JSONDecoder()
-        while True:
-            start = self.buffer.find("{")
-            if start < 0:
-                self.buffer = ""
-                break
-            if start:
-                self.buffer = self.buffer[start:]
-            try:
-                value, end = decoder.raw_decode(self.buffer)
-            except ValueError:
-                # The object is not complete yet; the rest will complete it.
-                break
-            self.buffer = self.buffer[end:]
-            if isinstance(value, dict):
-                objects.append(value)
-        return objects
-
-    def close(self) -> List[Dict[str, Any]]:
-        """The objects a finished stream still carries, if any."""
-        objects = self.feed("")
-        rest = self.buffer.strip()
-        self.buffer = ""
-        if rest:
-            try:
-                value = parse_json_object(rest)
-            except EngineError:
-                return objects
-            objects.append(value)
-        return objects
-
-
 class Result:
-    """How one engine request ended."""
+    """How one daemon request ended."""
 
     def __init__(
         self,
@@ -652,91 +604,72 @@ def _action_event(payload: Dict[str, Any]) -> Optional[Event]:
 
 
 class Runner:
-    """One engine request read as a stream, with interruption."""
+    """One daemon request read as a stream, with interruption."""
 
     def __init__(
         self,
-        engine: Engine,
-        arguments: Sequence[str],
+        daemon: Daemon,
+        operation: str,
+        params: Optional[Dict[str, Any]],
         on_event: Callable[[Event], None],
         on_finish: Callable[[Result], None],
     ) -> None:
-        self.engine = engine
-        self.arguments = list(arguments)
+        self.daemon = daemon
+        self.operation = operation
+        self.params = dict(params or {})
         self.on_event = on_event
         self.on_finish = on_finish
-        self.process: Optional[Any] = None
-        self.decoder = codecs.getincrementaldecoder("utf-8")("replace")
-        self.stream = StreamDecoder()
+        self.stream: Optional[Any] = None
+        self.request_id: Optional[str] = None
+        self.awaiting_input = False
         self.stderr: List[str] = []
         self.interrupted = False
         self.timed_out = False
+        self.started = False
         self.finished = False
         self.streamed_text = False
         self.payload: Optional[Dict[str, Any]] = None
         self.lock = threading.Lock()
         self.thread: Optional[threading.Thread] = None
-        self.stderr_thread: Optional[threading.Thread] = None
-        # Whether a question this request asked is still waiting for the owner:
-        # such a request is not over even after it printed its answer, because
-        # the engine is still listening for the decision on its input.
         self.waiting_for_answer: Optional[Callable[[], bool]] = None
 
     # -- lifecycle ------------------------------------------------------
 
     def start(self) -> None:
-        """Start the engine and begin reading what it prints."""
+        """Start the daemon request and begin reading its stream."""
         if self.interrupted:
-            # The owner interrupted the request before its engine process
-            # existed: no work is started and the answer is reported as cut
-            # short, exactly as one interrupted while it ran.
             self._report(Result(interrupted=True, returncode=1))
             return
-        argv = self.engine.command(self.arguments)
-        try:
-            self.process = subprocess.Popen(
-                argv,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                start_new_session=True,
-            )
-        except FileNotFoundError:
-            self._report(
-                Result(
-                    error=self.engine.failure(
-                        "executable not found: %s" % self.engine.binary, 127
-                    ).message,
-                    returncode=127,
-                )
-            )
+        if self.finished:
             return
-        except OSError as exc:
-            self._report(
-                Result(
-                    error=self.engine.failure("cannot run: %s" % exc, 126).message,
-                    returncode=126,
-                )
-            )
-            return
+        self.started = True
         self.thread = threading.Thread(target=self._read, daemon=True)
         self.thread.start()
-        self.stderr_thread = threading.Thread(target=self._read_stderr, daemon=True)
-        self.stderr_thread.start()
 
     def join(self, timeout: Optional[float] = None) -> None:
         if self.thread is not None:
             self.thread.join(timeout)
 
     def running(self) -> bool:
-        return self.process is not None and not self.finished
+        return self.started and not self.finished
 
     def interrupt(self) -> None:
         """Stop the answer that is arriving, keeping what was already shown."""
         if self.finished:
             return
         self.interrupted = True
-        self._kill()
+        request_id = self.request_id
+        if request_id:
+            try:
+                self.daemon.interrupt(request_id)
+            except Exception:  # pragma: no cover - the stream still closes
+                pass
+        stream = self.stream
+        if stream is not None:
+            try:
+                stream.close()
+            except Exception:  # pragma: no cover - already closed
+                pass
 
     def waits_for_answer(self) -> bool:
         """Whether a question this request asked still waits for the owner."""
@@ -748,109 +681,165 @@ class Runner:
             return False
 
     def answer(self, payload: Dict[str, Any]) -> bool:
-        """Deliver one answer on the input of the request that is waiting for it.
-
-        The answer travels on that request's own input as one JSON object on one
-        line. It is the owner's decision and nothing else: the client adds no
-        field of its own. A request whose answer has already arrived may still be
-        listening on its input, so the decision is written while the input is
-        open and never withheld because the reading side settled; a write that
-        cannot be delivered reports ``False``, so nothing is treated as taken.
-        """
-        process = self.process
-        if process is None or process.stdin is None:
+        """Deliver one answer on the input of the request that is waiting for it."""
+        request_id = self.request_id
+        if not request_id:
             return False
         line = json.dumps(payload, ensure_ascii=False) + "\n"
-        with self.lock:
-            try:
-                process.stdin.write(line.encode("utf-8"))
-                process.stdin.flush()
-            except (AttributeError, OSError, ValueError):
-                return False
+        try:
+            self.daemon.answer_input(request_id, line)
+        except Exception:  # a refusal leaves the decision undelivered
+            return False
         return True
 
     # -- reading --------------------------------------------------------
 
-    def _read_stderr(self) -> None:
-        process = self.process
-        if process is None or process.stderr is None:
+    def _piece(self, piece: Any) -> None:
+        if piece.progress is not None:
+            self._dispatch(dict(piece.progress))
             return
-        try:
-            for line in iter(process.stderr.readline, b""):
-                self.stderr.append(line.decode("utf-8", "replace"))
-        except (OSError, ValueError):  # pragma: no cover - closed stream
+        if piece.channel == "stderr":
+            if piece.text:
+                self.stderr.append(piece.text)
             return
+        if piece.text:
+            self._dispatch({"kind": "text", "text": piece.text})
 
     def _read(self) -> None:
-        process = self.process
-        if process is None or process.stdout is None:  # pragma: no cover
-            return
-        descriptor = process.stdout.fileno()
-        while True:
+        stream: Optional[Any] = None
+        payload: Optional[Dict[str, Any]] = None
+        error_message = ""
+        fields: Optional[Dict[str, Any]] = None
+        interrupted = False
+        try:
+            stream = self.daemon.stream(self.operation, self.params)
+            self.stream = stream
+            self.request_id = stream.request_id
             if self.interrupted:
-                break
-            try:
-                ready, _writable, _failed = select.select(
-                    [descriptor], [], [], READ_SLICE
+                interrupted = True
+            else:
+                for item in stream:
+                    if self.interrupted:
+                        interrupted = True
+                        break
+                    if isinstance(item, sdk.OutputPiece):
+                        self._piece(item)
+                    elif isinstance(item, sdk.AnswerInputRequest):
+                        self.awaiting_input = True
+                        if item.request_id:
+                            self.request_id = item.request_id
+                    elif isinstance(item, sdk.OperationResult):
+                        payload = item.to_dict()
+                        break
+                else:
+                    if not self.interrupted:
+                        mapped = self.daemon.failure(
+                            "the request ended without a structured outcome",
+                            {"code": "malformed_reply"},
+                        )
+                        error_message = mapped.message
+                        fields = mapped.payload
+                        payload = mapped.payload
+        except sdk.OperationError as exc:
+            if self.interrupted or isinstance(exc, sdk.OperationInterruptedError):
+                interrupted = True
+            else:
+                mapped = self.daemon.operation_error(self.operation, exc)
+                error_message = mapped.message
+                fields = mapped.payload
+                payload = mapped.payload
+        except sdk.ConnectionFailure as exc:
+            if self.interrupted:
+                interrupted = True
+            else:
+                mapped = self.daemon.connection_error(exc)
+                error_message = mapped.message
+                fields = mapped.payload
+                payload = mapped.payload
+        except EngineError as exc:
+            if self.interrupted:
+                interrupted = True
+            else:
+                error_message = exc.message
+                fields = exc.payload
+                payload = exc.payload
+        except Exception as exc:  # pragma: no cover - defensive boundary
+            if self.interrupted:
+                interrupted = True
+            else:
+                mapped = self.daemon.failure(
+                    "the request failed: %s" % exc, {"code": "operation_error"}
                 )
-            except (OSError, ValueError):  # pragma: no cover - closed pipe
-                break
-            if not ready:
-                continue
-            try:
-                chunk = os.read(descriptor, 4096)
-            except OSError:  # pragma: no cover - closed pipe
-                break
-            if not chunk:
-                break
-            self._feed(self.decoder.decode(chunk))
-        self._feed(self.decoder.decode(b"", True))
-        for payload in self.stream.close():
-            self._dispatch(payload)
-        if self.interrupted:
-            # An interrupted request's engine is stopped at once instead of
-            # being given the grace a finished one would get.
-            self._kill()
-        while True:
-            try:
-                returncode = process.wait(timeout=KILL_GRACE)
-            except Exception:  # pragma: no cover - the engine ignored the end
-                if not self.interrupted and self.waits_for_answer():
-                    # The engine already printed its answer and is still
-                    # listening for the owner's decision on a question it asked:
-                    # that request is not over, so it is neither killed nor
-                    # closed while its question waits.
-                    continue
-                self._kill()
-                returncode = process.poll() or 1
-            break
-        if self.stderr_thread is not None:
-            self.stderr_thread.join(KILL_GRACE)
-        self._close()
-        self._settle(returncode)
+                error_message = mapped.message
+                fields = mapped.payload
+                payload = mapped.payload
+        finally:
+            if stream is not None:
+                try:
+                    stream.close()
+                except Exception:  # pragma: no cover - already closed
+                    pass
+            self._settle(
+                payload=payload,
+                error_message=error_message,
+                fields=fields,
+                interrupted=interrupted or self.interrupted,
+            )
 
-    def _close(self) -> None:
-        """Close the pipes of a finished engine."""
-        process = self.process
-        if process is None:
-            return
-        for pipe in (process.stdin, process.stdout, process.stderr):
-            try:
-                if pipe is not None:
-                    pipe.close()
-            except (OSError, ValueError):  # pragma: no cover - already closed
-                pass
+    # -- ending ---------------------------------------------------------
 
-    def _feed(self, text: str) -> None:
-        if not text:
+    def _settle(
+        self,
+        *,
+        payload: Optional[Dict[str, Any]],
+        error_message: str,
+        fields: Optional[Dict[str, Any]],
+        interrupted: bool,
+    ) -> None:
+        if interrupted:
+            self._report(Result(payload=payload, interrupted=True, returncode=1))
             return
-        for payload in self.stream.feed(text):
-            self._dispatch(payload)
+        if error_message:
+            self._report(
+                Result(
+                    payload=payload,
+                    error=error_message,
+                    returncode=1,
+                    fields=fields,
+                )
+            )
+            return
+        if payload is None:
+            mapped = self.daemon.failure(
+                "the request ended without a structured outcome",
+                {"code": "malformed_reply"},
+            )
+            self._report(
+                Result(error=mapped.message, returncode=1, fields=mapped.payload)
+            )
+            return
+        if payload.get("ok") is False:
+            mapped = self.daemon.failure(
+                str(payload.get("error") or "the daemon reported failure"), payload
+            )
+            self._report(
+                Result(
+                    payload=payload,
+                    error=mapped.message,
+                    returncode=1,
+                    fields=payload,
+                )
+            )
+            return
+        self._report(
+            Result(
+                payload=payload,
+                returncode=0,
+                streamed=self.streamed_text,
+            )
+        )
 
     def _dispatch(self, payload: Dict[str, Any]) -> None:
-        if "ok" in payload:
-            self.payload = payload
-            return
         event = classify(payload)
         if event is None:
             return
@@ -858,70 +847,8 @@ class Runner:
             self.streamed_text = True
         try:
             self.on_event(event)
-        except Exception:  # pragma: no cover - a listener never stops the engine
+        except Exception:  # pragma: no cover - a listener never stops the request
             pass
-
-    # -- ending ---------------------------------------------------------
-
-    def _settle(self, returncode: int) -> None:
-        if self.finished:
-            return
-        payload = self.payload
-        stderr = "".join(self.stderr).strip()
-        if self.interrupted:
-            self._report(
-                Result(payload=payload, interrupted=True, returncode=returncode)
-            )
-            return
-        if returncode != 0:
-            error = payload.get("error") if payload else None
-            message = (
-                _structured_message(error)
-                if error is not None
-                else (stderr or "exited with code %d" % returncode)
-            )
-            self._report(
-                Result(
-                    payload=payload,
-                    error=self.engine.failure(message, returncode or 1).message,
-                    returncode=returncode or 1,
-                    fields=error if isinstance(error, dict) else None,
-                )
-            )
-            return
-        if payload is None:
-            self._report(
-                Result(
-                    error=self.engine.failure(
-                        stderr or "engine printed no JSON object", 1
-                    ).message,
-                    returncode=1,
-                )
-            )
-            return
-        if payload.get("ok") is False:
-            error = payload.get("error")
-            message = (
-                _structured_message(error)
-                if error is not None
-                else (stderr or "reported ok=false")
-            )
-            self._report(
-                Result(
-                    payload=payload,
-                    error=self.engine.failure(message, 1).message,
-                    returncode=1,
-                    fields=error if isinstance(error, dict) else None,
-                )
-            )
-            return
-        self._report(
-            Result(
-                payload=payload,
-                returncode=returncode,
-                streamed=self.streamed_text,
-            )
-        )
 
     def _report(self, result: Result) -> None:
         with self.lock:
@@ -933,29 +860,19 @@ class Runner:
         except Exception:  # pragma: no cover - a listener never breaks the session
             pass
 
-    def _kill(self) -> None:
-        process = self.process
-        if process is None or process.poll() is not None:
-            return
-        try:
-            process.terminate()
-            process.wait(timeout=KILL_GRACE)
-        except Exception:
-            try:
-                process.kill()
-            except OSError:  # pragma: no cover - already gone
-                return
-
 
 def run(
-    engine: Engine,
-    arguments: Sequence[str],
+    daemon: Daemon,
+    operation: str,
+    params: Optional[Dict[str, Any]],
     on_event: Callable[[Event], None],
     on_finish: Callable[[Result], None],
     background: bool = True,
 ) -> Runner:
-    """Start one engine request; the answer arrives event by event."""
-    runner = Runner(engine, arguments, on_event, on_finish)
+    """Start one daemon request; the answer arrives event by event."""
+    runner = Runner(daemon, operation, params, on_event, on_finish)
     if background:
         runner.start()
     return runner
+
+

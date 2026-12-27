@@ -1,7 +1,8 @@
 [build-system]
-# The client has no runtime dependencies, so its build backend is the tiny
-# in-tree one below: installing a pinned revision works without network access
-# or setuptools.
+# The client's one runtime requirement is the project's client library for the
+# daemon API; its build backend is the tiny in-tree one below, so installing a
+# pinned revision needs no build requirements or network access beyond that
+# declared runtime package.
 requires = []
 build-backend = "_build_backend"
 backend-path = ["."]
@@ -11,16 +12,16 @@ name = "forgel-code"
 # The version has a single source: `forgel_code/__init__.py:__version__`. The
 # in-tree backend reads it from there, so no literal is repeated here.
 dynamic = ["version"]
-description = "Thin console client for Forgel over the engine's machine-readable commands"
+description = "Thin console client for Forgel over the daemon's HTTP API through its client library"
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.11"
 license = { text = "Apache-2.0" }
 authors = [{ name = "Forgel" }]
 classifiers = [
     "License :: OSI Approved :: Apache Software License",
     "Programming Language :: Python :: 3",
 ]
-dependencies = []
+dependencies = ["sdk>=0.1.0"]
 
 [project.optional-dependencies]
 # The test runner is not a runtime dependency. This table is the single source

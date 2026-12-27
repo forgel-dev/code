@@ -50,6 +50,7 @@ from forgel_code.editor import Composer  # noqa: E402
 from forgel_code.engine import Engine  # noqa: E402
 from forgel_code.keys import Key, as_pasted, decode, is_pasted_block  # noqa: E402
 from forgel_code.session import Session  # noqa: E402
+from tests.fake_daemon import close_session, start_daemon  # noqa: E402
 from forgel_code.terminal import (  # noqa: E402
     PASTE_OFF,
     PASTE_ON,
@@ -145,14 +146,17 @@ class PasteCase(unittest.TestCase):
         self.script_path = self.home / "script.json"
         previous = dict(os.environ)
         self.addCleanup(self.restore, previous)
+        self.daemon = start_daemon(self, self.home / "engine-home")
         os.environ.update(
             {
                 "STREAM_SCRIPT": str(self.script_path),
                 "STREAM_SAY_LOG": str(self.say_log),
                 "FORGEL_CODE_HOME": str(self.home / "config"),
                 "FORGEL_ENGINE": str(self.launcher),
+                "FORGEL_HOME": str(self.daemon.home),
             }
         )
+        self.daemon.env = dict(os.environ)
         self.script([{"text": "answered"}, {"final": {"ok": True}}])
 
     def restore(self, previous: dict) -> None:
@@ -166,13 +170,15 @@ class PasteCase(unittest.TestCase):
         """A session on a terminal whose keyboard the test feeds."""
         self.screen = Screen()
         self.keyboard = Keyboard(self.screen, marks=marks)
-        return interactive.InteractiveSession(
+        session = interactive.InteractiveSession(
             Engine(str(self.launcher)),
             Session(self.home / "config" / "session.json"),
             self.screen,
             self.screen,
             terminal=self.keyboard,
         )
+        self.addCleanup(close_session, session)
+        return session
 
     def sent(self):
         """The messages the engine was asked to carry out, in order."""

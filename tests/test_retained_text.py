@@ -22,73 +22,32 @@ sys.path.insert(0, str(ROOT))
 from forgel_code import interactive  # noqa: E402
 from forgel_code.engine import Engine  # noqa: E402
 from forgel_code.session import Session  # noqa: E402
+from tests.fake_daemon import response_handler, start_daemon  # noqa: E402
 
-# An engine whose task title carries key material.
-SECRET_STATE_ENGINE = textwrap.dedent(
-    """\
-    import json
-    import sys
+BASE = {"*": {"ok": True, "release": {"version": "0.1.1", "state": "open"}}}
 
-    command = sys.argv[1] if len(sys.argv) > 1 else ""
-    if command == "tasks":
-        payload = {
-            "ok": True,
-            "tasks": [
-                {"id": "t-1", "state": "ready", "title": "use password=hunter2"}
-            ],
-        }
-    else:
-        payload = {"ok": True, "release": {"version": "0.1.1", "state": "open"}}
-    sys.stdout.write(json.dumps(payload) + chr(10))
-    sys.stdout.flush()
-    """
-)
+# A daemon whose task title carries key material.
+SECRET_STATE = {
+    **BASE,
+    "tasks": {
+        "ok": True,
+        "tasks": [{"id": "t-1", "state": "ready", "title": "use password=hunter2"}],
+    },
+}
 
-# An engine whose state carries no key material.
-CLEAN_STATE_ENGINE = textwrap.dedent(
-    """\
-    import json
-    import sys
+# A daemon whose state carries no key material.
+CLEAN_STATE = {
+    **BASE,
+    "tasks": {
+        "ok": True,
+        "tasks": [{"id": "t-1", "state": "ready", "title": "add a login screen"}],
+    },
+}
 
-    command = sys.argv[1] if len(sys.argv) > 1 else ""
-    if command == "tasks":
-        payload = {
-            "ok": True,
-            "tasks": [
-                {"id": "t-1", "state": "ready", "title": "add a login screen"}
-            ],
-        }
-    else:
-        payload = {"ok": True, "release": {"version": "0.1.1", "state": "open"}}
-    sys.stdout.write(json.dumps(payload) + chr(10))
-    sys.stdout.flush()
-    """
-)
-
-# An engine that fails with key material in its error message.
-SECRET_ERROR_ENGINE = textwrap.dedent(
-    """\
-    import sys
-
-    sys.stderr.write("denied: password: hunter2" + chr(10))
-    sys.exit(1)
-    """
-)
-
-
-def _launcher(directory: Path, script: str) -> Path:
-    stub = directory / "retained_stub.py"
-    stub.write_text(script, encoding="utf-8")
-    launcher = directory / "forgel"
-    launcher.write_text(
-        '#!/bin/sh\nexec %s %s "$@"\n'
-        % (shlex.quote(sys.executable), shlex.quote(str(stub))),
-        encoding="utf-8",
-    )
-    launcher.chmod(
-        launcher.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
-    )
-    return launcher
+# A daemon that fails with key material in its error message.
+SECRET_ERROR = {
+    "*": {"__error__": ("operation_failed", "denied: password: hunter2")}
+}
 
 
 class RetainedTextCase(unittest.TestCase):
@@ -97,11 +56,15 @@ class RetainedTextCase(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.home = Path(self.tmp.name)
 
-    def open_session(self, script: str) -> interactive.InteractiveSession:
-        launcher = _launcher(self.home, script)
+    def open_session(self, responses) -> interactive.InteractiveSession:
+        start_daemon(
+            self,
+            self.home / "engine-home",
+            handler=response_handler(responses),
+        )
         self.out = io.StringIO()
         return interactive.InteractiveSession(
-            Engine(str(launcher)),
+            Engine(str(self.home / "forgel")),
             Session(self.home / "session" / "session.json"),
             self.out,
             io.StringIO(""),
@@ -110,7 +73,7 @@ class RetainedTextCase(unittest.TestCase):
 
 class RetainedStateTest(RetainedTextCase):
     def test_the_state_is_masked_before_it_is_retained(self) -> None:
-        session = self.open_session(SECRET_STATE_ENGINE)
+        session = self.open_session(SECRET_STATE)
         lines = session.state_lines()
         session.show_state(lines)
 
@@ -121,7 +84,7 @@ class RetainedStateTest(RetainedTextCase):
         self.assertNotIn("hunter2", self.out.getvalue())
 
     def test_a_state_read_retains_the_masked_state(self) -> None:
-        session = self.open_session(SECRET_STATE_ENGINE)
+        session = self.open_session(SECRET_STATE)
         session.refresh()
 
         self.assertNotIn("hunter2", session.last_state)
@@ -129,7 +92,7 @@ class RetainedStateTest(RetainedTextCase):
         self.assertNotIn("hunter2", self.out.getvalue())
 
     def test_repeating_a_retained_state_display_shows_the_mask(self) -> None:
-        session = self.open_session(SECRET_STATE_ENGINE)
+        session = self.open_session(SECRET_STATE)
         session.refresh()
         self.out.seek(0)
         self.out.truncate(0)
@@ -142,7 +105,7 @@ class RetainedStateTest(RetainedTextCase):
         self.assertEqual(interactive.redact(session.last_state), session.last_state)
 
     def test_secret_free_state_is_retained_unchanged(self) -> None:
-        session = self.open_session(CLEAN_STATE_ENGINE)
+        session = self.open_session(CLEAN_STATE)
         lines = session.state_lines()
         session.show_state(lines)
 
@@ -152,7 +115,7 @@ class RetainedStateTest(RetainedTextCase):
 
 class RetainedFailureTest(RetainedTextCase):
     def test_a_state_read_failure_is_masked_before_it_is_retained(self) -> None:
-        session = self.open_session(SECRET_ERROR_ENGINE)
+        session = self.open_session(SECRET_ERROR)
         session.refresh()
 
         self.assertIsNotNone(session.state_failure)
@@ -161,7 +124,7 @@ class RetainedFailureTest(RetainedTextCase):
         self.assertNotIn("hunter2", self.out.getvalue())
 
     def test_repeating_a_retained_failure_display_shows_the_mask(self) -> None:
-        session = self.open_session(SECRET_ERROR_ENGINE)
+        session = self.open_session(SECRET_ERROR)
         session.refresh()
         first = self.out.getvalue()
         self.assertIn("[redacted]", first)

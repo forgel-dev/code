@@ -1,15 +1,16 @@
 """In-tree PEP 517 build backend that needs nothing but the standard library.
 
 Setuptools is not always available where a pinned revision is installed
-(offline machines and isolated build environments without a package index). The
-client has no runtime dependencies, so a small backend is enough to build its
-wheel and its sdist without downloading anything.
+(offline machines and isolated build environments without a package index). A
+small backend is enough to build the client's wheel and sdist without build
+requirements.
 
 The version has one source, ``forgel_code/__init__.py:__version__``; this
-backend reads it from there instead of keeping a second literal. The optional
-dependencies have one source too: ``pyproject.toml``. This backend reads that
-table back out of the same file and republishes it as ``Provides-Extra`` and
-``Requires-Dist`` so the declaration and the built metadata cannot drift.
+backend reads it from there instead of keeping a second literal. The runtime
+and optional dependencies have one source too: ``pyproject.toml``. This backend
+reads those declarations back out of the same file and republishes them as
+``Requires-Dist`` and ``Provides-Extra`` so the declaration and the built
+metadata cannot drift.
 """
 
 from __future__ import annotations
@@ -28,10 +29,12 @@ ROOT = Path(__file__).resolve().parent
 NAME = "forgel-code"
 MODULE = "forgel_code"
 SUMMARY = (
-    "Thin console client for Forgel over the engine's machine-readable commands"
+    "Thin console client for Forgel over the daemon's HTTP API through its "
+    "client library"
 )
 
-# The one table of ``pyproject.toml`` this backend republishes.
+# The tables of ``pyproject.toml`` this backend republishes.
+PROJECT_TABLE = "project"
 EXTRAS_TABLE = "project.optional-dependencies"
 
 
@@ -239,6 +242,37 @@ def _read_extras(path: Path) -> Dict[str, List[str]]:
     }
 
 
+def _parse_dependencies(text: str) -> List[str]:
+    """Parse the project's ``dependencies`` array without ``tomllib``."""
+    body = _table_body(text, PROJECT_TABLE)
+    lines = body.splitlines()
+    for index, line in enumerate(lines):
+        stripped = _strip_comment(line).strip()
+        if not stripped.startswith("dependencies"):
+            continue
+        remainder = stripped[len("dependencies"):].lstrip()
+        if not remainder.startswith("="):
+            continue
+        value = remainder[1:] + "\n" + "\n".join(lines[index + 1:])
+        start = value.find("[")
+        if start < 0:
+            return []
+        values, _index = _parse_string_array(value, start)
+        return values
+    return []
+
+
+def _read_dependencies(path: Path) -> List[str]:
+    """Read the runtime ``dependencies`` of ``pyproject.toml``."""
+    text = path.read_text(encoding="utf-8")
+    try:
+        import tomllib
+    except ImportError:  # Python 3.9 and 3.10 ship no tomllib.
+        return _parse_dependencies(text)
+    project = tomllib.loads(text).get("project", {})
+    return [str(requirement) for requirement in project.get("dependencies", [])]
+
+
 def _canonical_version(version: str) -> str:
     """The PEP 440 canonical spelling of ``version``, derived from it.
 
@@ -263,6 +297,7 @@ def _canonical_version(version: str) -> str:
 
 
 VERSION = _read_version()
+DEPENDENCIES = _read_dependencies(ROOT / "pyproject.toml")
 EXTRAS = _read_extras(ROOT / "pyproject.toml")
 DIST_INFO = "%s-%s.dist-info" % (MODULE, VERSION)
 WHEEL_NAME = "%s-%s-py3-none-any.whl" % (MODULE, _canonical_version(VERSION))
@@ -277,6 +312,11 @@ def _long_description() -> str:
     if not readme.is_file():
         return ""
     return readme.read_text(encoding="utf-8")
+
+
+def _dependency_lines() -> List[str]:
+    """``Requires-Dist`` lines for the declared runtime dependencies."""
+    return ["Requires-Dist: %s" % requirement for requirement in DEPENDENCIES]
 
 
 def _extra_lines() -> List[str]:
@@ -296,11 +336,12 @@ def _metadata() -> str:
         "Version: %s" % VERSION,
         "Summary: %s" % SUMMARY,
         "License: Apache-2.0",
-        "Requires-Python: >=3.9",
+        "Requires-Python: >=3.11",
         "Classifier: License :: OSI Approved :: Apache Software License",
         "Classifier: Programming Language :: Python :: 3",
         "Description-Content-Type: text/markdown",
     ]
+    lines.extend(_dependency_lines())
     lines.extend(_extra_lines())
     return "\n".join(lines) + "\n\n" + _long_description() + "\n"
 

@@ -1,12 +1,11 @@
-"""Exercise the deterministic engine stub from the dependency contract.
+"""Exercise the recorded daemon contract behind the client's requests.
 
-The stub (``tests/stub_engine.py``) is the authoritative fake for the engine's
-``forgel <command> --json`` protocol: one JSON object on stdout, the active
-project as ``--project <key>`` for the commands that declare it, a usage error
-for an option a command does not declare, ``ok: false`` for failures and exit
-code 2 plus ``code: unsupported_command`` for an unsupported command. These
-tests run it as a child process, exactly as the client does, and never import
-it.
+The stand-in daemon speaks the published daemon API contract: operations carry
+only their documented parameters, the active project as the ``project``
+parameter for the operations that declare it, an unsupported parameter is
+refused, a structured failure stays a failure, and an unknown operation is a
+structured signal. These tests run the client against that daemon and check the
+requests it sends.
 """
 
 from __future__ import annotations
@@ -25,9 +24,12 @@ ROOT = Path(__file__).resolve().parent.parent
 STUB = Path(__file__).resolve().parent / "stub_engine.py"
 sys.path.insert(0, str(ROOT))
 
-# Every command that acts on the selected project from R1, with the client argv
-# that reaches the engine. ``task`` also needs a task listing, which the canned
-# output supplies.
+from forgel_code.daemon import Daemon  # noqa: E402
+from forgel_code.engine import Engine, EngineError  # noqa: E402
+from tests.fake_daemon import start_daemon  # noqa: E402
+
+# Every command that acts on the selected project from R1. ``task`` also needs
+# a task listing, which the canned output supplies.
 PROJECT_CASES = [
     (("say", "add a login screen"), None),
     (("status",), None),
@@ -40,7 +42,7 @@ PROJECT_CASES = [
 ]
 
 # The commands that act on the installation rather than on a project: the
-# engine declares no project key for them, so the client sends none.
+# daemon declares no project parameter for them, so the client sends none.
 INSTALLATION_CASES = [
     (("resume",), None),
     (("pause",), None),
@@ -55,6 +57,7 @@ class StubContractTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.home = Path(self.tmp.name)
         self.log = self.home / "argv.log"
+        self.daemon = start_daemon(self, self.home / "engine-home")
 
         self.env = dict(os.environ)
         for name in (
@@ -67,9 +70,11 @@ class StubContractTest(unittest.TestCase):
             self.env.pop(name, None)
         self.session_path = self.home / "session" / "session.json"
         self.env["FORGEL_CODE_HOME"] = str(self.home / "session")
+        self.env["FORGEL_HOME"] = str(self.daemon.home)
         self.launcher = self._write_launcher()
         self.env["FORGEL_ENGINE"] = str(self.launcher)
         self.env["FORGEL_STUB_LOG"] = str(self.log)
+        self.daemon.env = self.env
 
     def _write_launcher(self) -> Path:
         launcher = self.home / "forgel"
@@ -99,68 +104,60 @@ class StubContractTest(unittest.TestCase):
 
         Session(self.session_path).save_project(key)
 
-    def recorded_argv(self):
-        lines = self.log.read_text(encoding="utf-8").splitlines()
-        return [json.loads(line) for line in lines if line.strip()]
+    def recorded_requests(self):
+        return list(self.daemon.requests)
 
     def test_the_selected_key_reaches_every_scoped_command(self) -> None:
         self.select_project("acme")
         for args, canned in PROJECT_CASES:
             with self.subTest(command=args[0]):
-                self.log.unlink(missing_ok=True)
+                self.daemon.requests.clear()
                 if canned is None:
                     self.env.pop("FORGEL_STUB_STDOUT", None)
                 else:
                     self.env["FORGEL_STUB_STDOUT"] = json.dumps(canned)
                 completed = self.run_client(*args)
                 self.assertEqual(completed.returncode, 0, completed.stderr)
-                argv = self.recorded_argv()[-1]
-                index = argv.index("--project")
-                self.assertEqual(argv[index + 1], "acme", argv)
+                request = self.recorded_requests()[-1]
+                self.assertEqual(request["params"].get("project"), "acme", request)
 
     def test_no_default_project_key_is_sent_without_use(self) -> None:
         for args, canned in PROJECT_CASES + INSTALLATION_CASES:
             with self.subTest(command=args[0]):
-                self.log.unlink(missing_ok=True)
+                self.daemon.requests.clear()
                 if canned is None:
                     self.env.pop("FORGEL_STUB_STDOUT", None)
                 else:
                     self.env["FORGEL_STUB_STDOUT"] = json.dumps(canned)
                 self.run_client(*args)
-                argv = self.recorded_argv()[-1]
-                self.assertNotIn("--project", argv)
-                self.assertNotIn("local", argv)
+                params = self.recorded_requests()[-1]["params"]
+                self.assertNotIn("project", params)
+                self.assertNotIn("local", json.dumps(params))
 
     def test_an_installation_command_reaches_the_engine_without_a_project(
         self,
     ) -> None:
-        # A selected project changes nothing for a command that takes no
-        # project key: the engine accepts it, and none is sent.
         self.select_project("acme")
         for args, _canned in INSTALLATION_CASES:
             with self.subTest(command=args[0]):
-                self.log.unlink(missing_ok=True)
+                self.daemon.requests.clear()
                 self.env.pop("FORGEL_STUB_STDOUT", None)
                 completed = self.run_client(*args)
                 self.assertEqual(completed.returncode, 0, completed.stderr)
-                self.assertEqual(
-                    self.recorded_argv()[-1], list(args) + ["--json"]
-                )
+                request = self.recorded_requests()[-1]
+                self.assertEqual(request["operation"], args[0])
+                self.assertEqual(request["params"], {})
 
     def test_the_stand_in_refuses_a_project_key_a_command_does_not_declare(
         self,
     ) -> None:
-        completed = subprocess.run(
-            [str(self.launcher), "resume", "--project", "acme", "--json"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            env=self.env,
-        )
+        os.environ["FORGEL_HOME"] = str(self.daemon.home)
+        daemon = Daemon(Engine(str(self.launcher)))
+        with self.assertRaises(EngineError) as caught:
+            daemon.call("pause", {"project": "acme"})
 
-        self.assertEqual(completed.returncode, 2)
-        self.assertIn("unrecognized arguments", completed.stderr)
-        self.assertEqual(completed.stdout.strip(), "")
+        self.assertEqual(caught.exception.code, "invalid_params")
+        self.assertIn("project", caught.exception.message)
 
     def test_ok_false_with_exit_zero_is_a_failure(self) -> None:
         self.env["FORGEL_STUB_STDOUT"] = json.dumps(
@@ -196,18 +193,12 @@ class StubContractTest(unittest.TestCase):
         self.assertNotIn("engine", payload)
 
     def test_unsupported_command_is_a_structured_signal(self) -> None:
-        completed = subprocess.run(
-            [str(self.launcher), "no-such-command", "--json"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            env=self.env,
-        )
+        os.environ["FORGEL_HOME"] = str(self.daemon.home)
+        daemon = Daemon(Engine(str(self.launcher)))
+        with self.assertRaises(EngineError) as caught:
+            daemon.call("no-such-command")
 
-        self.assertEqual(completed.returncode, 2)
-        payload = json.loads(completed.stdout)
-        self.assertFalse(payload["ok"])
-        self.assertEqual(payload["code"], "unsupported_command")
+        self.assertEqual(caught.exception.code, "unsupported_operation")
 
 
 if __name__ == "__main__":

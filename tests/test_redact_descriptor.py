@@ -23,38 +23,24 @@ sys.path.insert(0, str(ROOT))
 from forgel_code import interactive  # noqa: E402
 from forgel_code.engine import Engine  # noqa: E402
 from forgel_code.session import Session  # noqa: E402
+from tests.fake_daemon import response_handler, start_daemon  # noqa: E402
 
-# An engine whose task title, and whose shown state, carry key material behind
-# a descriptive word.
-DESCRIPTOR_STATE_ENGINE = textwrap.dedent(
-    """\
-    import json
-    import sys
+# A daemon whose task title, and whose shown state, carry key material behind a
+# descriptive word.
+DESCRIPTOR_STATE = {
+    "*": {"ok": True, "release": {"version": "0.1.1", "state": "open"}},
+    "tasks": {
+        "ok": True,
+        "tasks": [
+            {"id": "t-1", "state": "ready", "title": "token value is hunter2"}
+        ],
+    },
+}
 
-    command = sys.argv[1] if len(sys.argv) > 1 else ""
-    if command == "tasks":
-        payload = {
-            "ok": True,
-            "tasks": [
-                {"id": "t-1", "state": "ready", "title": "token value is hunter2"}
-            ],
-        }
-    else:
-        payload = {"ok": True, "release": {"version": "0.1.1", "state": "open"}}
-    sys.stdout.write(json.dumps(payload) + chr(10))
-    sys.stdout.flush()
-    """
-)
-
-# An engine that fails with key material behind a descriptive word.
-DESCRIPTOR_ERROR_ENGINE = textwrap.dedent(
-    """\
-    import sys
-
-    sys.stderr.write("denied: token value is hunter2" + chr(10))
-    sys.exit(1)
-    """
-)
+# A daemon that fails with key material behind a descriptive word.
+DESCRIPTOR_ERROR = {
+    "*": {"__error__": ("operation_failed", "denied: token value is hunter2")}
+}
 
 
 class DescriptorFormTest(unittest.TestCase):
@@ -148,28 +134,20 @@ class DescriptorRetentionTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.home = Path(self.tmp.name)
 
-    def open_session(self, script: str) -> interactive.InteractiveSession:
-        stub = self.home / "descriptor_stub.py"
-        stub.write_text(script, encoding="utf-8")
-        launcher = self.home / "forgel"
-        launcher.write_text(
-            '#!/bin/sh\nexec %s %s "$@"\n'
-            % (shlex.quote(sys.executable), shlex.quote(str(stub))),
-            encoding="utf-8",
-        )
-        launcher.chmod(
-            launcher.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
+    def open_session(self, responses) -> interactive.InteractiveSession:
+        start_daemon(
+            self, self.home / "engine-home", handler=response_handler(responses)
         )
         self.out = io.StringIO()
         return interactive.InteractiveSession(
-            Engine(str(launcher)),
+            Engine(str(self.home / "forgel")),
             Session(self.home / "session" / "session.json"),
             self.out,
             io.StringIO(""),
         )
 
     def test_the_retained_state_hides_the_credential(self) -> None:
-        session = self.open_session(DESCRIPTOR_STATE_ENGINE)
+        session = self.open_session(DESCRIPTOR_STATE)
         session.refresh()
 
         self.assertIsNotNone(session.last_state)
@@ -179,7 +157,7 @@ class DescriptorRetentionTest(unittest.TestCase):
         self.assertEqual(interactive.redact(session.last_state), session.last_state)
 
     def test_the_retained_state_read_failure_hides_the_credential(self) -> None:
-        session = self.open_session(DESCRIPTOR_ERROR_ENGINE)
+        session = self.open_session(DESCRIPTOR_ERROR)
         session.refresh()
 
         self.assertIsNotNone(session.state_failure)

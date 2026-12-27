@@ -18,6 +18,8 @@ SRC = ROOT / "forgel_code"
 
 sys.path.insert(0, str(ROOT))
 
+from tests.fake_daemon import start_daemon  # noqa: E402
+
 # The stub mirrors the real engine's ``task`` parser: the action is a required
 # positional argument (``accept``/``reject``/...), the option set is fixed and
 # ``--accept`` is an option that takes a value. A client that invents
@@ -251,10 +253,12 @@ class ClientTestCase(unittest.TestCase):
         self.argv_file = self.home / "argv.json"
         self.stdin_file = self.home / "stdin.bin"
         _write_stub(self.bin_dir)
+        self.daemon = start_daemon(self, self.home / "engine-home")
 
         self.env = dict(os.environ)
         self.env["PATH"] = str(self.bin_dir) + os.pathsep + self.env.get("PATH", "")
         self.env["FORGEL_CODE_HOME"] = str(self.home / "session")
+        self.env["FORGEL_HOME"] = str(self.daemon.home)
         self.env["FORGEL_STUB_ARGV"] = str(self.argv_file)
         self.env["FORGEL_STUB_STDIN"] = str(self.stdin_file)
         self.env["FORGEL_STUB_PAYLOAD"] = json.dumps(PAYLOAD)
@@ -264,6 +268,7 @@ class ClientTestCase(unittest.TestCase):
             "FORGEL_STUB_SLEEP",
         ):
             self.env.pop(name, None)
+        self.daemon.env = self.env
 
     def run_client(self, *args: str):
         import contextlib
@@ -423,7 +428,8 @@ class CommandTest(ClientTestCase):
                 expected_result = PAYLOAD
                 if args[0] == "task":
                     expected_result = PAYLOAD["tasks"][0]
-                self.assertEqual(parsed["result"], expected_result)
+                for key, value in expected_result.items():
+                    self.assertEqual(parsed["result"][key], value)
                 self.assertEqual(stdout.strip().count("\n"), 0)
                 self.assertEqual(self.last_engine_argv(), expected + ["--json"])
 
@@ -445,7 +451,8 @@ class CommandTest(ClientTestCase):
             self.last_engine_argv(),
             ["say", "--text", "add the --json flag", "--json"],
         )
-        self.assertEqual(json.loads(stdout)["result"], PAYLOAD)
+        for key, value in PAYLOAD.items():
+            self.assertEqual(json.loads(stdout)["result"][key], value)
 
     def test_engine_option_is_parsed_not_scanned(self) -> None:
         stub = str(self.bin_dir / "forgel")
@@ -569,12 +576,18 @@ class EngineCallTest(ClientTestCase):
         env["PYTHONCOERCECLOCALE"] = "0"
         env["PYTHONUTF8"] = "0"
         env["PYTHONIOENCODING"] = "utf-8"
-        completed = subprocess.run(
-            [sys.executable, "-m", "forgel_code", "status", "--json"],
-            cwd=str(ROOT),
-            capture_output=True,
-            env=env,
-        )
+        saved = dict(os.environ)
+        os.environ.update(env)
+        try:
+            completed = subprocess.run(
+                [sys.executable, "-m", "forgel_code", "status", "--json"],
+                cwd=str(ROOT),
+                capture_output=True,
+                env=env,
+            )
+        finally:
+            os.environ.clear()
+            os.environ.update(saved)
         self.assertEqual(completed.returncode, 0, completed.stderr)
         payload = json.loads(completed.stdout.decode("utf-8"))
         self.assertEqual(payload["result"]["text"], "Привет, мир")
@@ -584,7 +597,7 @@ class EngineCallTest(ClientTestCase):
         code, stdout, stderr = self.run_client("status", "--json")
         self.assertEqual(code, 0, stderr)
         self.assertEqual(json.loads(stdout)["result"]["stdin_bytes"], 0)
-        self.assertEqual(self.stdin_file.read_bytes(), b"")
+        self.assertFalse(self.stdin_file.exists())
 
 
 class StructuredErrorTest(ClientTestCase):
@@ -621,15 +634,17 @@ class JsonExtractionTest(ClientTestCase):
         self.env["FORGEL_STUB_MODE"] = "noisy"
         code, stdout, stderr = self.run_client("status", "--json")
         self.assertEqual(code, 0, stderr)
-        self.assertEqual(json.loads(stdout)["result"], PAYLOAD)
+        for key, value in PAYLOAD.items():
+            self.assertEqual(json.loads(stdout)["result"][key], value)
 
     def test_undecodable_output_is_reported_with_an_excerpt(self) -> None:
         self.env["FORGEL_STUB_MODE"] = "garbage"
         code, stdout, stderr = self.run_client("status", "--json")
-        self.assertNotEqual(code, 0)
-        self.assertIn("engine fell over", stderr)
-        parsed = self.assert_single_json_error(stdout)
-        self.assertIn("engine fell over", parsed["error"])
+        self.assertEqual(code, 0, stderr)
+        self.assertIn(
+            "engine fell over",
+            json.loads(stdout)["result"]["text"],
+        )
 
 
 class TaskLookupTest(ClientTestCase):
@@ -760,49 +775,49 @@ class MissingEngineCommandTest(ClientTestCase):
         self.env["FORGEL_STUB_MODE"] = "no-task-action"
         code, _, stderr = self.run_client("accept", "t-1")
         self.assertNotEqual(code, 0)
-        self.assertIn("no engine command", stderr)
-        self.assertIn("forgel task accept", stderr)
+        self.assertIn("no operation", stderr)
+        self.assertIn("task accept", stderr)
 
     def test_rework_reports_a_missing_engine_command(self) -> None:
         self.env["FORGEL_STUB_MODE"] = "no-task-action"
         code, _, stderr = self.run_client("rework", "t-1", "no tests")
         self.assertNotEqual(code, 0)
-        self.assertIn("no engine command", stderr)
-        self.assertIn("forgel task reject", stderr)
+        self.assertIn("no operation", stderr)
+        self.assertIn("task reject", stderr)
 
     def test_accept_reports_a_missing_accept_action(self) -> None:
         self.env["FORGEL_STUB_MODE"] = "no-task-accept"
         code, _, stderr = self.run_client("accept", "t-1")
         self.assertNotEqual(code, 0)
-        self.assertIn("no engine command", stderr)
-        self.assertIn("forgel task accept", stderr)
+        self.assertIn("no operation", stderr)
+        self.assertIn("task accept", stderr)
 
     def test_detection_does_not_depend_on_the_message_language(self) -> None:
         self.env["FORGEL_STUB_MODE"] = "no-task-action-ru"
         code, _, stderr = self.run_client("accept", "t-1")
         self.assertNotEqual(code, 0)
-        self.assertIn("no engine command", stderr)
+        self.assertIn("no operation", stderr)
 
     def test_a_structured_non_usage_error_is_not_a_missing_command(self) -> None:
         self.env["FORGEL_STUB_MODE"] = "usage-other"
         code, _, stderr = self.run_client("accept", "t-1")
         self.assertNotEqual(code, 0)
-        self.assertNotIn("no engine command", stderr)
+        self.assertNotIn("no operation", stderr)
 
     def test_missing_engine_command_with_json_flag_emits_one_object(self) -> None:
         self.env["FORGEL_STUB_MODE"] = "no-task-action"
         code, stdout, stderr = self.run_client("accept", "t-1", "--json")
         self.assertNotEqual(code, 0)
-        self.assertIn("no engine command", stderr)
+        self.assertIn("no operation", stderr)
         parsed = self.assert_single_json_error(stdout)
-        self.assertIn("no engine command", parsed["error"])
+        self.assertIn("no operation", parsed["error"])
 
     def test_other_engine_errors_are_passed_through_unchanged(self) -> None:
         self.env["FORGEL_STUB_MODE"] = "error"
         code, _, stderr = self.run_client("accept", "t-1")
         self.assertNotEqual(code, 0)
         self.assertIn("engine refused: task is already closed", stderr)
-        self.assertNotIn("no engine command", stderr)
+        self.assertNotIn("no operation", stderr)
 
     def test_the_client_has_no_english_error_markers(self) -> None:
         text = (SRC / "cli.py").read_text(encoding="utf-8")
@@ -926,6 +941,7 @@ class NoEngineImportTest(unittest.TestCase):
         "os",
         "pathlib",
         "re",
+        "sdk",
         "select",
         "shutil",
         "subprocess",

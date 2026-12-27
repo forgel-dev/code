@@ -137,6 +137,22 @@ MESSAGE_KINDS = frozenset(
 )
 
 
+# The environment and streams this scenario runs against. A standalone run
+# uses the process environment and standard streams; the daemon fixture points
+# them at one request's environment, output and answer input.
+ENV = os.environ
+OUT = None
+IN = None
+
+
+def _out():
+    return OUT if OUT is not None else sys.stdout
+
+
+def _in():
+    return IN if IN is not None else sys.stdin
+
+
 def emit(payload):
     if (
         REQUEST_PROJECT
@@ -144,8 +160,9 @@ def emit(payload):
         and str(payload.get("kind") or "").lower() in MESSAGE_KINDS
     ):
         payload = dict(payload, project=REQUEST_PROJECT)
-    sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
-    sys.stdout.flush()
+    stream = _out()
+    stream.write(json.dumps(payload, ensure_ascii=False) + "\n")
+    stream.flush()
 
 
 def publish(tasks=None, stage=""):
@@ -177,7 +194,7 @@ def published():
 
 
 def record(name, payload):
-    path = os.environ.get(name)
+    path = ENV.get(name)
     if not path:
         return
     with open(path, "a", encoding="utf-8") as handle:
@@ -293,14 +310,14 @@ def value_of(argv, name):
 
 
 def mark_open(open_request):
-    path = os.environ.get("DELIVERY_OPEN_MARKER")
+    path = ENV.get("DELIVERY_OPEN_MARKER")
     if path:
         with open(path, "w", encoding="utf-8") as handle:
             handle.write(open_request)
 
 
 def mark_closed():
-    path = os.environ.get("DELIVERY_OPEN_MARKER")
+    path = ENV.get("DELIVERY_OPEN_MARKER")
     if path:
         try:
             os.unlink(path)
@@ -310,7 +327,7 @@ def mark_closed():
 
 def apply(files, content):
     """Apply an accepted proposal in the working place, as the agent would."""
-    root = os.environ.get("DELIVERY_APPLY_ROOT")
+    root = ENV.get("DELIVERY_APPLY_ROOT")
     if not root:
         return
     for entry in files:
@@ -325,7 +342,8 @@ def apply(files, content):
 
 def decide():
     """Wait for the owner's answer to one proposal, exactly as the contract says."""
-    line = sys.stdin.readline() if sys.stdin is not None else ""
+    source = _in()
+    line = source.readline() if source is not None else ""
     try:
         answer = json.loads(line)
     except ValueError:
@@ -344,7 +362,8 @@ def decide():
 
 def hear():
     """Wait for the owner's answer to one question, exactly as the contract says."""
-    line = sys.stdin.readline() if sys.stdin is not None else ""
+    source = _in()
+    line = source.readline() if source is not None else ""
     try:
         answer = json.loads(line)
     except ValueError:
@@ -618,6 +637,11 @@ def ask_and_hold_the_answer():
     # The request's own answer is printed and its output ends here; only the
     # input that carries the decisions of the questions asked stays open.
     emit({"ok": True})
+    if OUT is not None:
+        # In the daemon fixture the request stays open until its second answer
+        # arrives; the terminal outcome was already delivered with the output.
+        hear()
+        return
     sys.stdout.flush()
     os.close(1)
     hear()
@@ -931,11 +955,11 @@ def main(argv):
                 release["stage"] = stage
         emit({"ok": True, "release": release})
         return
-    stall = os.environ.get("DELIVERY_STALL_COMMAND")
+    stall = ENV.get("DELIVERY_STALL_COMMAND")
     if stall and command == stall:
         # A command of the engine's own that does not answer: it goes on until
         # the scenario releases it, or until the stand-in itself gives up.
-        release = os.environ.get("DELIVERY_RELEASE_COMMAND")
+        release = ENV.get("DELIVERY_RELEASE_COMMAND")
         deadline = time.monotonic() + 120.0
         while release and not os.path.exists(release):
             if time.monotonic() > deadline:
@@ -944,7 +968,7 @@ def main(argv):
         emit({"ok": True, "kind": "control", "text": RESUMED, "paused": False})
         return
     if command == "resume":
-        if os.environ.get("DELIVERY_REFUSE_RESUME"):
+        if ENV.get("DELIVERY_REFUSE_RESUME"):
             emit(
                 {
                     "ok": False,
@@ -967,7 +991,7 @@ def main(argv):
         return
     if command == "project-for":
         folder = argv[1] if len(argv) > 1 else ""
-        key = os.environ.get("DELIVERY_FOLDER_PROJECT", "")
+        key = ENV.get("DELIVERY_FOLDER_PROJECT", "")
         emit(
             {
                 "ok": True,

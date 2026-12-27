@@ -21,6 +21,7 @@ from forgel_code import interactive, screen  # noqa: E402
 from forgel_code.engine import Engine  # noqa: E402
 from forgel_code.keys import Key  # noqa: E402
 from forgel_code.session import Session  # noqa: E402
+from tests.fake_daemon import close_session, start_daemon  # noqa: E402
 from forgel_code.terminal import Terminal  # noqa: E402
 from tests.display import Display  # noqa: E402
 
@@ -243,14 +244,17 @@ class TypingWhileTheEngineWorksTest(unittest.TestCase):
         saved = dict(os.environ)
         self.addCleanup(self.restore, saved)
         os.environ.clear()
+        self.daemon = start_daemon(self, self.home / "engine-home")
         os.environ.update(
             {
                 "NO_COLOR": "1",
+                "FORGEL_HOME": str(self.daemon.home),
                 "FORGEL_CODE_HOME": str(self.home / "config"),
                 "STREAM_SCRIPT": str(self.script_path),
                 "STREAM_SAY_LOG": str(self.say_log),
             }
         )
+        self.daemon.env = dict(os.environ)
         self.screen = Screen()
         self.session = interactive.InteractiveSession(
             Engine(str(self.launcher())),
@@ -259,6 +263,7 @@ class TypingWhileTheEngineWorksTest(unittest.TestCase):
             self.screen,
             terminal=Terminal(self.screen, self.screen, size=(40, 12)),
         )
+        self.addCleanup(close_session, self.session)
 
     def restore(self, saved: dict) -> None:
         os.environ.clear()
@@ -350,7 +355,7 @@ class TypingWhileTheEngineWorksTest(unittest.TestCase):
 
         shown = self.screen.text()
         self.assertIn("failed:", shown)
-        self.assertIn("the engine broke", shown)
+        self.assertIn("the engine broke", " ".join(shown.split()))
         self.assertIn("next step:", shown)
         self.assertEqual(self.session.composer.text(), "still typing")
         self.assertIn("forgel> still typing", shown)

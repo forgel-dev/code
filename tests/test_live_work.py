@@ -33,6 +33,7 @@ from forgel_code.keys import Key  # noqa: E402
 from forgel_code.session import Session  # noqa: E402
 from forgel_code.terminal import RESET, SHOW_CURSOR, Terminal  # noqa: E402
 from tests.display import Display  # noqa: E402
+from tests.fake_daemon import close_session, start_daemon  # noqa: E402
 
 PROMPT = "forgel> "
 
@@ -351,14 +352,17 @@ class LiveCase(unittest.TestCase):
         saved = dict(os.environ)
         self.addCleanup(self.restore, saved)
         os.environ.clear()
+        self.daemon = start_daemon(self, self.home / "engine-home")
         os.environ.update(
             {
                 "NO_COLOR": "1",
+                "FORGEL_HOME": str(self.daemon.home),
                 "FORGEL_CODE_HOME": str(self.home / "session"),
                 "LIVE_STUB_STATE": str(self.state_file),
                 "LIVE_STUB_OPEN": str(self.open_marker),
             }
         )
+        self.daemon.env = dict(os.environ)
 
     def restore(self, saved: dict) -> None:
         os.environ.clear()
@@ -367,8 +371,10 @@ class LiveCase(unittest.TestCase):
     def open(self, project: str = "acme", read: bool = True):
         if project is not None:
             os.environ["LIVE_STUB_PROJECT"] = project
+            self.daemon.env["LIVE_STUB_PROJECT"] = project
         else:
             os.environ.pop("LIVE_STUB_PROJECT", None)
+            self.daemon.env.pop("LIVE_STUB_PROJECT", None)
         self.screen = Screen(*self.size)
         self.session = interactive.InteractiveSession(
             Engine(str(self.engine_path)),
@@ -377,6 +383,7 @@ class LiveCase(unittest.TestCase):
             self.screen,
             terminal=Terminal(self.screen, self.screen, size=self.size),
         )
+        self.addCleanup(close_session, self.session)
         self.session.resolve_active_project()
         if read:
             self.session.refresh()
@@ -747,15 +754,18 @@ class CapturedStreamTest(unittest.TestCase):
         saved = dict(os.environ)
         self.addCleanup(self.restore, saved)
         os.environ.clear()
+        daemon = start_daemon(self, home / "engine-home")
         os.environ.update(
             {
                 "NO_COLOR": "1",
+                "FORGEL_HOME": str(daemon.home),
                 "FORGEL_CODE_HOME": str(home / "session"),
                 "LIVE_STUB_STATE": str(home / "live.json"),
                 "LIVE_STUB_OPEN": str(home / "open"),
                 "LIVE_STUB_PROJECT": "acme",
             }
         )
+        daemon.env = dict(os.environ)
         out = io.StringIO()
         session = interactive.InteractiveSession(
             Engine(str(engine_path)),

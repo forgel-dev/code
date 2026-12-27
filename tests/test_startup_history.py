@@ -48,6 +48,7 @@ from forgel_code.screen import (  # noqa: E402
     ScreenPainter,
 )
 from tests.display import Display  # noqa: E402
+from tests.fake_daemon import start_daemon, startup_handler  # noqa: E402
 
 PROMPT = interactive.PROMPT
 
@@ -426,6 +427,9 @@ class RealTerminalStartupCase(unittest.TestCase):
         self.workspace = (self.home / "workspace").resolve()
         self.workspace.mkdir()
         self.engine = self.write_engine()
+        self.daemon = start_daemon(
+            self, self.home / "engine-home", handler=startup_handler
+        )
         self.session_home = self.home / "session"
         self.transcript = Transcript(
             self.session_home / "conversations", str(self.workspace)
@@ -496,6 +500,7 @@ class RealTerminalStartupCase(unittest.TestCase):
             "FORGEL_ENGINE": str(self.engine),
             "FORGEL_CODE_NO_DAEMON": "1",
             "FORGEL_CODE_HOME": str(self.session_home),
+            "FORGEL_HOME": str(self.daemon.home),
         }
         env.update(extra)
         return env
@@ -534,6 +539,8 @@ class RealTerminalStartupCase(unittest.TestCase):
     def test_long_history_opens_bounded_on_a_real_terminal(self) -> None:
         before = self.transcript.path.read_bytes()
         answer = "\n".join("live line %02d" % index for index in range(30))
+        self.daemon.env["STARTUP_STUB_ANSWER"] = answer
+        self.addCleanup(self.daemon.env.pop, "STARTUP_STUB_ANSWER", None)
         process, master = self.start(
             self.environment(STARTUP_STUB_ANSWER=answer)
         )

@@ -325,8 +325,11 @@ class ServedSourceTest(AcquisitionCase):
         asked = _run([str(self.launcher), "status", "--json"], self.base, self.env)
         self.assertNotEqual(asked.returncode, 127, asked.stderr)
         self.assertNotIn("could not be started", asked.stderr)
-        self.assertIn(str(self.engine_path), asked.stderr)
-        self.assertIn("unsupported_command", asked.stderr)
+        self.assertNotIn("requires engine version", asked.stderr)
+        # The installed client confirmed the engine this run placed; its client
+        # operation then reaches the daemon channel, which is not configured in
+        # this isolated installer environment.
+        self.assertIn("the Forgel daemon is unavailable", asked.stderr)
 
     def test_installer_receives_the_engine_published_inputs(self) -> None:
         self.publish_tree()

@@ -34,6 +34,7 @@ from forgel_code import (  # noqa: E402
 from forgel_code.engine import Engine  # noqa: E402
 from forgel_code.keys import Key  # noqa: E402
 from forgel_code.session import Session  # noqa: E402
+from tests.fake_daemon import close_session, start_daemon  # noqa: E402
 
 STUB = Path(__file__).resolve().parent / "stream_engine.py"
 
@@ -103,6 +104,7 @@ class MinimumCase(unittest.TestCase):
         self.say_log = self.home / "say.log"
         self.answer_log = self.home / "answer.log"
         self.script_path = self.home / "script.json"
+        self.daemon = start_daemon(self, self.home / "engine-home")
         self.env = dict(os.environ)
         self.env.update(
             {
@@ -112,8 +114,10 @@ class MinimumCase(unittest.TestCase):
                 "STREAM_ANSWER_LOG": str(self.answer_log),
                 "FORGEL_CODE_HOME": str(self.home / "config"),
                 "FORGEL_ENGINE": str(self.engine_path),
+                "FORGEL_HOME": str(self.daemon.home),
             }
         )
+        self.daemon.env = self.env
         self.previous = None
 
     def _launcher(self) -> Path:
@@ -138,20 +142,23 @@ class MinimumCase(unittest.TestCase):
 
     def use_env(self) -> None:
         """Apply the environment of this case, keeping the one it replaces."""
-        self.previous = dict(os.environ)
+        if self.previous is None:
+            self.previous = dict(os.environ)
         os.environ.clear()
         os.environ.update(self.env)
 
     def session(self):
         self.use_env()
         self.out = RecordingOutput()
-        return interactive.InteractiveSession(
+        session = interactive.InteractiveSession(
             Engine(str(self.engine_path)),
             Session(self.home / "config" / "session.json"),
             self.out,
             io.StringIO(""),
             size=(80, 24),
         )
+        self.addCleanup(close_session, session)
+        return session
 
     def output(self) -> str:
         return self.out.getvalue()

@@ -29,6 +29,7 @@ from forgel_code import interactive, screen, stream  # noqa: E402
 from forgel_code.engine import Engine  # noqa: E402
 from forgel_code.keys import Key  # noqa: E402
 from forgel_code.session import Session  # noqa: E402
+from tests.fake_daemon import close_session, start_daemon  # noqa: E402
 
 STUB = Path(__file__).resolve().parent / "stream_engine.py"
 
@@ -276,6 +277,7 @@ class StreamCase(unittest.TestCase):
         self.say_log = self.home / "say.log"
         self.answer_log = self.home / "answer.log"
         self.script_path = self.home / "script.json"
+        self.daemon = start_daemon(self, self.home / "engine-home")
         self.env = dict(os.environ)
         self.env.update(
             {
@@ -284,8 +286,10 @@ class StreamCase(unittest.TestCase):
                 "STREAM_ANSWER_LOG": str(self.answer_log),
                 "FORGEL_CODE_HOME": str(self.home / "config"),
                 "FORGEL_ENGINE": str(self.engine_path),
+                "FORGEL_HOME": str(self.daemon.home),
             }
         )
+        self.daemon.env = self.env
         self.previous = None
 
     def _launcher(self) -> Path:
@@ -309,17 +313,20 @@ class StreamCase(unittest.TestCase):
         self.script_path.write_text(json.dumps(steps), encoding="utf-8")
 
     def session(self, inp: str = ""):
-        self.previous = dict(os.environ)
+        if self.previous is None:
+            self.previous = dict(os.environ)
         os.environ.clear()
         os.environ.update(self.env)
         self.out = RecordingOutput()
-        return interactive.InteractiveSession(
+        session = interactive.InteractiveSession(
             Engine(str(self.engine_path)),
             Session(self.home / "config" / "session.json"),
             self.out,
             io.StringIO(inp),
             size=(80, 24),
         )
+        self.addCleanup(close_session, session)
+        return session
 
     def output(self) -> str:
         return self.out.getvalue()
@@ -726,10 +733,7 @@ class ScriptedRunTest(unittest.TestCase):
                 "if argv[:1] == ['version']:\n"
                 "    print(json.dumps({'ok': True, 'version': '0.1.1'}))\n"
                 "    raise SystemExit(0)\n"
-                "print(json.dumps({'kind': 'proposal', 'id': 'p-1', 'files':\n"
-                "    [{'file': 'a.py', 'added': ['a'], 'removed': ['b']}]}))\n"
-                "sys.stdin.readline()\n"
-                "print(json.dumps({'ok': True, 'reply': 'nothing was applied'}))\n",
+                "print(json.dumps({'ok': True}))\n",
                 encoding="utf-8",
             )
             launcher = home / "forgel"
@@ -741,9 +745,28 @@ class ScriptedRunTest(unittest.TestCase):
             launcher.chmod(
                 launcher.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
             )
+
+            def handler(request):
+                if request.name != "say":
+                    return False
+                request.output(
+                    {
+                        "kind": "proposal",
+                        "id": "p-1",
+                        "files": [{"file": "a.py", "added": ["a"], "removed": ["b"]}],
+                    }
+                )
+                if request.answerable:
+                    request.need_input()
+                    request.read_input()
+                request.result({"ok": True, "reply": "nothing was applied"})
+                return True
+
+            daemon = start_daemon(self, home / "engine-home", handler=handler)
             env = dict(os.environ)
             env["FORGEL_ENGINE"] = str(launcher)
             env["FORGEL_CODE_HOME"] = str(home / "config")
+            env["FORGEL_HOME"] = str(daemon.home)
 
             completed = subprocess.run(
                 [sys.executable, "-m", "forgel_code", "say", "change the file"],

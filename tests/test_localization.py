@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT))
 from forgel_code import interactive  # noqa: E402
 from forgel_code.engine import Engine  # noqa: E402
 from forgel_code.session import Session  # noqa: E402
+from tests.fake_daemon import start_daemon  # noqa: E402
 
 # The stand-in engine of the client: one JSON object per call, and every argv
 # appended to ``SESSION_STUB_LOG``. ``SESSION_STUB_ECHO`` makes ``say`` answer
@@ -150,16 +151,19 @@ class LocalizationCase(unittest.TestCase):
         self.engine_path = _write_engine(self.bin_dir)
         self.log = self.home / "argv.log"
         self.store = Session(self.home / "session" / "session.json")
+        self.daemon = start_daemon(self, self.home / "engine-home")
         self.env = dict(os.environ)
         self.env["SESSION_STUB_PAYLOAD"] = json.dumps(STATE)
         self.env["SESSION_STUB_LOG"] = str(self.log)
         self.env["FORGEL_CODE_HOME"] = str(self.home / "session")
+        self.env["FORGEL_HOME"] = str(self.daemon.home)
         for name in (
             "SESSION_STUB_ECHO",
             "SESSION_STUB_FAIL_SAY",
             "SESSION_STUB_REJECT_USE",
         ):
             self.env.pop(name, None)
+        self.daemon.env = self.env
 
     def run_session(self, lines):
         old = dict(os.environ)

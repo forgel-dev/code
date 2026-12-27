@@ -18,44 +18,29 @@ sys.path.insert(0, str(ROOT))
 from forgel_code import interactive  # noqa: E402
 from forgel_code.engine import Engine  # noqa: E402
 from forgel_code.session import Session  # noqa: E402
+from tests.fake_daemon import response_handler, start_daemon  # noqa: E402
 
 JOINED = ("mot_de_passe", "mot-de-passe", "MOT_DE_PASSE", "Mot-De-Passe")
 
-# An engine whose reply and whose retained task title carry a joined label.
-REPLY_ENGINE = textwrap.dedent(
-    """\
-    import json
-    import sys
+# A daemon whose reply and whose retained task title carry a joined label.
+REPLY = {
+    "*": {"ok": True, "release": {"version": "0.1.1", "state": "open"}},
+    "say": {
+        "ok": True,
+        "reply": "mot-de-passe: hunter2 et mot_de_passe=abc123",
+    },
+    "tasks": {
+        "ok": True,
+        "tasks": [
+            {"id": "t-1", "state": "ready", "title": "mot_de_passe : swordfish"}
+        ],
+    },
+}
 
-    command = sys.argv[1] if len(sys.argv) > 1 else ""
-    if command == "say":
-        payload = {
-            "ok": True,
-            "reply": "mot-de-passe: hunter2 et mot_de_passe=abc123",
-        }
-    elif command == "tasks":
-        payload = {
-            "ok": True,
-            "tasks": [
-                {"id": "t-1", "state": "ready", "title": "mot_de_passe : swordfish"}
-            ],
-        }
-    else:
-        payload = {"ok": True, "release": {"version": "0.1.1", "state": "open"}}
-    sys.stdout.write(json.dumps(payload) + chr(10))
-    sys.stdout.flush()
-    """
-)
-
-# An engine that fails with a joined French password label.
-ERROR_ENGINE = textwrap.dedent(
-    """\
-    import sys
-
-    sys.stderr.write("\u00e9chec: mot-de-passe: hunter2" + chr(10))
-    sys.exit(1)
-    """
-)
+# A daemon that fails with a joined French password label.
+ERROR = {
+    "*": {"__error__": ("operation_failed", "\u00e9chec: mot-de-passe: hunter2")}
+}
 
 
 class JoinedFrenchLabelTest(unittest.TestCase):
@@ -146,21 +131,6 @@ class JoinedFrenchLabelTest(unittest.TestCase):
                 self.assertEqual(interactive.redact(once), once)
 
 
-def _launcher(directory: Path, script: str, name: str) -> Path:
-    stub = directory / (name + ".py")
-    stub.write_text(script, encoding="utf-8")
-    launcher = directory / (name + "-forgel")
-    launcher.write_text(
-        '#!/bin/sh\nexec %s %s "$@"\n'
-        % (shlex.quote(sys.executable), shlex.quote(str(stub))),
-        encoding="utf-8",
-    )
-    launcher.chmod(
-        launcher.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
-    )
-    return launcher
-
-
 class JoinedFrenchRetentionTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
@@ -168,18 +138,20 @@ class JoinedFrenchRetentionTest(unittest.TestCase):
         self.home = Path(self.tmp.name)
         self.out = io.StringIO()
 
-    def open_session(self, script: str, name: str) -> interactive.InteractiveSession:
-        launcher = _launcher(self.home, script, name)
+    def open_session(self, responses) -> interactive.InteractiveSession:
+        start_daemon(
+            self, self.home / "engine-home", handler=response_handler(responses)
+        )
         self.out = io.StringIO()
         return interactive.InteractiveSession(
-            Engine(str(launcher)),
+            Engine(str(self.home / "forgel")),
             Session(self.home / "session" / "session.json"),
             self.out,
             io.StringIO(""),
         )
 
     def test_a_joined_reply_is_masked_before_display(self) -> None:
-        session = self.open_session(REPLY_ENGINE, "joined_reply")
+        session = self.open_session(REPLY)
         session.speak("bonjour")
         text = self.out.getvalue()
         self.assertNotIn("hunter2", text)
@@ -188,7 +160,7 @@ class JoinedFrenchRetentionTest(unittest.TestCase):
         self.assertIn("mot_de_passe=[redacted]", text)
 
     def test_the_joined_state_is_retained_masked(self) -> None:
-        session = self.open_session(REPLY_ENGINE, "joined_state")
+        session = self.open_session(REPLY)
         session.refresh()
 
         self.assertIsNotNone(session.last_state)
@@ -198,7 +170,7 @@ class JoinedFrenchRetentionTest(unittest.TestCase):
         self.assertEqual(interactive.redact(session.last_state), session.last_state)
 
     def test_a_joined_error_is_masked_before_display_and_retention(self) -> None:
-        session = self.open_session(ERROR_ENGINE, "joined_error")
+        session = self.open_session(ERROR)
         session.refresh()
 
         self.assertIsNotNone(session.state_failure)

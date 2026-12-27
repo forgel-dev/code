@@ -1,13 +1,13 @@
 """The interactive session of Forgel Code.
 
-The owner writes sentences. The client turns one sentence into at most one of
-the engine's own commands, shows what the engine answered, and reads the task
-and release state from the engine when the session opens, while one of its
-requests runs and after every request, so what a request produced is shown with
-it. The questions the engine waits for, and the daemon's report with no project
-set, are read while the owner waits as well, so both reach the owner without a
-request of their own. It never calls a model, never reads a project and never
-runs a check.
+The owner writes sentences. The client hands one sentence to the daemon over
+its published API through the client library, shows what the daemon answered,
+and reads the task and release state from the daemon when the session opens,
+while one of its requests runs and after every request, so what a request
+produced is shown with it. The questions the daemon waits for, and its report
+with no project set, are read while the owner waits as well, so both reach the
+owner without a request of their own. It never calls a model, never reads a
+project and never runs a check.
 
 The session speaks the owner's language: its own wording exists in English,
 Russian, French and Spanish, and the owner's sentence reaches the engine
@@ -23,6 +23,7 @@ import time
 from typing import Any, Dict, List, Optional, Sequence, TextIO, Tuple
 
 from . import __version__, commands, compat, markup, slash, stream
+from .daemon import Daemon
 from .editor import Composer
 from .engine import Engine, EngineError
 from .keys import Key, KeyDecoder, as_pasted
@@ -76,6 +77,40 @@ LOGO = (
 COMPACT_LOGO = "FORGEL CODE"
 PRODUCT_NAME = "Forgel Code"
 ENGINE_VERSION_UNAVAILABLE = "Engine version unavailable"
+
+# Failure codes that only repeat that an operation failed; the owner reads the
+# message itself instead of the envelope's internal code.
+GENERIC_FAILURE_CODES = frozenset(
+    ["operation_failed", "operation_error", "malformed_reply"]
+)
+
+
+def failure_statement(exc: EngineError) -> str:
+    """The readable statement of a failed request: what failed, not its envelope."""
+    message = exc.message
+    if message.startswith("the Forgel daemon is unavailable"):
+        return message
+    payload = exc.payload if isinstance(exc.payload, dict) else {}
+    error = payload.get("error")
+    detail = payload.get("message")
+    code = payload.get("code")
+    if not isinstance(detail, str) or not detail.strip():
+        if isinstance(error, dict):
+            detail = error.get("message")
+            code = code or error.get("code")
+        elif isinstance(error, str):
+            detail = error
+    text = detail.strip() if isinstance(detail, str) else ""
+    if not text:
+        return message
+    code_text = str(code).strip() if code else ""
+    if (
+        code_text
+        and code_text not in GENERIC_FAILURE_CODES
+        and code_text not in text
+    ):
+        return "%s: %s" % (code_text, text)
+    return text
 
 
 # How a request states the turns that came before the message being sent. The
@@ -3346,8 +3381,10 @@ class InteractiveSession:
         terminal: Optional[Terminal] = None,
         size: Optional[Tuple[int, int]] = None,
         place: Optional[str] = None,
+        daemon: Optional[Daemon] = None,
     ) -> None:
         self.engine = engine
+        self.daemon = daemon if daemon is not None else Daemon(engine)
         self.store = store
         self.out = out
         self.input = inp
@@ -3748,7 +3785,7 @@ class InteractiveSession:
         """
         if self.stopped or not self.engine_ready:
             return
-        resolution = resolve_project(self.engine, self.place)
+        resolution = resolve_project(self.daemon, self.place)
         self.project = resolution.project
         self.origin = resolution.origin
         self.folder_failure = resolution.folder_failure
@@ -3775,7 +3812,7 @@ class InteractiveSession:
             "\n".join(
                 [
                     _message("failure", self.lang),
-                    _message("engine_quote", self.lang) % exc.message,
+                    _message("engine_quote", self.lang) % failure_statement(exc),
                     _message("next_step", self.lang),
                 ]
             ),
@@ -4405,7 +4442,7 @@ class InteractiveSession:
             return False
         if not self.confirm_engine():
             return False
-        argv = commands.build(
+        operation, params = commands.request(
             "answer",
             project=self.question_project(question),
             question=identifier,
@@ -4413,7 +4450,7 @@ class InteractiveSession:
             text=text,
         )
         try:
-            payload = self.engine_read(argv)
+            payload = self.daemon_read(operation, params)
         except EngineError:
             return False
         return payload.get("ok") is not False
@@ -4620,31 +4657,35 @@ class InteractiveSession:
         return True
 
     def call(
-        self, argv: Sequence[str], quiet: bool = False
+        self,
+        operation: str,
+        params: Optional[Dict[str, Any]] = None,
+        quiet: bool = False,
     ) -> Optional[Dict[str, Any]]:
-        """One engine command; a failure is shown and the session continues."""
+        """One daemon operation; a failure is shown and the session continues."""
         if self.stopped or not self.confirm_engine():
             return None
         try:
-            return self.engine_read(argv)
+            return self.daemon_read(operation, params)
         except EngineError as exc:
             if not quiet:
                 self.show_failure(exc)
             return None
 
-    def engine_read(self, argv: Sequence[str]) -> Dict[str, Any]:
-        """Run one short engine command without overlapping another one.
+    def daemon_read(
+        self, operation: str, params: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
+        """Run one short daemon operation without overlapping another one.
 
-        A read made beside the input and an answer the owner gives are separate
-        processes of one engine whose own session they share, so they reach it
-        one after the other and neither acts on what the other is half done
-        with.
+        A read made beside the input and an answer the owner gives share the
+        daemon's session, so they reach it one after the other and neither acts
+        on what the other is half done with.
         """
         with self.engine_lock:
-            return self.engine.run(argv)
+            return self.daemon.call(operation, params)
 
-    def command(self, name: str, **options: Any) -> List[str]:
-        return commands.build(name, self.project, **options)
+    def command(self, name: str, **options: Any) -> Tuple[str, Dict[str, Any]]:
+        return commands.request(name, self.project, **options)
 
     # -- state ----------------------------------------------------------
 
@@ -4674,8 +4715,8 @@ class InteractiveSession:
             daemon_work = None
             daemon_projects = None
             if self.project:
-                tasks = self.engine_read(self.command("tasks"))
-                status = self.engine_read(self.command("status"))
+                tasks = self.daemon_read("tasks", {"project": self.project})
+                status = self.daemon_read("status", {"project": self.project})
                 self.forget_daemon_messages()
             else:
                 # With no project set the daemon reports every project it
@@ -4706,8 +4747,8 @@ class InteractiveSession:
                     tasks, status = None, None
                 else:
                     try:
-                        tasks = self.engine_read(self.command("tasks"))
-                        status = self.engine_read(self.command("status"))
+                        tasks = self.daemon_read("tasks", {"project": self.project})
+                        status = self.daemon_read("status", {"project": self.project})
                     except EngineError:
                         if not reports:
                             raise
@@ -4778,7 +4819,7 @@ class InteractiveSession:
         nothing.
         """
         try:
-            return self.engine_read(["session"])
+            return self.daemon_read("session")
         except EngineError:
             return None
 
@@ -4824,7 +4865,7 @@ class InteractiveSession:
         showed.
         """
         try:
-            listing = self.engine_read(["projects"])
+            listing = self.daemon_read("projects")
         except EngineError:
             return None
         questions = self.collect_questions(listing, project_key(listing))
@@ -4906,14 +4947,14 @@ class InteractiveSession:
         project without work rather than giving it a state that is not its own.
         """
         try:
-            tasks = self.engine_read(commands.build("tasks", key))
+            tasks = self.daemon_read("tasks", {"project": key})
         except EngineError:
             return None
         entries = task_entries(tasks)
         self.report_activity(self.observe_tasks(entries, key))
         stage = self.project_stages.get(key)
         try:
-            status = self.engine_read(commands.build("status", key))
+            status = self.daemon_read("status", {"project": key})
         except EngineError:
             status = None
         if status is not None:
@@ -4956,7 +4997,7 @@ class InteractiveSession:
         read that fails gives nothing, so the work area is left as it stands.
         """
         try:
-            listing = self.engine_read(["projects"])
+            listing = self.daemon_read("projects")
         except EngineError:
             return None
         self.remember_daemon_listing(
@@ -5020,7 +5061,7 @@ class InteractiveSession:
         already moved past.
         """
         try:
-            listing = self.engine_read(["projects"])
+            listing = self.daemon_read("projects")
         except EngineError:
             return None
         return listing.get("text") or "", list(listing.get("projects") or [])
@@ -5304,8 +5345,8 @@ class InteractiveSession:
             return self.update_section()
         try:
             with self.state_lock:
-                tasks = self.engine_read(self.command("tasks"))
-                status = self.engine_read(self.command("status"))
+                tasks = self.daemon_read("tasks", {"project": self.project})
+                status = self.daemon_read("status", {"project": self.project})
         except EngineError:
             return False
         entries = task_entries(tasks)
@@ -5354,8 +5395,8 @@ class InteractiveSession:
             self.paint()
             return
         try:
-            tasks = self.engine_read(self.command("tasks"))
-            status = self.engine_read(self.command("status"))
+            tasks = self.daemon_read("tasks", {"project": self.project})
+            status = self.daemon_read("status", {"project": self.project})
         except EngineError:
             return
         entries = task_entries(tasks)
@@ -5395,7 +5436,7 @@ class InteractiveSession:
         try:
             snapshot = self.read_work()
         except EngineError as exc:
-            failure = redact(exc.message)
+            failure = redact(failure_statement(exc))
             repeated = failure == self.state_failure
             # A quiet read states nothing and keeps the stated failure as it
             # is: only a message the owner was shown counts as repeated.
@@ -5901,9 +5942,11 @@ class InteractiveSession:
         """Read one agent answer event by event, until it ends."""
         if not self.confirm_engine():
             return None
+        operation, params = commands.request("say", self.project, text=text)
         runner = stream.Runner(
-            self.engine,
-            self.command("say", text=text),
+            self.daemon,
+            operation,
+            params,
             self.on_event,
             self.on_finish,
         )
@@ -6037,7 +6080,7 @@ class InteractiveSession:
         return DONE
 
     def switch_project(self, key: str) -> None:
-        payload = self.call(commands.build("use", key=key))
+        payload = self.call("use", {"project": key})
         if payload is None:
             # The engine refused the project: the previous selection stays.
             return
@@ -6105,7 +6148,9 @@ class InteractiveSession:
         """
         if name == "tasks":
             return self.open_task_list()
-        payload = self.call(commands.forward(name, self.project))
+        payload = self.call(
+            "command", {"argv": commands.forward(name, self.project)}
+        )
         if payload is None:
             return False
         text = reply_text(payload)
@@ -6121,12 +6166,12 @@ class InteractiveSession:
         reports. It opens with no task detail expanded, so opening it again
         never brings back a detail the owner closed.
         """
-        payload = self.call(commands.forward("tasks", self.project))
+        payload = self.call("tasks", {"project": self.project})
         if payload is None:
             return False
         release_source: Any = payload if release_marker(payload) is not None else None
         if release_source is None:
-            release_source = self.call(self.command("status"))
+            release_source = self.call("status", {"project": self.project})
         marker = (
             release_marker(release_source)
             if isinstance(release_source, dict)

@@ -32,6 +32,7 @@ from forgel_code.keys import Key  # noqa: E402
 from forgel_code.session import Session  # noqa: E402
 from forgel_code.terminal import Terminal  # noqa: E402
 from tests.display import Display  # noqa: E402
+from tests.fake_daemon import close_session, start_daemon  # noqa: E402
 
 PROMPT = "forgel> "
 
@@ -281,14 +282,17 @@ class SectionCase(unittest.TestCase):
         saved = dict(os.environ)
         self.addCleanup(self.restore, saved)
         os.environ.clear()
+        self.daemon = start_daemon(self, self.home / "engine-home")
         os.environ.update(
             {
                 "NO_COLOR": "1",
+                "FORGEL_HOME": str(self.daemon.home),
                 "FORGEL_CODE_HOME": str(self.home / "session"),
                 "SECTION_STUB_STATE": str(self.state_file),
                 "SECTION_STUB_LOG": str(self.log),
             }
         )
+        self.daemon.env = dict(os.environ)
         self.set_state(state([]))
 
     def restore(self, saved: dict) -> None:
@@ -309,8 +313,10 @@ class SectionCase(unittest.TestCase):
         """Open a session on the terminal and show the state it reads."""
         if project is not None:
             os.environ["SECTION_STUB_PROJECT"] = project
+            self.daemon.env["SECTION_STUB_PROJECT"] = project
         else:
             os.environ.pop("SECTION_STUB_PROJECT", None)
+            self.daemon.env.pop("SECTION_STUB_PROJECT", None)
         if current is not None:
             self.set_state(current)
         self.screen = Screen(*self.size)
@@ -321,6 +327,7 @@ class SectionCase(unittest.TestCase):
             self.screen,
             terminal=Terminal(self.screen, self.screen, size=self.size),
         )
+        self.addCleanup(close_session, self.session)
         self.session.resolve_active_project()
         if read:
             self.session.refresh()
@@ -908,6 +915,7 @@ class OpeningScreenTest(SectionCase):
         self,
     ) -> None:
         os.environ["SECTION_STUB_PROJECT"] = "acme"
+        self.daemon.env["SECTION_STUB_PROJECT"] = "acme"
         self.set_state(
             state([{"id": "t-1", "state": "running", "title": "the work"}])
         )

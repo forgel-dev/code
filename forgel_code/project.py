@@ -2,10 +2,10 @@
 
 The active project comes from the startup folder alone: the project whose
 attached repository contains that folder, at the repository root or anywhere
-below it, which is the answer the engine reports for that folder. A place the
-client was never used in resolves the same way as one it was used in, and a
-project selected earlier never decides it. The project the engine is working on
-is never the client's project, neither at start nor later.
+below it, which is the answer the daemon reports for that folder through its
+published API. A place the client was never used in resolves the same way as one
+it was used in, and a project selected earlier never decides it. The project the
+daemon is working on is never the client's project, neither at start nor later.
 
 Three outcomes are possible and they are kept apart: a project derived from the
 folder, no project at all when no attached repository contains the folder, and a
@@ -18,7 +18,7 @@ from __future__ import annotations
 import os
 from typing import Any, NamedTuple, Optional, Tuple
 
-from .engine import Engine, EngineError
+from .engine import EngineError
 
 # How the session's project was determined. ``SELECTION`` is the owner's own
 # switch during the session, which only that session keeps.
@@ -29,7 +29,7 @@ NONE = "none"
 # The startup folder could not be consulted, so no project could be determined.
 UNKNOWN = "unknown"
 
-# The fields of the project object an engine answer may use to name it.
+# The fields of the project object a daemon answer may use to name it.
 PROJECT_FIELDS = ("id", "key", "name")
 
 
@@ -44,7 +44,7 @@ class Resolution(NamedTuple):
 
 
 def project_names(answer: Any) -> Tuple[str, ...]:
-    """The names an engine answer gives the project it names, key first.
+    """The names a daemon answer gives the project it names, key first.
 
     An answer may name the project as a string or as an object carrying a key
     and a name; both name the same project, so every name it gives is kept for
@@ -66,22 +66,22 @@ def project_names(answer: Any) -> Tuple[str, ...]:
 
 
 def project_key(answer: Any) -> Optional[str]:
-    """The project an engine answer names, or ``None`` when it names none."""
+    """The project a daemon answer names, or ``None`` when it names none."""
     names = project_names(answer)
     return names[0] if names else None
 
 
-def resolve(engine: Engine, place: str) -> Resolution:
+def resolve(daemon: Any, place: str) -> Resolution:
     """The project of the session that starts in ``place``.
 
-    The engine is asked which project owns the startup folder, and its answer
+    The daemon is asked which project owns the startup folder, and its answer
     depends only on the repositories attached to projects. A folder that no
     attached repository contains leaves the session with no project at all, and
     a folder that cannot be consulted leaves the project undetermined: neither
-    is filled in from the project the engine is working on.
+    is filled in from the project the daemon is working on.
     """
     try:
-        answer = engine.run(["project-for", os.path.abspath(place)])
+        answer = daemon.call("project-for", {"folder": os.path.abspath(place)})
     except EngineError as exc:
         return Resolution(None, UNKNOWN, exc.message)
     found = project_key(answer)

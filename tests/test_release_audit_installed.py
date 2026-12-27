@@ -55,6 +55,7 @@ from tests.test_install import (
     _run,
     _source_version,
 )
+from tests.fake_daemon import start_daemon  # noqa: E402
 from tests.test_install_engine import EngineCase
 
 # Settings that would route an installation's network calls away from the
@@ -165,6 +166,8 @@ class InstalledCase(EngineCase):
         self.elsewhere = self.base / "unrelated"
         self.elsewhere.mkdir()
         self.env["FORGEL_AUDIT_LOG"] = str(self.home / "audit-engine.log")
+        self.daemon = start_daemon(self, self.home / "engine-home")
+        self.env["FORGEL_HOME"] = str(self.daemon.home)
 
     def installed(self):
         """Run the real installer and require a supported end state."""
@@ -640,9 +643,23 @@ class CapabilityNoticeTest(InstalledCase):
 
     def session(self, engine: Path, lines) -> str:
         """Hold one session against ``engine`` and return what it showed."""
+        def handler(request):
+            if request.name == "say":
+                request.error(
+                    "capability_unavailable",
+                    "plain-language requests are unavailable: no model is "
+                    "configured; run `forgel model set` to configure one",
+                )
+                return True
+            return False
+
+        daemon = start_daemon(
+            self, self.base / "capability-engine-home", handler=handler
+        )
         previous = dict(os.environ)
         os.environ.clear()
         os.environ.update(self.terminal_environment())
+        os.environ["FORGEL_HOME"] = str(daemon.home)
         self.clear_engine_calls()
         out = io.StringIO()
         try:
@@ -655,6 +672,7 @@ class CapabilityNoticeTest(InstalledCase):
         finally:
             os.environ.clear()
             os.environ.update(previous)
+        self.capability_daemon = daemon
         self.assertEqual(code, 0, out.getvalue())
         return out.getvalue()
 
@@ -673,12 +691,16 @@ class CapabilityNoticeTest(InstalledCase):
         # or too old, and the session did not end on the unanswered request.
         self.assertNotIn("requires engine version", text)
         self.assertNotIn("could not be started", text)
-        said = [call for call in self.engine_calls() if call[:1] == ["say"]]
+        said = [
+            request
+            for request in self.capability_daemon.requests
+            if request["operation"] == "say"
+        ]
         self.assertEqual(len(said), 2, "the later message did not reach the engine")
         self.assertEqual(
-            said[0][:3], ["say", "--text", "what does the entry point do"]
+            said[0]["params"]["text"], "what does the entry point do"
         )
-        self.assertTrue(said[1][2].startswith("and what about the tests"))
+        self.assertTrue(said[1]["params"]["text"].startswith("and what about the tests"))
 
 
 class OutsideSourcesTest(InstalledCase):
@@ -733,6 +755,7 @@ class CompatibleEngineTest(InstalledCase):
     def start_session_against(self, engine_version: str):
         self.installed()
         engine = self.engine_answering(_report(engine_version))
+        self.daemon.requests.clear()
         completed = self.run_installed("session", env=self.with_engine(engine))
         return engine, completed
 
@@ -740,8 +763,13 @@ class CompatibleEngineTest(InstalledCase):
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertEqual(
             self.engine_calls(),
-            [["version", "--json"], ["session", "--json"]],
+            [["version", "--json"]],
             "the confirmation did not precede the session work",
+        )
+        self.assertEqual(
+            [request["operation"] for request in self.daemon.requests],
+            ["session"],
+            "the session work did not reach the daemon",
         )
         self.assertIn("command: session", completed.stdout)
         self.assertNotIn("install.sh", completed.stderr)

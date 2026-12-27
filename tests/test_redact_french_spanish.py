@@ -19,100 +19,51 @@ sys.path.insert(0, str(ROOT))
 from forgel_code import interactive  # noqa: E402
 from forgel_code.engine import Engine  # noqa: E402
 from forgel_code.session import Session  # noqa: E402
+from tests.fake_daemon import response_handler, start_daemon  # noqa: E402
 
-# An engine whose reply labels secrets in French.
-FRENCH_REPLY_ENGINE = textwrap.dedent(
-    """\
-    import json
-    import sys
+# A daemon whose reply labels secrets in French.
+FRENCH_REPLY = {
+    "*": {"ok": True, "reply": "mot de passe : hunter2 et clé : abc123"}
+}
 
-    payload = {
+# A daemon whose reply labels secrets in Spanish.
+SPANISH_REPLY = {
+    "*": {"ok": True, "reply": "contraseña: hunter2 y clave: abc123"}
+}
+
+# A daemon whose retained task title carries a French and a Spanish value.
+STATE = {
+    "*": {"ok": True, "release": {"version": "0.1.1", "state": "open"}},
+    "tasks": {
         "ok": True,
-        "reply": "mot de passe : hunter2 et clé : abc123",
-    }
-    sys.stdout.write(json.dumps(payload) + chr(10))
-    sys.stdout.flush()
-    """
-)
+        "tasks": [
+            {
+                "id": "t-1",
+                "state": "ready",
+                "title": "définir mot de passe : hunter2",
+            },
+            {
+                "id": "t-2",
+                "state": "ready",
+                "title": "definir contraseña=abc123",
+            },
+        ],
+    },
+}
 
-# An engine whose reply labels secrets in Spanish.
-SPANISH_REPLY_ENGINE = textwrap.dedent(
-    """\
-    import json
-    import sys
-
-    payload = {
-        "ok": True,
-        "reply": "contraseña: hunter2 y clave: abc123",
-    }
-    sys.stdout.write(json.dumps(payload) + chr(10))
-    sys.stdout.flush()
-    """
-)
-
-# An engine whose retained task title carries a French and a Spanish value.
-STATE_ENGINE = textwrap.dedent(
-    """\
-    import json
-    import sys
-
-    command = sys.argv[1] if len(sys.argv) > 1 else ""
-    if command == "tasks":
-        payload = {
-            "ok": True,
-            "tasks": [
-                {
-                    "id": "t-1",
-                    "state": "ready",
-                    "title": "définir mot de passe : hunter2",
-                },
-                {
-                    "id": "t-2",
-                    "state": "ready",
-                    "title": "definir contraseña=abc123",
-                },
-            ],
-        }
-    else:
-        payload = {"ok": True, "release": {"version": "0.1.1", "state": "open"}}
-    sys.stdout.write(json.dumps(payload) + chr(10))
-    sys.stdout.flush()
-    """
-)
-
-# An engine that fails with French and then Spanish key material.
-FRENCH_ERROR_ENGINE = textwrap.dedent(
-    """\
-    import sys
-
-    sys.stderr.write("échec: mot de passe: hunter2" + chr(10))
-    sys.exit(1)
-    """
-)
-
-SPANISH_ERROR_ENGINE = textwrap.dedent(
-    """\
-    import sys
-
-    sys.stderr.write("fallo: contraseña: hunter2" + chr(10))
-    sys.exit(1)
-    """
-)
+# Daemons that fail with French and then Spanish key material.
+FRENCH_ERROR = {
+    "*": {"__error__": ("operation_failed", "échec: mot de passe: hunter2")}
+}
+SPANISH_ERROR = {
+    "*": {"__error__": ("operation_failed", "fallo: contraseña: hunter2")}
+}
 
 
-def _launcher(directory: Path, script: str, name: str) -> Path:
-    stub = directory / (name + ".py")
-    stub.write_text(script, encoding="utf-8")
-    launcher = directory / (name + "-forgel")
-    launcher.write_text(
-        '#!/bin/sh\nexec %s %s "$@"\n'
-        % (shlex.quote(sys.executable), shlex.quote(str(stub))),
-        encoding="utf-8",
+def _daemon(testcase, home: Path, responses) -> None:
+    start_daemon(
+        testcase, home / "engine-home", handler=response_handler(responses)
     )
-    launcher.chmod(
-        launcher.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
-    )
-    return launcher
 
 
 class FrenchLabelTest(unittest.TestCase):
@@ -321,18 +272,18 @@ class FrenchAndSpanishSessionTest(unittest.TestCase):
         self.home = Path(self.tmp.name)
         self.out = io.StringIO()
 
-    def open_session(self, script: str, name: str) -> interactive.InteractiveSession:
-        launcher = _launcher(self.home, script, name)
+    def open_session(self, responses) -> interactive.InteractiveSession:
+        _daemon(self, self.home, responses)
         self.out = io.StringIO()
         return interactive.InteractiveSession(
-            Engine(str(launcher)),
+            Engine(str(self.home / "forgel")),
             Session(self.home / "session" / "session.json"),
             self.out,
             io.StringIO(""),
         )
 
     def test_a_french_reply_is_masked_before_display(self) -> None:
-        session = self.open_session(FRENCH_REPLY_ENGINE, "french_reply")
+        session = self.open_session(FRENCH_REPLY)
         session.speak("bonjour")
         text = self.out.getvalue()
         self.assertNotIn("hunter2", text)
@@ -341,7 +292,7 @@ class FrenchAndSpanishSessionTest(unittest.TestCase):
         self.assertIn("clé : [redacted]", text)
 
     def test_a_spanish_reply_is_masked_before_display(self) -> None:
-        session = self.open_session(SPANISH_REPLY_ENGINE, "spanish_reply")
+        session = self.open_session(SPANISH_REPLY)
         session.speak("hola")
         text = self.out.getvalue()
         self.assertNotIn("hunter2", text)
@@ -350,7 +301,7 @@ class FrenchAndSpanishSessionTest(unittest.TestCase):
         self.assertIn("clave: [redacted]", text)
 
     def test_the_french_state_is_retained_masked(self) -> None:
-        session = self.open_session(STATE_ENGINE, "french_state")
+        session = self.open_session(STATE)
         session.lang = "fr"
         session.refresh()
 
@@ -361,7 +312,7 @@ class FrenchAndSpanishSessionTest(unittest.TestCase):
         self.assertEqual(interactive.redact(session.last_state), session.last_state)
 
     def test_the_spanish_state_is_retained_masked(self) -> None:
-        session = self.open_session(STATE_ENGINE, "spanish_state")
+        session = self.open_session(STATE)
         session.lang = "es"
         session.refresh()
 
@@ -372,7 +323,7 @@ class FrenchAndSpanishSessionTest(unittest.TestCase):
         self.assertEqual(interactive.redact(session.last_state), session.last_state)
 
     def test_a_french_error_is_masked_before_display_and_retention(self) -> None:
-        session = self.open_session(FRENCH_ERROR_ENGINE, "french_error")
+        session = self.open_session(FRENCH_ERROR)
         session.refresh()
 
         self.assertIsNotNone(session.state_failure)
@@ -385,7 +336,7 @@ class FrenchAndSpanishSessionTest(unittest.TestCase):
         )
 
     def test_a_spanish_error_is_masked_before_display_and_retention(self) -> None:
-        session = self.open_session(SPANISH_ERROR_ENGINE, "spanish_error")
+        session = self.open_session(SPANISH_ERROR)
         session.refresh()
 
         self.assertIsNotNone(session.state_failure)

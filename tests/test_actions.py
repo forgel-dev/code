@@ -26,6 +26,7 @@ from forgel_code import interactive, screen, stream  # noqa: E402
 from forgel_code.engine import Engine  # noqa: E402
 from forgel_code.keys import Key  # noqa: E402
 from forgel_code.session import Session  # noqa: E402
+from tests.fake_daemon import close_session, start_daemon  # noqa: E402
 
 STUB = Path(__file__).resolve().parent / "stream_engine.py"
 
@@ -297,6 +298,7 @@ class StreamCase(unittest.TestCase):
         self.engine_path = self._launcher()
         self.say_log = self.home / "say.log"
         self.script_path = self.home / "script.json"
+        self.daemon = start_daemon(self, self.home / "engine-home")
         self.env = dict(os.environ)
         self.env.update(
             {
@@ -304,8 +306,10 @@ class StreamCase(unittest.TestCase):
                 "STREAM_SAY_LOG": str(self.say_log),
                 "FORGEL_CODE_HOME": str(self.home / "config"),
                 "FORGEL_ENGINE": str(self.engine_path),
+                "FORGEL_HOME": str(self.daemon.home),
             }
         )
+        self.daemon.env = self.env
         self.previous = None
 
     def _launcher(self) -> Path:
@@ -329,17 +333,20 @@ class StreamCase(unittest.TestCase):
         self.script_path.write_text(json.dumps(steps), encoding="utf-8")
 
     def session(self):
-        self.previous = dict(os.environ)
+        if self.previous is None:
+            self.previous = dict(os.environ)
         os.environ.clear()
         os.environ.update(self.env)
         self.out = RecordingOutput()
-        return interactive.InteractiveSession(
+        session = interactive.InteractiveSession(
             Engine(str(self.engine_path)),
             Session(self.home / "config" / "session.json"),
             self.out,
             io.StringIO(""),
             size=(80, 24),
         )
+        self.addCleanup(close_session, session)
+        return session
 
     def output(self) -> str:
         return self.out.getvalue()

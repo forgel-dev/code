@@ -247,7 +247,7 @@ class PyprojectTest(unittest.TestCase):
         self.assertIn('build-backend = "_build_backend"', text)
         self.assertIn('backend-path = ["."]', text)
         self.assertIn('forgel-code = "forgel_code.cli:main"', text)
-        self.assertIn("dependencies = []", text)
+        self.assertIn('dependencies = ["sdk>=0.1.0"]', text)
 
 
 if __name__ == "__main__":

@@ -189,9 +189,15 @@ class PyprojectExtrasTest(unittest.TestCase):
         for token in ("<", "<=", "==", "~=", ","):
             self.assertNotIn(token, requirement)
 
-    def test_runtime_dependencies_stay_empty(self) -> None:
-        self.assertIn("dependencies = []", self.text)
+    def test_the_only_runtime_dependency_is_the_daemon_client_library(self) -> None:
+        import tomllib
+
+        project = tomllib.loads(self.text)["project"]
+        self.assertEqual(len(project.get("dependencies", [])), 1)
+        requirement = project["dependencies"][0]
+        self.assertRegex(requirement, r"^sdk>=[0-9]")
         backend = _load_backend(ROOT, "forgel_code_extras_empty")
+        self.assertEqual(backend.DEPENDENCIES, project["dependencies"])
         self.assertEqual(backend.EXTRAS, self.extras)
 
     def test_the_backend_does_not_restate_the_requirement(self) -> None:
@@ -218,25 +224,35 @@ class WheelExtrasTest(ExtrasCase):
         metadata = self.wheel_metadata(name)
         declared = _declared_extras()[EXTRA]
         self.assertEqual(
-            _requires_dist(metadata),
+            [line for line in _requires_dist(metadata) if MARKER in line],
             ["%s; %s" % (requirement, MARKER) for requirement in declared],
         )
+
+    def test_wheel_metadata_declares_the_one_runtime_dependency(self) -> None:
+        name = self.backend.build_wheel(str(self.out))
+        metadata = self.wheel_metadata(name)
+        runtime = [
+            line
+            for line in _requires_dist(metadata)
+            if "extra ==" not in line
+        ]
+        self.assertEqual(runtime, ["sdk>=0.1.0"])
 
     def test_wheel_requirement_equals_the_pyproject_requirement(self) -> None:
         name = self.backend.build_wheel(str(self.out))
         metadata = self.wheel_metadata(name)
         declared = _declared_extras()[EXTRA][0]
-        expected = '%s; extra == "%s"' % (declared, EXTRA)
+        expected = '%s; %s' % (declared, MARKER)
         self.assertIn(expected, _requires_dist(metadata))
 
     def test_no_drift_between_pyproject_and_wheel_metadata(self) -> None:
         name = self.backend.build_wheel(str(self.out))
         metadata = self.wheel_metadata(name)
         declared = _declared_extras()[EXTRA]
-        self.assertEqual(
-            sorted(_requires_dist(metadata)),
-            sorted("%s; %s" % (requirement, MARKER) for requirement in declared),
-        )
+        expected = ["sdk>=0.1.0"] + [
+            "%s; %s" % (requirement, MARKER) for requirement in declared
+        ]
+        self.assertEqual(sorted(_requires_dist(metadata)), sorted(expected))
 
     def test_prepared_metadata_matches_the_wheel(self) -> None:
         name = self.backend.build_wheel(str(self.out))
@@ -268,6 +284,7 @@ class SdistExtrasTest(ExtrasCase):
             'Requires-Dist: %s; extra == "%s"' % (declared, EXTRA),
             _header_lines(pkg_info),
         )
+        self.assertIn("Requires-Dist: sdk>=0.1.0", _header_lines(pkg_info))
 
 
 class SingleSourceTest(ExtrasCase):

@@ -162,9 +162,9 @@ class EnterSendTest(ViewCase):
             wait_for(lambda: self.calls() != []),
             "Enter did not run the highlighted suggestion:\n%s" % self.drawn(),
         )
-        forwarded = [entry for entry in self.calls() if entry[:1] != ["version"]]
+        forwarded = [entry for entry in self.calls() if entry[:1] == [offered[1]]]
         self.assertTrue(forwarded, self.calls())
-        self.assertEqual(forwarded[-1][0], offered[1])
+        self.assertEqual(forwarded[-1], [offered[1], "--json"])
         self.assertEqual(self.said(), [])
         self.wait_idle()
 

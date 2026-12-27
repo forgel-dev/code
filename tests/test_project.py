@@ -29,8 +29,10 @@ sys.path.insert(0, str(ROOT))
 
 from forgel_code import interactive, project, screen  # noqa: E402
 from tests.display import Display  # noqa: E402
+from forgel_code.daemon import Daemon  # noqa: E402
 from forgel_code.engine import Engine, EngineError  # noqa: E402
 from forgel_code.session import Session  # noqa: E402
+from tests.fake_daemon import close_session, start_daemon  # noqa: E402
 
 # The stand-in engine speaks the recorded contract: ``project-for <folder>``
 # reports the project whose attached repository contains that folder, ``active``
@@ -213,14 +215,17 @@ class PlaceCase(unittest.TestCase):
         self.place = self.home / "work" / "repo"
         self.place.mkdir(parents=True)
         self.set_state({"tasks": TASKS_OF, "status": {"version": "0.5.0"}})
+        self.daemon = start_daemon(self, self.home / "engine-home")
         self.env = {
             "PATH": os.environ.get("PATH", ""),
             "PLACE_STUB_STATE": str(self.state_file),
             "PLACE_STUB_LOG": str(self.log),
             "FORGEL_CODE_HOME": str(self.home / "session"),
+            "FORGEL_HOME": str(self.daemon.home),
             "FORGEL_CODE_NO_DAEMON": "1",
         }
         self.addCleanup(self.restore_environment)
+        self.daemon.env = self.env
         self.previous = dict(os.environ)
 
     def restore_environment(self) -> None:
@@ -257,6 +262,9 @@ class PlaceCase(unittest.TestCase):
     def engine(self) -> Engine:
         return Engine(str(self.engine_path))
 
+    def channel(self) -> Daemon:
+        return Daemon(self.engine())
+
     def calls(self):
         if not self.log.exists():
             return []
@@ -273,7 +281,8 @@ class PlaceCase(unittest.TestCase):
         os.environ.update(self.env)
         if fail:
             os.environ["PLACE_STUB_FAIL"] = fail
-        return project.resolve(self.engine(), str(place or self.place))
+            self.daemon.env["PLACE_STUB_FAIL"] = fail
+        return project.resolve(self.channel(), str(place or self.place))
 
     def run_session(self, lines=(), place=None):
         os.environ.update(self.env)
@@ -299,6 +308,7 @@ class PlaceCase(unittest.TestCase):
             io.StringIO(""),
             place=str(place or self.place),
         )
+        self.addCleanup(close_session, session)
         session.resolve_active_project()
         return session, out
 
@@ -408,10 +418,12 @@ class ResolutionTest(PlaceCase):
     ) -> None:
         os.environ.update(self.env)
         os.environ["PLACE_STUB_FAIL_PLACE"] = "1"
+        self.daemon.env["PLACE_STUB_FAIL_PLACE"] = "1"
         try:
-            found = project.resolve(self.engine(), str(self.place))
+            found = project.resolve(self.channel(), str(self.place))
         finally:
             os.environ.pop("PLACE_STUB_FAIL_PLACE", None)
+            self.daemon.env.pop("PLACE_STUB_FAIL_PLACE", None)
         self.assertIsNone(found.project)
         self.assertEqual(found.origin, project.UNKNOWN)
         self.assertIn("folder cannot be read", found.folder_failure)
@@ -429,7 +441,7 @@ class ResolutionTest(PlaceCase):
         missing = self.home / "no-such-folder"
         self.clear_calls()
         os.environ.update(self.env)
-        found = project.resolve(self.engine(), str(missing))
+        found = project.resolve(self.channel(), str(missing))
         self.assertIsNone(found.project)
         self.assertEqual(found.origin, project.UNKNOWN)
         self.assertIn("cannot be read", found.folder_failure)
@@ -554,10 +566,12 @@ class ScreenTest(PlaceCase):
 
     def test_a_source_that_cannot_be_asked_is_stated_on_the_screen(self) -> None:
         os.environ["PLACE_STUB_FAIL"] = "*"
+        self.daemon.env["PLACE_STUB_FAIL"] = "*"
         try:
             _, text = self.run_session()
         finally:
             os.environ.pop("PLACE_STUB_FAIL", None)
+            self.daemon.env.pop("PLACE_STUB_FAIL", None)
         self.assertIn("the active project could not be determined", text)
         self.assertIn("the engine is down", text)
         # The undetermined project is never presented as no project being set.
@@ -566,10 +580,12 @@ class ScreenTest(PlaceCase):
     def test_a_folder_that_cannot_be_consulted_is_undetermined(self) -> None:
         self.attach_engine("other")
         os.environ["PLACE_STUB_FAIL_PLACE"] = "1"
+        self.daemon.env["PLACE_STUB_FAIL_PLACE"] = "1"
         try:
             _, text = self.run_session()
         finally:
             os.environ.pop("PLACE_STUB_FAIL_PLACE", None)
+            self.daemon.env.pop("PLACE_STUB_FAIL_PLACE", None)
         self.assertIn("the active project could not be determined", text)
         self.assertIn("the startup folder could not be consulted", text)
         self.assertIn("the folder cannot be read", text)
@@ -933,22 +949,28 @@ class EngineFailureTest(PlaceCase):
 
     def test_an_engine_that_cannot_be_asked_leaves_the_project_undetermined(self) -> None:
         self.attach_engine("other")
+        os.environ.update(self.env)
         os.environ["PLACE_STUB_FAIL"] = "*"
+        self.daemon.env["PLACE_STUB_FAIL"] = "*"
         try:
-            resolution = project.resolve(self.engine(), str(self.place))
+            resolution = project.resolve(self.channel(), str(self.place))
         finally:
             os.environ.pop("PLACE_STUB_FAIL", None)
+            self.daemon.env.pop("PLACE_STUB_FAIL", None)
         self.assertIsNone(resolution.project)
         self.assertEqual(resolution.origin, project.UNKNOWN)
         self.assertIsNotNone(resolution.folder_failure)
 
     def test_the_resolution_reports_the_engine_error(self) -> None:
+        os.environ.update(self.env)
         os.environ["PLACE_STUB_FAIL"] = "project-for"
+        self.daemon.env["PLACE_STUB_FAIL"] = "project-for"
         try:
             with self.assertRaises(EngineError):
-                self.engine().run(["project-for", str(self.place)])
+                self.channel().call("project-for", {"folder": str(self.place)})
         finally:
             os.environ.pop("PLACE_STUB_FAIL", None)
+            self.daemon.env.pop("PLACE_STUB_FAIL", None)
 
 
 if __name__ == "__main__":

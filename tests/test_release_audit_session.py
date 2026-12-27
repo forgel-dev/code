@@ -65,9 +65,12 @@ from __future__ import annotations
 
 import codecs
 import fcntl
+import importlib.util
+import itertools
 import json
 import os
 import pty
+import queue
 import shlex
 import struct
 import subprocess
@@ -80,6 +83,7 @@ from pathlib import Path
 
 from forgel_code import screen
 from tests.display import Display
+from tests.fake_daemon import start_daemon
 from tests.test_install import ROOT, _run
 from tests.test_release_audit_installed import InstalledCase
 
@@ -144,6 +148,150 @@ WAIT = 60.0
 # without end.
 QUESTION_STATE_WAIT = 20.0
 QUESTION_STATE_INTERVAL = 0.02
+
+_DELIVERY_MODULES = itertools.count()
+
+
+class _DeliveryInterrupted(Exception):
+    """The owner stopped the request while its scenario was running."""
+
+
+class _DeliveryOutput:
+    """Turn the scenario's emitted objects into daemon output and result frames."""
+
+    def __init__(self, request) -> None:
+        self.request = request
+        self.buffer = ""
+        self.terminal_sent = False
+
+    def write(self, text: str) -> int:
+        self.buffer += text
+        while "\n" in self.buffer:
+            line, self.buffer = self.buffer.split("\n", 1)
+            if line.strip() and not self.terminal_sent:
+                self._emit(json.loads(line))
+        return len(text)
+
+    def flush(self) -> None:
+        return None
+
+    def close(self) -> None:
+        return None
+
+    def _emit(self, payload) -> None:
+        if "ok" in payload:
+            self.terminal_sent = True
+            if payload.get("ok") is False:
+                error = payload.get("error")
+                if isinstance(error, dict):
+                    code = str(error.get("code") or "operation_failed")
+                    message = str(error.get("message") or "")
+                    extras = {
+                        key: value
+                        for key, value in error.items()
+                        if key not in ("code", "message")
+                    }
+                    self.request.error(code, message, **extras)
+                else:
+                    self.request.error(
+                        "operation_failed", str(error or "the request failed")
+                    )
+            else:
+                self.request.result(dict(payload))
+            return
+        try:
+            self.request.output(dict(payload))
+        except OSError:
+            pass
+
+
+class _DeliveryInput:
+    """Feed the owner's answers to the scenario that waits for its input."""
+
+    def __init__(self, request) -> None:
+        self.request = request
+
+    def readline(self) -> str:
+        if not self.request.answerable:
+            return ""
+        while True:
+            if self.request.interrupted.is_set():
+                raise _DeliveryInterrupted()
+            try:
+                data = self.request.inputs.get(timeout=0.05)
+            except queue.Empty:
+                continue
+            if data == "\x00EOF\x00":
+                return ""
+            return data if data.endswith("\n") else data + "\n"
+
+
+def _load_delivery(env: dict):
+    """Load a fresh delivery scenario bound to one session's environment."""
+    name = "delivery_session_%d" % next(_DELIVERY_MODULES)
+    spec = importlib.util.spec_from_file_location(name, ENGINE)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.ENV = env
+    module.VERSION = env.get("DELIVERY_ENGINE_VERSION", "0.5.0")
+    module.LIVE = env.get("DELIVERY_LIVE_STATE") or ""
+    module.QUESTIONS = env.get("DELIVERY_QUESTIONS") or ""
+    module.PROJECTS = env.get("DELIVERY_PROJECTS") or ""
+    return module
+
+
+def _delivery_argv(name: str, params: dict) -> list:
+    if name == "command":
+        return [str(item) for item in params.get("argv") or []] + ["--json"]
+    argv = [name]
+    project = params.get("project")
+    if name == "say":
+        argv.extend(["--text", str(params.get("text") or "")])
+    elif name == "answer":
+        if params.get("question_id"):
+            argv.extend(["--question", str(params["question_id"])])
+        for option in params.get("options") or []:
+            argv.extend(["--option", str(option)])
+        if params.get("text"):
+            argv.extend(["--text", str(params["text"])])
+    elif name == "project-for":
+        argv.append(str(params.get("folder") or ""))
+    elif name == "use":
+        argv.append(str(project or ""))
+        argv.append("--json")
+        return argv
+    if project and name in ("say", "tasks", "status", "session", "answer", "plan"):
+        argv.extend(["--project", str(project)])
+    argv.append("--json")
+    return argv
+
+
+def delivery_handler(env: dict):
+    """A daemon handler running the delivery scenario with one session's env."""
+
+    def handler(request) -> bool:
+        delivery = _load_delivery(env)
+        output = _DeliveryOutput(request)
+        delivery.OUT = output
+        delivery.IN = _DeliveryInput(request)
+        delivery.REQUEST_PROJECT = str(request.params.get("project") or "")
+        argv = _delivery_argv(request.name, request.params)
+        try:
+            delivery.main(argv)
+        except (_DeliveryInterrupted, SystemExit):
+            pass
+        except Exception as exc:
+            if not output.terminal_sent:
+                request.error("operation_failed", str(exc))
+        finally:
+            delivery.OUT = None
+            delivery.IN = None
+        if not output.terminal_sent and not request.interrupted.is_set():
+            request.result({"ok": True})
+        return True
+
+    return handler
 
 
 def wait_for_question_states(
@@ -423,7 +571,15 @@ class WholeSessionProofTest(InstalledCase):
     # -- helpers ---------------------------------------------------------
 
     def start_session(self, place: Path, env=None, size=(100, 100)) -> TerminalSession:
-        session = TerminalSession(["forgel-code"], place, env or self.terminal_env, size)
+        session_env = dict(env if env is not None else self.terminal_env)
+        daemon_home = self.base / (
+            "session-engine-home-%d" % (len(self.sessions) + 1)
+        )
+        daemon = start_daemon(
+            self, daemon_home, handler=delivery_handler(session_env)
+        )
+        session_env["FORGEL_HOME"] = str(daemon.home)
+        session = TerminalSession(["forgel-code"], place, session_env, size)
         self.sessions.append(session)
         session.wait_for_input()
         # The session took the ordinary terminal: keys reach it one at a time

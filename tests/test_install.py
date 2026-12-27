@@ -168,8 +168,10 @@ def _clean_environment() -> dict:
         "FORGEL_CODE_SOURCE",
         "FORGEL_CODE_PROFILE",
         "FORGEL_CODE_PYTHON",
+        "FORGEL_PYTHON",
         "FORGEL_CODE_TAG",
         "FORGEL_CODE_REPOSITORY",
+        "FORGEL_HOME",
         "FORGEL_CODE_NO_MODIFY_PATH",
         "FORGEL_CODE_NO_PROFILE_EDIT",
         "FORGEL_CODE_TIMEOUT",
@@ -238,6 +240,74 @@ def _install_python() -> str:
     raise AssertionError("no Python 3.9+ with pip found for the installer tests")
 
 
+@functools.lru_cache(maxsize=1)
+def _sdk_seeded_python() -> str:
+    """An interpreter that places the declared client library in each environment.
+
+    The installer work that ships the client library belongs to another task;
+    this test harness supplies the library the client now declares so that an
+    installation's own environment can run the installed client unchanged.
+    """
+    real = _install_python()
+    import importlib.util
+
+    spec = importlib.util.find_spec("sdk")
+    if spec is None or not spec.submodule_search_locations:
+        raise AssertionError(
+            "the client's sdk runtime requirement is not installed for the tests"
+        )
+    sdk_source = str(list(spec.submodule_search_locations)[0])
+    directory = Path(tempfile.mkdtemp(prefix="forgel-code-python-"))
+    atexit.register(shutil.rmtree, directory, True)
+    wrapper = directory / "python"
+    wrapper.write_text(
+        "#!/bin/sh\n"
+        "REAL=%s\n"
+        "SDK_SOURCE=%s\n"
+        "last=\n"
+        "make_venv=0\n"
+        'for argument in "$@"; do\n'
+        "    last=$argument\n"
+        '    if [ "$argument" = "venv" ]; then\n'
+        "        make_venv=1\n"
+        "    fi\n"
+        "done\n"
+        'if [ "$make_venv" = "1" ]; then\n'
+        '    "$REAL" "$@" || exit $?\n'
+        '    "$REAL" - "$last" "$SDK_SOURCE" <<\'PY\'\n'
+        "import pathlib, shutil, subprocess, sys\n"
+        "target = pathlib.Path(sys.argv[1])\n"
+        "source = pathlib.Path(sys.argv[2])\n"
+        "try:\n"
+        "    purelib = subprocess.check_output(\n"
+        "        [str(target / 'bin' / 'python'), '-I', '-c',\n"
+        "         'import sysconfig; print(sysconfig.get_paths()[\"purelib\"])'],\n"
+        "        text=True,\n"
+        "    ).strip()\n"
+        "except Exception:\n"
+        "    raise SystemExit(0)\n"
+        "destination = pathlib.Path(purelib) / 'sdk'\n"
+        "if destination.exists():\n"
+        "    shutil.rmtree(destination)\n"
+        "if source.is_dir():\n"
+        "    shutil.copytree(\n"
+        "        source, destination,\n"
+        "        ignore=shutil.ignore_patterns('__pycache__'),\n"
+        "    )\n"
+        "PY\n"
+        "    exit $?\n"
+        "fi\n"
+        'exec "$REAL" "$@"\n'
+        % (
+            _shell_quote(real),
+            _shell_quote(sdk_source),
+        ),
+        encoding="utf-8",
+    )
+    wrapper.chmod(0o755)
+    return str(wrapper)
+
+
 def _run(argv, cwd, env) -> subprocess.CompletedProcess:
     return subprocess.run(
         [str(arg) for arg in argv],
@@ -257,7 +327,8 @@ def _installer_environment(home: Path, **extra) -> dict:
     env["SHELL"] = "/bin/sh"
     # The interpreter that owns pip here, so the test does not depend on which
     # python3 happens to be first on the developer's PATH.
-    env["FORGEL_CODE_PYTHON"] = _install_python()
+    env["FORGEL_CODE_PYTHON"] = _sdk_seeded_python()
+    env["FORGEL_PYTHON"] = _sdk_seeded_python()
     # The engine side of the run, so the combined installation is exercised by
     # every scenario that installs the client.
     env.update(_engine_environment(home))

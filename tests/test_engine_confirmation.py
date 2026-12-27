@@ -24,6 +24,8 @@ ROOT = Path(__file__).resolve().parent.parent
 STUB = Path(__file__).resolve().parent / "stub_engine.py"
 sys.path.insert(0, str(ROOT))
 
+from tests.fake_daemon import start_daemon  # noqa: E402
+
 from forgel_code import MIN_ENGINE_VERSION  # noqa: E402
 from forgel_code.compat import (  # noqa: E402
     numeric_version,
@@ -39,10 +41,12 @@ class ConfirmationCase(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.home = Path(self.tmp.name)
         self.log = self.home / "argv.log"
+        self.daemon = start_daemon(self, self.home / "engine-home")
         self.env = dict(os.environ)
         for name in ("FORGEL_ENGINE", "FORGEL_CODE_TIMEOUT", "FORGEL_STUB_VERSION"):
             self.env.pop(name, None)
         self.env["FORGEL_CODE_HOME"] = str(self.home / "session")
+        self.env["FORGEL_HOME"] = str(self.daemon.home)
         self.env["FORGEL_STUB_LOG"] = str(self.log)
 
     def engine_at(self, version: str) -> None:
@@ -202,13 +206,16 @@ class PermittedReportFormTest(ConfirmationCase):
 
     def assert_accepted(self, answer: str) -> None:
         self.engine_answering(answer)
+        self.daemon.requests.clear()
         completed = self.run_client("status")
 
         self.assertEqual(completed.returncode, 0, completed.stderr)
-        # The confirmation ran and the requested work reached the engine.
+        # The confirmation ran on the engine interface and the requested work
+        # reached the daemon through its published API.
+        self.assertEqual(self.recorded_argv(), [["version", "--json"]])
         self.assertEqual(
-            self.recorded_argv(),
-            [["version", "--json"], ["status", "--json"]],
+            [request["operation"] for request in self.daemon.requests],
+            ["status"],
         )
 
     def test_the_guaranteed_report_is_accepted(self) -> None:

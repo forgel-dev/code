@@ -33,6 +33,7 @@ from forgel_code.keys import Key  # noqa: E402
 from forgel_code.session import Session  # noqa: E402
 from forgel_code.terminal import Terminal  # noqa: E402
 from tests.display import Display  # noqa: E402
+from tests.fake_daemon import close_session, start_daemon  # noqa: E402
 
 PROMPT = "forgel> "
 
@@ -217,15 +218,18 @@ class ActivityCase(unittest.TestCase):
         saved = dict(os.environ)
         self.addCleanup(self.restore, saved)
         os.environ.clear()
+        self.daemon = start_daemon(self, self.home / "engine-home")
         os.environ.update(
             {
                 "NO_COLOR": "1",
+                "FORGEL_HOME": str(self.daemon.home),
                 "FORGEL_CODE_HOME": str(self.home / "session"),
                 "ACTIVITY_STUB_STATE": str(self.state_file),
                 "ACTIVITY_STUB_LOG": str(self.log),
                 "ACTIVITY_STUB_PROJECT": self.project or "",
             }
         )
+        self.daemon.env = dict(os.environ)
         self.set_state(self.state([]))
 
     def restore(self, saved: dict) -> None:
@@ -257,6 +261,7 @@ class ActivityCase(unittest.TestCase):
             terminal=Terminal(self.screen, self.screen, size=self.size),
             place=str(self.home),
         )
+        self.addCleanup(close_session, self.session)
         self.session.resolve_active_project()
         self.session.refresh()
         self.session.paint()

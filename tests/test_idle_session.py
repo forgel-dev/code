@@ -37,6 +37,7 @@ from forgel_code import interactive  # noqa: E402
 from forgel_code import screen  # noqa: E402
 from forgel_code.engine import Engine  # noqa: E402
 from forgel_code.session import Session  # noqa: E402
+from tests.fake_daemon import start_daemon  # noqa: E402
 
 # The stand-in engine reads its task and release state from a file the test
 # changes while the session waits. ``IDLE_STUB_FAIL`` names a marker: while it
@@ -283,12 +284,15 @@ class IdleCase(unittest.TestCase):
         self.fail_marker = self.home / "engine-down"
         self.read_fail = self.home / "read-down"
         self.store = Session(self.home / "session" / "session.json")
+        self.daemon = start_daemon(self, self.home / "engine-home")
         self.env = dict(os.environ)
         self.env["IDLE_STUB_STATE"] = str(self.state_file)
         self.env["IDLE_STUB_LOG"] = str(self.log)
         self.env["IDLE_STUB_FAIL"] = str(self.fail_marker)
         self.env["IDLE_STUB_FAIL_READ"] = str(self.read_fail)
         self.env["FORGEL_CODE_HOME"] = str(self.home / "session")
+        self.env["FORGEL_HOME"] = str(self.daemon.home)
+        self.daemon.env = self.env
 
     def set_state(self, state) -> None:
         temporary = self.state_file.with_name("state.json.tmp")
@@ -327,6 +331,23 @@ class IdleCase(unittest.TestCase):
         def stop() -> None:
             self.end_input()
             thread.join(30)
+            # Nothing the session started may outlive it: end its request,
+            # release a fixture that is still waiting, and let every thread it
+            # began finish before its daemon and environment go away.
+            session.stopped = True
+            runner = getattr(session, "worker", None)
+            if runner is not None and runner.running():
+                runner.interrupt()
+            release = self.env.get("IDLE_STUB_RELEASE")
+            if release:
+                path = Path(release)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                if not path.exists():
+                    path.write_text("go", encoding="utf-8")
+            worker = getattr(session, "worker_thread", None)
+            if worker is not None and worker is not threading.current_thread():
+                worker.join(10)
+            session.join_state_reader()
             reader.close()
             os.environ.clear()
             os.environ.update(previous)

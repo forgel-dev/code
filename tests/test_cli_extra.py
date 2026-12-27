@@ -23,6 +23,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from tests.fake_daemon import start_daemon  # noqa: E402
+
 FAKE_ENGINE = textwrap.dedent(
     """\
     import json
@@ -87,17 +89,23 @@ class ClientProcessTest(unittest.TestCase):
         self.home = Path(self.tmp.name)
         self.engine_log = self.home / "argv.json"
         self.engine = self._write_engine()
+        self.daemon = start_daemon(self, self.home / "engine-home")
 
         self.env = dict(os.environ)
         for name in (
             "FAKE_ENGINE_MODE",
             "FAKE_ENGINE_SLEEP",
             "FORGEL_STUB_MODE",
+            "FORGEL_STUB_STDOUT",
+            "FORGEL_STUB_PAYLOAD",
         ):
             self.env.pop(name, None)
         self.env["FORGEL_CODE_HOME"] = str(self.home / "session")
         self.env["FORGEL_ENGINE"] = str(self.engine)
+        self.env["FORGEL_HOME"] = str(self.daemon.home)
         self.env["FAKE_ENGINE_LOG"] = str(self.engine_log)
+        self.env["FORGEL_STUB_ARGV"] = str(self.engine_log)
+        self.daemon.env = self.env
 
     def _write_engine(self) -> Path:
         script = self.home / "fake_engine.py"
@@ -171,7 +179,7 @@ class StructuredErrorPassthroughTest(ClientProcessTest):
     """AC-6: a non-zero exit with an error object delivers its fields."""
 
     def test_non_zero_exit_error_object_fields_are_delivered(self) -> None:
-        self.env["FAKE_ENGINE_MODE"] = "structured-exit2"
+        self.env["FORGEL_STUB_MODE"] = "usage-other"
         completed = self.run_client("status", "--json")
 
         self.assertNotEqual(completed.returncode, 0)
@@ -184,7 +192,7 @@ class StructuredErrorPassthroughTest(ClientProcessTest):
         self.assertIn("bad goal", payload["error"])
 
     def test_the_human_channel_shows_the_same_fields(self) -> None:
-        self.env["FAKE_ENGINE_MODE"] = "structured-exit2"
+        self.env["FORGEL_STUB_MODE"] = "usage-other"
         completed = self.run_client("status")
 
         self.assertNotEqual(completed.returncode, 0)
@@ -197,11 +205,11 @@ class EngineIdentityTest(ClientProcessTest):
     """AC-6/R12: a failure names the engine that answered."""
 
     def test_failure_names_the_engine_that_answered(self) -> None:
-        self.env["FAKE_ENGINE_MODE"] = "error-exit3"
+        self.env["FORGEL_STUB_MODE"] = "error"
         completed = self.run_client("status")
 
         self.assertNotEqual(completed.returncode, 0)
-        self.assertIn(str(self.engine), completed.stderr)
+        self.assertIn("daemon", completed.stderr)
         self.assertIn("engine refused", completed.stderr)
 
 

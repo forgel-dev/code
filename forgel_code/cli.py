@@ -1,9 +1,10 @@
 """``forgel-code`` command line entry point.
 
-Every command is a thin wrapper over an existing engine command invoked as
-``forgel <command> --json``. The client never imports the engine and never
-invents behaviour the engine does not provide. Starting the client with no
-arguments opens the interactive session instead of printing usage text.
+Every client command is a thin wrapper over one documented operation of the
+daemon's published API invoked through the project's client library. The client
+never imports the engine and never invents behaviour the daemon does not
+provide. Starting the client with no arguments opens the interactive session
+instead of printing usage text.
 """
 
 from __future__ import annotations
@@ -12,12 +13,10 @@ import argparse
 import json
 import os
 import sys
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from . import MIN_ENGINE_VERSION, __version__, compat
-# One table of the commands that take the selected project's key, shared with
-# the interactive session so the two surfaces cannot ask for different things.
-from .commands import PROJECT_SCOPED
+from .daemon import Daemon
 from .engine import Engine, EngineError
 from .render import render_human
 from .session import Session
@@ -42,19 +41,16 @@ COMMANDS = [
 # Keys the engine may use for the identifier of a task in its JSON answer.
 TASK_ID_KEYS = ("id", "task_id")
 
-# ``accept`` and ``rework`` lean on the engine's ``task`` command, whose first
-# positional argument is the action: ``forgel task accept`` and
-# ``forgel task reject``.
+# ``accept`` and ``rework`` act through the daemon's ``task`` operation, whose
+# action names the decision: ``accept`` or ``reject``.
 TASK_ACTIONS = {"accept": "accept", "rework": "reject"}
 
-# The exit code the engine uses for a usage error: an unknown command or an
-# unknown action. The client reads it from the return code, never from text.
-ENGINE_USAGE_EXIT_CODE = 2
-
-# The structured codes the engine uses for that same usage error. Any other
-# code describes a failure of a command the engine knows, not a missing one.
+# The structured codes that report an operation the daemon does not offer for
+# the requested action. Any other code describes a failure of an operation the
+# daemon knows, not a missing one.
 USAGE_CODES = frozenset(
     [
+        "unsupported_operation",
         "unsupported_command",
         "unknown_command",
         "unknown_action",
@@ -176,55 +172,67 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def engine_arguments(args: argparse.Namespace, project: Optional[str]) -> List[str]:
-    """Translate parsed client arguments into the engine's own argv.
+def operation_request(
+    args: argparse.Namespace, project: Optional[str]
+) -> Tuple[str, Dict[str, Any]]:
+    """Translate parsed client arguments into one daemon operation and params.
 
-    ``project`` is the project key the engine accepted through
-    ``forgel-code use``. While no project has been selected it stays ``None``
-    and no ``--project`` argument is passed at all.
+    ``project`` is the project key the daemon accepted through ``forgel-code
+    use``. While no project has been selected it stays ``None`` and no project
+    parameter is sent at all.
     """
     command = args.command
 
-    def with_project(engine_command: str, argv: List[str]) -> List[str]:
-        # The table names the engine's commands, so a client intent is scoped
-        # by the command it becomes: ``accept`` is scoped as ``task``.
-        if engine_command in PROJECT_SCOPED and project:
-            return argv + ["--project", project]
-        return argv
+    def scoped(
+        operation: str, params: Optional[Dict[str, Any]] = None
+    ) -> Tuple[str, Dict[str, Any]]:
+        values = dict(params or {})
+        if project and operation in {
+            "say",
+            "status",
+            "tasks",
+            "task",
+            "plan",
+            "session",
+            "answer",
+        }:
+            values["project"] = project
+        return operation, values
 
     if command == "say":
-        # The engine reserves its positional for the project key; the phrase
-        # travels in --text so the two cannot consume each other.
-        return with_project("say", ["say", "--text", " ".join(args.phrase)])
+        return scoped("say", {"text": " ".join(args.phrase)})
     if command == "task":
-        # The engine reads tasks through its list command; the client picks the
-        # requested one out of that machine-readable answer.
-        return with_project("tasks", ["tasks"])
+        # The daemon reads tasks through its list operation; the client picks
+        # the requested one out of that structured answer.
+        return scoped("tasks")
     if command == "accept":
-        # The engine's ``task`` command takes the action as its first
-        # positional argument: a task is accepted with ``task accept``.
-        return with_project("task", ["task", "accept", "--task", args.task_id])
+        return scoped("task", {"action": "accept", "task_id": args.task_id})
     if command == "rework":
-        # Sending a task back is the engine's ``reject`` action; the remarks
-        # travel in the engine's ``--notes`` option.
         remarks = " ".join(args.remarks).strip()
         if not remarks:
             raise ValueError("rework needs remarks")
-        return with_project(
-            "task", ["task", "reject", "--task", args.task_id, "--notes", remarks]
+        return scoped(
+            "task",
+            {"action": "reject", "task_id": args.task_id, "notes": remarks},
         )
     if command == "plan":
-        # The free text is the goal; the milestone is an explicit option.
-        argv = ["plan"]
-        if args.milestone:
-            argv.append(args.milestone)
         goal = " ".join(args.goal).strip()
+        if args.milestone:
+            # A milestone is a positional of the daemon's own plan command, so
+            # that command is forwarded through the daemon's command operation.
+            argv = ["plan", args.milestone]
+            if goal:
+                argv.extend(["--goal", goal])
+            if project:
+                argv.extend(["--project", project])
+            return "command", {"argv": argv}
+        params: Dict[str, Any] = {}
         if goal:
-            argv.extend(["--goal", goal])
-        return with_project("plan", argv)
+            params["goal"] = goal
+        return scoped("plan", params)
     if command == "use":
-        return ["use", args.key]
-    return with_project(command, [command])
+        return "use", {"project": args.key}
+    return scoped(command)
 
 
 def _listing_entries(payload: Any) -> List[Any]:
@@ -250,37 +258,42 @@ def select_task(payload: Any, task_id: str) -> Dict[str, Any]:
                 matches.append(entry)
                 break
     if not matches:
-        raise EngineError("task %s is not in the engine's task list" % task_id, 1)
+        raise EngineError(
+            "task %s is not in the daemon's task list; run `forgel-code tasks` "
+            "to see the tasks" % task_id,
+            1,
+            {"code": "task_not_found", "message": "task %s is not in the daemon's task list" % task_id},
+        )
     if len(matches) > 1:
         raise EngineError(
-            "task %s is ambiguous: the engine's task list has %d entries with "
-            "that id" % (task_id, len(matches)),
+            "task %s is ambiguous: the daemon's task list has %d entries with "
+            "that id; name the task by its unique id" % (task_id, len(matches)),
             1,
+            {"code": "ambiguous_task", "message": "task %s is ambiguous" % task_id},
         )
     return matches[0]
 
 
 def missing_engine_command(command: str, exc: EngineError) -> Optional[str]:
-    """Return an explicit report when the engine lacks the action, else ``None``.
+    """Return an explicit report when the daemon lacks the action, else ``None``.
 
-    The decision rests on the engine's return code and structured fields, never
+    The decision rests on the daemon's structured failure code and fields, never
     on the human-readable wording of its message, so it is locale-independent.
-    A code that describes something other than a usage error means the engine
-    knows the command and it failed; that is not a missing command.
+    A code that describes something other than an unsupported operation means
+    the daemon knows the operation and it failed; that is not a missing action.
     """
     action = TASK_ACTIONS.get(command)
     if action is None:
         return None
-    if exc.returncode != ENGINE_USAGE_EXIT_CODE:
-        return None
     payload = exc.payload or {}
-    if not payload.get("unsupported_command"):
-        code = payload.get("code") or payload.get("kind")
-        if code is not None and str(code) not in USAGE_CODES:
-            return None
+    code = exc.code or payload.get("code") or payload.get("kind")
+    if code is not None and str(code) not in USAGE_CODES:
+        return None
+    if code is None and exc.returncode != 2:
+        return None
     return (
-        "forgel-code %s: the engine reports no engine command for this action "
-        "(`forgel task %s` is not available: %s)" % (command, action, exc.message)
+        "forgel-code %s: the daemon reports no operation for this action "
+        "(task %s is not available: %s)" % (command, action, exc.message)
     )
 
 
@@ -376,27 +389,28 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     engine_project = session.project() if session.selected() else None
 
     try:
-        arguments = engine_arguments(args, engine_project)
+        operation, params = operation_request(args, engine_project)
     except ValueError as exc:
         return _report_failure(command, engine_project, str(exc), as_json, 2)
 
     configured = getattr(args, "engine", None)
     binary = configured or os.environ.get("FORGEL_ENGINE") or "forgel"
     engine = Engine(binary)
+    daemon = Daemon(engine)
     # The project the JSON envelope reports: the key actually handed to the
-    # engine, never the client's local session label.
+    # daemon, never the client's local session label.
     reported_project = engine_project
     try:
         # An engine older than the client's floor, or one that cannot say which
         # version it runs, is refused before the requested work is attempted.
         compat.confirm(engine)
-        result = engine.run(arguments)
+        result = daemon.call(operation, params)
         if command == "task":
             try:
                 result = select_task(result, args.task_id)
             except EngineError as exc:
-                # The engine answered; finding the task in its answer failed.
-                raise engine.failure(exc.message, exc.returncode) from None
+                # The daemon answered; finding the task in its answer failed.
+                raise daemon.failure(exc.message, exc.payload, exc.returncode) from None
         if command == "use":
             session.save_project(args.key)
             reported_project = args.key

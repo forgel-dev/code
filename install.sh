@@ -1325,7 +1325,7 @@ create_install_stage() {
 stage_client() {
     # pip reports into the private area: a run that fails must report no
     # installed version, and a package staged there is not installed yet.
-    if ! "$PYTHON" -m pip install --target "$STAGE/site" --upgrade --no-cache-dir --no-build-isolation --no-compile --disable-pip-version-check --no-warn-script-location "$SOURCE" >"$STAGE/pip.log" 2>&1; then
+    if ! "$PYTHON" -m pip install --target "$STAGE/site" --upgrade --no-cache-dir --no-build-isolation --no-compile --no-deps --disable-pip-version-check --no-warn-script-location "$SOURCE" >"$STAGE/pip.log" 2>&1; then
         cause=$(tail -n 1 "$STAGE/pip.log" 2>/dev/null) || cause=
         environment_failure "install Forgel Code into the installation's dependency environment" "the client package could not be prepared from $SOURCE: ${cause:-pip reported no cause}" "check that $SOURCE is readable and that $PYTHON runs pip, then run install.sh again"
         return 1

@@ -33,6 +33,7 @@ from forgel_code.keys import Key  # noqa: E402
 from forgel_code.session import Session  # noqa: E402
 from forgel_code.terminal import Terminal  # noqa: E402
 from tests.display import Display  # noqa: E402
+from tests.fake_daemon import start_daemon  # noqa: E402
 
 STUB_ENGINE = textwrap.dedent(
     """\
@@ -129,9 +130,11 @@ class ViewCase(unittest.TestCase):
         saved = dict(os.environ)
         self.addCleanup(self._restore, saved)
         os.environ.clear()
+        self.daemon = start_daemon(self, self.home / "engine-home")
         os.environ.update(
             {
                 "NO_COLOR": "1",
+                "FORGEL_HOME": str(self.daemon.home),
                 "FORGEL_CODE_HOME": str(self.home / "config"),
                 "FORGEL_CODE_NO_DAEMON": "1",
                 "FORGEL_ENGINE": str(self.engine_path),
@@ -142,10 +145,13 @@ class ViewCase(unittest.TestCase):
                 ),
             }
         )
+        self.daemon.env = dict(os.environ)
 
     def set_payloads(self, tasks: list, status: dict) -> None:
         os.environ["TASK_LIST_TASKS"] = json.dumps({"ok": True, "tasks": tasks})
         os.environ["TASK_LIST_STATUS"] = json.dumps(status)
+        self.daemon.env["TASK_LIST_TASKS"] = os.environ["TASK_LIST_TASKS"]
+        self.daemon.env["TASK_LIST_STATUS"] = os.environ["TASK_LIST_STATUS"]
 
     def _restore(self, saved) -> None:
         os.environ.clear()

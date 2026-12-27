@@ -1,8 +1,10 @@
-"""Run the Forgel engine as a separate process and read its JSON answer.
+"""Run the Forgel engine executable for its own two local responsibilities.
 
-The client never imports the engine. The only channel is
-``forgel <command> --json`` executed as a child process whose stdout holds one
-JSON object.
+The client never imports the engine. The engine's interface is used only for the
+local daemon's life cycle (starting a local daemon when none is running,
+stopping it and reporting its state, which the installation and update flow
+uses) and for the engine's own version report. Every client operation goes
+through the daemon's published API by means of the client library.
 """
 
 from __future__ import annotations
@@ -12,9 +14,9 @@ import os
 import subprocess
 from typing import Any, Dict, Optional, Sequence
 
-# Commands that change work: before one of them the client makes sure the
-# daemon is running, so the work the engine queues has an executor.
-WORK_COMMANDS = frozenset({"say", "plan", "accept", "rework", "retry", "resume"})
+# The only engine commands the client may run through the engine's own
+# interface: its version report and the local daemon's life cycle.
+ENGINE_COMMANDS = frozenset({"version", "daemon"})
 
 # How much of an unreadable engine answer an error message quotes.
 EXCERPT_LIMIT = 300
@@ -29,7 +31,7 @@ def _excerpt(text: str) -> str:
 
 
 def _structured_message(error: Any) -> str:
-    """Render the engine's structured error fields without inventing any."""
+    """Render a structured error's fields without inventing any."""
     if isinstance(error, str):
         return error.strip()
     if isinstance(error, dict):
@@ -52,7 +54,12 @@ def _structured_message(error: Any) -> str:
 
 
 class EngineError(Exception):
-    """The engine failed or answered with something the client cannot read."""
+    """A client operation failed, or the engine answered unreadably.
+
+    ``payload`` is the structured failure object when the daemon or the engine
+    supplied one, ``version`` the engine version when a version report was
+    refused, and ``code`` the stable failure code when one was named.
+    """
 
     def __init__(
         self,
@@ -60,15 +67,17 @@ class EngineError(Exception):
         returncode: int = 1,
         payload: Optional[Dict[str, Any]] = None,
         version: Optional[str] = None,
+        code: Optional[str] = None,
     ) -> None:
         super().__init__(message)
         self.message = message
         self.returncode = returncode
-        # The engine's own structured error object, when it supplied one.
         self.payload = payload
-        # The version the engine reported when the failure is about that
-        # report: a readable version can be refused and still be stated.
         self.version = version
+        if code is None and isinstance(payload, dict):
+            raw = payload.get("code")
+            code = raw if isinstance(raw, str) and raw else None
+        self.code = code
 
 
 def parse_json_object(output: str) -> Dict[str, Any]:
@@ -108,7 +117,7 @@ def parse_json_object(output: str) -> Dict[str, Any]:
 
 
 class Engine:
-    """A handle on the ``forgel`` executable."""
+    """A handle on the ``forgel`` executable for life-cycle and version only."""
 
     def __init__(self, binary: str = "forgel") -> None:
         self.binary = binary
@@ -133,13 +142,14 @@ class Engine:
         return [self.binary, *arguments, "--json"]
 
     def ensure_daemon(self) -> Optional[Dict[str, Any]]:
-        """Start the engine's daemon in the background when none is running.
+        """Start the local daemon in the background when none is running.
 
-        The daemon takes a single lock with a heartbeat, so a second request
-        never leaves two daemons working; the engine decides that, not the
-        client. A failure here never blocks the request itself. An
-        environment that drives the client as a test sets
-        FORGEL_CODE_NO_DAEMON and owns the runtime itself.
+        This is the local daemon's life-cycle operation of the engine's own
+        interface. The daemon takes a single lock with a heartbeat, so a second
+        request never leaves two daemons working; the engine decides that, not
+        the client. A failure here never blocks the caller's own retry. An
+        environment that drives the client as a test sets FORGEL_CODE_NO_DAEMON
+        and owns the runtime itself.
         """
         if os.environ.get("FORGEL_CODE_NO_DAEMON", "").strip().lower() in {
             "1",
@@ -153,10 +163,25 @@ class Engine:
         except EngineError:
             return None
 
+    def daemon_status(self) -> Dict[str, Any]:
+        """Report the state of the local daemon."""
+        return self._run(["daemon", "--status"])
+
+    def stop_daemon(self) -> Dict[str, Any]:
+        """Stop the local daemon."""
+        return self._run(["daemon", "--stop"])
+
     def run(self, arguments: Sequence[str]) -> Dict[str, Any]:
-        """Run one engine command and return its JSON object."""
-        if arguments and arguments[0] in WORK_COMMANDS:
-            self.ensure_daemon()
+        """Run one engine command for its version report or daemon life cycle.
+
+        No client operation uses this interface: those reach the daemon through
+        its published API by means of the client library.
+        """
+        if not arguments or arguments[0] not in ENGINE_COMMANDS:
+            raise ValueError(
+                "the engine interface serves only the daemon's life cycle and "
+                "the engine's version report"
+            )
         return self._run(arguments)
 
     def _run(self, arguments: Sequence[str]) -> Dict[str, Any]:
@@ -207,8 +232,6 @@ class Engine:
             raise self.failure(message, 1)
 
         if payload.get("ok") is False:
-            # A structured refusal is a failure even when the engine exited 0,
-            # and its own fields are carried through instead of raw output.
             error = payload.get("error")
             if error is not None:
                 message = _structured_message(error)
