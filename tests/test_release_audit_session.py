@@ -181,6 +181,18 @@ class _DeliveryOutput:
     def _emit(self, payload) -> None:
         if "ok" in payload:
             self.terminal_sent = True
+            if self.request.name == "command":
+                self.request.send_frame(
+                    {
+                        "type": "output",
+                        "stream": "stdout",
+                        "data": json.dumps(payload, ensure_ascii=False),
+                    }
+                )
+                self.request.result(
+                    {"exit_code": 0 if payload.get("ok") is not False else 1}
+                )
+                return
             if payload.get("ok") is False:
                 error = payload.get("error")
                 if isinstance(error, dict):

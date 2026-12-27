@@ -404,7 +404,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         # An engine older than the client's floor, or one that cannot say which
         # version it runs, is refused before the requested work is attempted.
         compat.confirm(engine)
-        result = daemon.call(operation, params)
+        if operation == "command":
+            result = daemon.command(params.get("argv") or [])
+        else:
+            result = daemon.call(operation, params)
         if command == "task":
             try:
                 result = select_task(result, args.task_id)

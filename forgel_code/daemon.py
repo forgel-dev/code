@@ -10,12 +10,13 @@ failed and what to do next.
 
 from __future__ import annotations
 
+import json
 import os
-from typing import Any, Dict, Mapping, Optional, Sequence
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 import sdk
 
-from .engine import Engine, EngineError, _structured_message
+from .engine import Engine, EngineError, _structured_message, parse_json_object
 
 # How many times a request is tried when the daemon stopped answering. One
 # retry after bringing the local daemon up is enough to cover a daemon that was
@@ -225,5 +226,119 @@ class Daemon:
         return self.call("interrupt", params)
 
     def command(self, argv: Sequence[str]) -> Dict[str, Any]:
-        """Forward one daemon command operation with its own argument list."""
-        return self.call("command", {"argv": [str(argument) for argument in argv]})
+        """Run one forwarded daemon command operation and return its answer.
+
+        The daemon's command operation streams the command's own output and
+        closes with a result carrying only its exit code. The answer the owner
+        saw before is that output, and a command that reports failure through
+        its exit code or its answer envelope is reported as the same structured
+        failure the engine gave before.
+        """
+        params = {"argv": [str(argument) for argument in argv]}
+        stream = self.stream("command", params)
+        stdout: List[str] = []
+        stderr: List[str] = []
+        records: List[Dict[str, Any]] = []
+        result: Optional[Dict[str, Any]] = None
+        try:
+            for item in stream:
+                if isinstance(item, sdk.OutputPiece):
+                    if item.channel == "stderr":
+                        if item.progress is not None:
+                            stderr.append(
+                                json.dumps(item.progress, ensure_ascii=False)
+                            )
+                        elif item.text:
+                            stderr.append(item.text)
+                        continue
+                    if item.progress is not None:
+                        records.append(dict(item.progress))
+                    elif item.text:
+                        stdout.append(item.text)
+                    continue
+                if isinstance(item, sdk.OperationResult):
+                    result = item.to_dict()
+                    break
+            else:
+                raise self.failure(
+                    "the command ended without a structured outcome",
+                    {"code": "malformed_reply"},
+                    1,
+                )
+        except sdk.OperationError as exc:
+            raise self.operation_error("command", exc) from None
+        except sdk.ConnectionFailure as exc:
+            raise self.connection_error(exc) from None
+        finally:
+            try:
+                stream.close()
+            except Exception:  # pragma: no cover - stream already closed
+                pass
+        return self._command_answer(
+            records, "".join(stdout), "".join(stderr), result
+        )
+
+    def _command_answer(
+        self,
+        records: List[Dict[str, Any]],
+        stdout: str,
+        stderr: str,
+        result: Optional[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """The command's own answer envelope from its streamed output."""
+        envelope: Optional[Dict[str, Any]] = None
+        for record in records:
+            if "ok" in record:
+                envelope = record
+                break
+        if envelope is None and records:
+            envelope = records[0]
+        unreadable: Optional[EngineError] = None
+        if envelope is None and stdout.strip():
+            try:
+                envelope = parse_json_object(stdout)
+            except EngineError as exc:
+                unreadable = exc
+        exit_code = 0
+        if isinstance(result, dict):
+            raw_code = result.get("exit_code")
+            if isinstance(raw_code, int):
+                exit_code = raw_code
+            elif isinstance(raw_code, str) and raw_code.strip().lstrip("-").isdigit():
+                exit_code = int(raw_code.strip())
+        if exit_code != 0:
+            error = envelope.get("error") if isinstance(envelope, dict) else None
+            if error is not None:
+                message = _structured_message(error)
+                fields: Optional[Dict[str, Any]] = (
+                    error if isinstance(error, dict) else None
+                )
+            else:
+                message = (
+                    stderr.strip()
+                    or stdout.strip()
+                    or "command exited with code %d" % exit_code
+                )
+                fields = None
+            raise self.failure(message, fields, exit_code)
+        if envelope is None:
+            message = (
+                unreadable.message
+                if unreadable is not None
+                else "the command printed no output"
+            )
+            raise self.failure(message, None, 1)
+        if envelope.get("ok") is False:
+            error = envelope.get("error")
+            if error is not None:
+                message = _structured_message(error)
+            else:
+                message = (
+                    stderr.strip()
+                    or stdout.strip()
+                    or "the command reported ok=false"
+                )
+            raise self.failure(
+                message, error if isinstance(error, dict) else None, 1
+            )
+        return envelope

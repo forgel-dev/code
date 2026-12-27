@@ -6148,10 +6148,15 @@ class InteractiveSession:
         """
         if name == "tasks":
             return self.open_task_list()
-        payload = self.call(
-            "command", {"argv": commands.forward(name, self.project)}
-        )
-        if payload is None:
+        if self.stopped or not self.confirm_engine():
+            return False
+        try:
+            with self.engine_lock:
+                payload = self.daemon.command(
+                    commands.forward(name, self.project)
+                )
+        except EngineError as exc:
+            self.show_failure(exc)
             return False
         text = reply_text(payload)
         if text:

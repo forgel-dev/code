@@ -146,5 +146,76 @@ class LocalDaemonLifecycleTest(unittest.TestCase):
         )
 
 
+class CommandOperationContractTest(unittest.TestCase):
+    """A forwarded command's answer is its streamed output, not result text."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = Path(self.tmp.name) / "engine-home"
+
+    def command_daemon(self, payload, exit_code: int = 0) -> Daemon:
+        def handler(request) -> bool:
+            if request.name != "command":
+                return False
+            if payload is not None:
+                text = (
+                    payload
+                    if isinstance(payload, str)
+                    else json.dumps(payload, ensure_ascii=False)
+                )
+                request.send_frame(
+                    {"type": "output", "stream": "stdout", "data": text}
+                )
+            request.result({"exit_code": exit_code})
+            return True
+
+        start_daemon(self, self.home, handler=handler)
+        return Daemon(Engine("forgel"))
+
+    def test_the_answer_comes_from_the_streamed_output(self) -> None:
+        answer = {
+            "ok": True,
+            "kind": "control",
+            "text": "The work is resumed.",
+            "paused": False,
+        }
+        result = self.command_daemon(answer).command(["resume"])
+        self.assertEqual(result, answer)
+
+    def test_result_text_is_not_taken_for_the_answer(self) -> None:
+        def handler(request) -> bool:
+            if request.name != "command":
+                return False
+            request.result(
+                {
+                    "ok": True,
+                    "kind": "command",
+                    "text": "invented",
+                    "exit_code": 0,
+                }
+            )
+            return True
+
+        start_daemon(self, self.home, handler=handler)
+        with self.assertRaises(EngineError):
+            Daemon(Engine("forgel")).command(["status"])
+
+    def test_a_failed_command_reports_its_structured_failure(self) -> None:
+        problem = {
+            "ok": False,
+            "error": {
+                "code": "work_disabled",
+                "message": "the work cannot be resumed",
+            },
+        }
+        with self.assertRaises(EngineError) as caught:
+            self.command_daemon(problem, exit_code=1).command(["resume"])
+        self.assertIn("the work cannot be resumed", caught.exception.message)
+        self.assertEqual(
+            (caught.exception.payload or {}).get("code"), "work_disabled"
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -860,11 +860,23 @@ class RealEngineTerminalTest(unittest.TestCase):
             {
                 "HOME": str(self.home),
                 "FORGEL_CODE_HOME": str(self.home / "config"),
-                "FORGEL_CODE_NO_DAEMON": "1",
                 "FORGEL_ENGINE": INSTALLED_ENGINE,
                 "TERM": "xterm-256color",
             }
         )
+        self.addCleanup(self.stop_daemon)
+
+    def stop_daemon(self) -> None:
+        """Stop the local daemon the client started for this run."""
+        try:
+            subprocess.run(
+                [INSTALLED_ENGINE, "daemon", "--stop", "--json"],
+                env=self.env,
+                capture_output=True,
+                timeout=30,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
 
     def start(self) -> "Client":
         """Start the real client over the real engine, ready for a message."""
@@ -895,6 +907,19 @@ class RealEngineTerminalTest(unittest.TestCase):
         """What the terminal shows after the message the owner sent, if it did."""
         index = shown.find("you " + first_line)
         return "" if index < 0 else shown[index:]
+
+    @classmethod
+    def refused_by_engine(cls, shown: str, first_line: str) -> bool:
+        """The sent message reached the engine and was refused by it.
+
+        A failure to reach the daemon at all is not the engine refusing the
+        message, so it never counts as the message having reached the engine.
+        """
+        sent = cls.sent_message(shown, first_line)
+        return (
+            "failed:" in sent
+            and "the Forgel daemon is unavailable" not in sent
+        )
 
     def assert_waits_for_the_owner(
         self, client: "Client", first_line: str, since: int
@@ -928,7 +953,7 @@ class RealEngineTerminalTest(unittest.TestCase):
 
         client.send(RETURN)
         shown = client.read_until(
-            lambda shown: "failed:" in self.sent_message(shown, "first line"),
+            lambda shown: self.refused_by_engine(shown, "first line"),
             "the message the owner sent never reached the engine",
         )
         sent = self.sent_message(shown, "first line")
@@ -951,8 +976,9 @@ class RealEngineTerminalTest(unittest.TestCase):
 
         client.send(RETURN)
         shown = client.read_until(
-            lambda shown: "failed:"
-            in self.sent_message(shown, "a paragraph pasted whole"),
+            lambda shown: self.refused_by_engine(
+                shown, "a paragraph pasted whole"
+            ),
             "the paste that ends with a break never reached the engine once",
         )
         self.assertEqual(shown.count("you a paragraph pasted whole"), 1)
@@ -975,7 +1001,7 @@ class RealEngineTerminalTest(unittest.TestCase):
 
         client.send(RETURN)
         shown = client.read_until(
-            lambda shown: "failed:" in self.sent_message(shown, "one"),
+            lambda shown: self.refused_by_engine(shown, "one"),
             "the edited block never reached the engine",
         )
         sent = self.sent_message(shown, "one")
@@ -996,7 +1022,7 @@ class RealEngineTerminalTest(unittest.TestCase):
 
         client.send(RETURN)
         shown = client.read_until(
-            lambda shown: "failed:" in self.sent_message(shown, "line 0 "),
+            lambda shown: self.refused_by_engine(shown, "line 0 "),
             "the large block never reached the engine",
             timeout=120.0,
         )
@@ -1017,7 +1043,7 @@ class RealEngineTerminalTest(unittest.TestCase):
 
         client.send(RETURN)
         shown = client.read_until(
-            lambda shown: "failed:" in self.sent_message(shown, "hellXo"),
+            lambda shown: self.refused_by_engine(shown, "hellXo"),
             "the owner's Enter never carried the typed text out",
         )
         self.assertEqual(shown.count("you hellXo"), 1)

@@ -224,6 +224,26 @@ def _argv(name: str, params: Dict[str, Any]) -> List[str]:
     return argv
 
 
+def _command_answer(
+    request: _Request, payload: Any = None, *, exit_code: int = 0
+) -> None:
+    """Close one command operation as the published contract does.
+
+    The command's own output travels on the operation's output stream and the
+    terminal result carries only the command's exit code.
+    """
+    if payload is not None:
+        text = (
+            payload
+            if isinstance(payload, str)
+            else json.dumps(payload, ensure_ascii=False)
+        )
+        request.send_frame(
+            {"type": "output", "stream": "stdout", "data": text}
+        )
+    request.result({"exit_code": int(exit_code)})
+
+
 # ---------------------------------------------------------------------------
 # Scripted streaming fixture
 
@@ -424,9 +444,7 @@ def _stream_handler(request: _Request) -> None:
         request.result({"ok": True, "paused": True})
         return
     if name == "command":
-        request.result(
-            {"ok": True, "text": "done", "exit_code": 0}
-        )
+        _command_answer(request, {"ok": True, "text": "done"})
         return
     request.result({"ok": True})
 
@@ -462,9 +480,15 @@ def _stub_handler(request: _Request) -> None:
         request.error("validation", "bad goal")
         return
     if mode == "non-ascii":
+        if name == "command":
+            _command_answer(request, {"ok": True, "text": "Привет, мир"})
+            return
         request.result({"ok": True, "text": "Привет, мир"})
         return
     if mode == "stdin":
+        if name == "command":
+            _command_answer(request, {"ok": True, "stdin_bytes": 0})
+            return
         request.result({"ok": True, "stdin_bytes": 0})
         return
     if mode == "noisy":
@@ -476,6 +500,9 @@ def _stub_handler(request: _Request) -> None:
             }
         )
     if mode == "garbage":
+        if name == "command":
+            _command_answer(request, "engine fell over before answering: {broken")
+            return
         request.result(
             {"ok": True, "text": "engine fell over before answering: {broken"}
         )
@@ -497,6 +524,10 @@ def _stub_handler(request: _Request) -> None:
         except ValueError:
             request.error("operation_failed", source.strip() or "unreadable answer")
             return
+        if name == "command":
+            failed = isinstance(payload, dict) and payload.get("ok") is False
+            _command_answer(request, payload, exit_code=1 if failed else 0)
+            return
         if isinstance(payload, dict) and payload.get("ok") is False:
             error = payload.get("error")
             if isinstance(error, dict):
@@ -514,6 +545,18 @@ def _stub_handler(request: _Request) -> None:
         if isinstance(payload, dict):
             request.result(payload)
             return
+    if name == "command":
+        raw = [str(item) for item in params.get("argv") or []]
+        _command_answer(
+            request,
+            {
+                "ok": True,
+                "command": raw[0] if raw else "command",
+                "args": raw[1:],
+                "project": params.get("project"),
+            },
+        )
+        return
     request.result(
         {
             "ok": True,
@@ -712,9 +755,15 @@ def _idle_handler(request: _Request) -> bool:
                 if time.monotonic() > deadline or request.interrupted.is_set():
                     break
                 time.sleep(0.05)
-            request.result(
-                {"ok": True, "text": "the work is resumed", "exit_code": 0}
-            )
+            if request.name == "command":
+                _command_answer(
+                    request,
+                    {"ok": True, "kind": "control", "text": "the work is resumed"},
+                )
+            else:
+                request.result(
+                    {"ok": True, "text": "the work is resumed", "exit_code": 0}
+                )
             return True
         if name == "say":
             request.result({"ok": True, "reply": "the agent answered"})
@@ -723,9 +772,7 @@ def _idle_handler(request: _Request) -> bool:
             request.result({"ok": True, "kind": "project_for", "project": None})
             return True
         if request.name == "command":
-            request.result(
-                {"ok": True, "text": "done", "exit_code": 0}
-            )
+            _command_answer(request, {"ok": True, "text": "done"})
             return True
         state = _read_json(env.get("IDLE_STUB_STATE") or "", {}) or {}
         project = str(params.get("project") or "")
@@ -1191,6 +1238,20 @@ def _place_handler(request: _Request) -> bool:
             request.output(payload)
         request.result({"ok": True, "reply": "the agent answered"})
         return True
+    if request.name == "command":
+        argv = [str(item) for item in params.get("argv") or []]
+        verb = argv[0] if argv else ""
+        paused = verb == "pause"
+        _command_answer(
+            request,
+            {
+                "ok": True,
+                "kind": "control",
+                "text": "the work is paused" if paused else "the work is resumed",
+                "paused": paused,
+            },
+        )
+        return True
     request.result({"ok": True, "command": name})
     return True
 
@@ -1306,27 +1367,26 @@ def _session_handler(request: _Request) -> bool:
                     "the work cannot be resumed while the owner has stopped it",
                 )
             else:
-                request.result(
+                _command_answer(
+                    request,
                     {
                         "ok": True,
                         "kind": "control",
                         "text": "the work is resumed",
                         "paused": False,
-                        "exit_code": 0,
-                    }
+                    },
                 )
             return True
         if command == "status":
             result = dict(payload)
             result.setdefault("ok", True)
             result.setdefault("text", "")
-            result["exit_code"] = 0
-            request.result(result)
+            _command_answer(request, result)
             return True
         if command == "use" and env.get("SESSION_STUB_REJECT_USE"):
             request.error("unknown_project", "no such project")
             return True
-        request.result({"ok": True, "text": "done", "exit_code": 0})
+        _command_answer(request, {"ok": True, "text": "done"})
         return True
     _state_reply(request, payload)
     return True
