@@ -1,21 +1,30 @@
 # code
 
-Forgel Code — thin console client for Forgel over the engine's machine-readable
-commands.
+Forgel Code — thin terminal client for Forgel over the daemon's API through its
+SDK.
 
-The client does not import the engine. Its only channel is running
-`forgel <command> --json` as a separate process and reading exactly one JSON
-object from stdout. The model, sandbox, independent QA, review and release
-approval stay in the engine: the client never calls a model, never reads
-project files and never runs checks itself.
+The client performs every one of its operations through the SDK over the Forgel
+daemon's documented API. The model, sandbox, independent QA, review and release
+approval stay in the engine behind the daemon: the client never calls a model,
+never reads project files and never runs checks itself. The client contains no
+engine code and imports nothing from the engine.
+
+The engine's command line remains the engine's own interface. The client uses it
+only for the local daemon's life cycle — starting a local daemon when none is
+running, stopping it and reporting its state — and for the engine's own version
+report it shows; every other client operation goes through the SDK over the
+daemon's API.
+
+The client declares the SDK as its one new runtime requirement and adds no other
+third-party runtime requirement.
 
 ## Install
 
 Forgel Code installs with one command, and that command installs the `forgel`
-engine the client runs as well: one action leaves a working client-and-engine
-pair, with no second program to find, install or version-match. Running it
-exactly as shown needs no option, flag or follow-up step. It needs Python 3.9 or
-newer with the `pip` module it ships.
+engine and the SDK the client uses as well: one action leaves a working
+client-and-engine pair, with no second program or dependency to find, install or
+version-match. Running it exactly as shown needs no option, flag or follow-up
+step. It needs Python 3.9 or newer with the `pip` module it ships.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/forgel-dev/code/main/install.sh | sh
@@ -27,14 +36,16 @@ is a published release and `forgel-code --version` names the version that
 release declares.
 
 The installer creates and uses a dependency environment of its own for the
-installation and places in it every runtime dependency the installed products
-need. The installation owns that environment: the installed client and every
-launcher the installation places start from it and never from a runtime or a
-package collection supplied elsewhere on the machine, so the client keeps
-working when those outside locations are unavailable. No dependency,
-environment, activation or configuration step is needed before or after the
-installation — the client is usable at once, including from a terminal you
-start afterwards, with nothing to prepare by hand.
+installation and places in it the client, the SDK the client uses and every
+runtime dependency the installed products need. The installation owns that
+environment: the installed client, the SDK and every launcher the installation
+places start from it and never from a runtime or a package collection supplied
+elsewhere on the machine, so the client keeps working when those outside
+locations are unavailable. The SDK does not bring the engine; the engine comes
+from the run's engine step, and the engine's command line remains the engine's
+own interface. No dependency, environment, activation or configuration step is
+needed before or after the installation — the client is usable at once,
+including from a terminal you start afterwards, with nothing to prepare by hand.
 
 The `forgel-code` launcher goes into `~/.local/bin`, and that directory is
 added to `PATH` through one marked block in the profile your login shell reads.
@@ -47,6 +58,13 @@ When the environment or a required dependency cannot be prepared, the run ends
 unsuccessfully, names the failed step and the next action, and reports no
 installed version. A previously working installation still works at its
 previous version and no partial or competing environment becomes selected.
+
+The SDK the client uses is placed in that same dependency environment from a
+released source that satisfies the version requirement the client declares. A
+successful run states the SDK version it placed. When the SDK cannot be obtained
+or does not satisfy that requirement, the run ends unsuccessfully naming the
+required version, the version found or offered and the next action, and a
+previously working installation keeps working at its previous versions.
 
 | Login shell | Profile file that receives the block |
 | --- | --- |
@@ -125,10 +143,11 @@ setting is active still finds the engine where the engine's installer placed it.
 The engine installation creates and owns a dependency environment of its own and
 places in it every runtime dependency the engine needs, including its publishing
 integration and its usage accounting. A client installed together with the
-engine shares that same environment, so the installed `forgel` command, the
-`forgel-code` command and every launcher the installation places start from that
-one dependency set and never from a runtime or package collection supplied
-elsewhere on the machine.
+engine shares that same environment, and the run places the client and the SDK
+the client uses in it, so the installed `forgel` command, the `forgel-code`
+command and every launcher the installation places start from that one
+dependency set and never from a runtime or package collection supplied elsewhere
+on the machine. The SDK does not bring the engine.
 
 Once the engine and the client are in place, the same run also takes care of
 the engine's background worker. When a worker was already running before the
@@ -146,12 +165,21 @@ prints no success.
 
 ### Engine version
 
-The client declares one minimum supported engine version: it accepts an engine
-at that version or newer and refuses engine-backed work when the engine it finds
-is older. `forgel-code --version` prints that same declared version, so the
-value the client enforces and the value you read are one. A reader whose engine
-is missing or too old sees a message that says what is wrong and what to run
-instead of a bare not-found error:
+The client declares one minimum supported engine version: it accepts a
+same-machine engine at that version or newer and refuses engine-backed work when
+the engine it finds is older. `forgel-code --version` prints that same declared
+version, so the value the client enforces and the value you read are one. The
+minimum is judged against the same-machine engine from that engine's own version
+report. A connection to a remote daemon is judged by the daemon's interface
+version instead of the engine's version report, and a remote daemon whose
+interface version the client does not support is reported as a clear
+incompatibility rather than an unexplained failure.
+
+On start the session shows an ASCII logo together with the Forgel Code version
+and the engine version it read from the engine's own version report; on a remote
+target the engine version is shown as unavailable when no engine report can be
+read. A reader whose same-machine engine is missing or too old sees a message
+that says what is wrong and what to run instead of a bare not-found error:
 
 - **No engine.** The client reports that it requires the `forgel` engine, names
   the minimum supported engine version, and says that it could not be started.
@@ -171,8 +199,8 @@ Asking the client about itself does not need an engine. Its version output,
 `forgel-code --version`, prints the client's version together with the minimum
 supported engine version, and answers with no engine installed and without
 contacting the network; so does the diagnostic answer, `forgel-code --help`.
-Every command that needs the engine fails with the message above while no engine
-at or above the declared minimum is present.
+Every command on a same-machine target fails with the message above while no
+engine at or above the declared minimum is present.
 
 ### Engine source
 
@@ -210,10 +238,12 @@ engine-backed commands keep failing until one is in place; the default
 installation at the top of this section is the way to obtain a supported one
 and share the engine's dependency environment with the client.
 
-The client has no dependencies and builds through the small in-tree PEP 517
-backend (`_build_backend.py`), so the installer never needs a package index.
-Editable installs are not supported: the backend implements only the
-`build_wheel` and `build_sdist` hooks.
+The client declares the SDK as its one runtime requirement and adds no other
+third-party runtime requirement; it contains no engine code and imports nothing
+from the engine. It builds through the small in-tree PEP 517 backend
+(`_build_backend.py`), so the installer never needs a package index. Editable
+installs are not supported: the backend implements only the `build_wheel` and
+`build_sdist` hooks.
 
 ### Options
 
@@ -224,6 +254,7 @@ Editable installs are not supported: the backend implements only the
 | `FORGEL_CODE_PROFILE` | shell profile that receives the `PATH` block, instead of the detected one; the uninstall cleans it too |
 | `FORGEL_CODE_NO_MODIFY_PATH` | set it to leave the shell profile untouched |
 | `FORGEL_CODE_TAG` | install a published tag instead of the newest published release |
+| `FORGEL_SDK_SOURCE` | local SDK copy or SDK repository source the run obtains the SDK from (default `https://github.com/forgel-dev/sdk`) |
 | `FORGEL_INSTALL_ROOT` | engine install location whose dependency environment the client shares in a combined installation (default `~/.local/share/forgel`) |
 
 With `FORGEL_CODE_NO_MODIFY_PATH=1` no profile file is opened for writing, no
@@ -234,10 +265,44 @@ exits with code 0. The engine part of the run still happens.
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-The client runs the `forgel` engine the default installation leaves on `PATH`;
-use `--engine PATH` or `$FORGEL_ENGINE` to point the client at a specific
-binary. `forgel-code --version` prints the installed version together with the
-minimum supported engine version.
+The client uses the same-machine daemon automatically, with no token configured
+by you. The `forgel` engine the default installation leaves on `PATH` is used
+only for its own version report and for the local daemon's life cycle; use
+`--engine PATH` or `$FORGEL_ENGINE` to point the client at a specific engine
+executable. `forgel-code --version` prints the installed version together with
+the minimum supported engine version.
+
+### Remote daemon
+
+To point the client at a daemon on another machine, give its protected address
+together with an access token:
+
+```sh
+forgel-code --remote https://forgel.example.com --token "$FORGEL_TOKEN"
+```
+
+The address is an `https://` host address with an optional port and no path,
+query, credentials, fragment or user name or password; the token is the access
+token that daemon accepts. The same two settings can be supplied through the
+environment:
+
+| Variable | Effect |
+| --- | --- |
+| `FORGEL_CODE_REMOTE` | protected https address of a remote daemon (default: none, the same-machine daemon is used) |
+| `FORGEL_CODE_TOKEN` | access token for the remote daemon |
+
+An option given on the command line wins over its environment variable.
+Supplying one of the two settings without the other is refused before any
+connection is attempted, with a message naming what is missing: a remote target
+needs both an address and a token, while supplying neither uses the same-machine
+daemon. The access token never appears in anything the client states.
+
+A local daemon is started only for a same-machine target. For a remote target
+the client never starts a local daemon: when the remote daemon does not answer,
+the client reports the address and what happened and says that no local daemon is
+started for a remote target. A remote daemon whose interface version the client
+does not support is reported as a clear incompatibility naming the versions,
+rather than as an unexplained failure.
 
 ### Update
 
@@ -315,16 +380,16 @@ working or holding pending messages, and the input line is placed for the size
 the display has.
 
 Each message that is neither a slash operation nor a session-ending word is
-handed to the engine as one free-form model request and the model's answer is
-shown in the session. The session also shows the
-project it is working on and how it found it, and reads the task and release
-state from the engine when it opens, while one of your requests runs and after
-each of them, so what a request produced — including a change made elsewhere in
-the meantime — is shown with that request and never earlier. While you are not
-asking anything the session keeps following the work of the project it is on —
-or, with no project selected, the work the daemon reports for every project it
-holds — so work the engine moves from one task to the next appears as it
-happens; a read that finds nothing new writes nothing at all.
+handed to the daemon as one free-form model request through the SDK and the
+model's answer is shown in the session. The session also shows the project it is
+working on and how it found it, and reads the task and release state from the
+daemon when it opens, while one of your requests runs and after each of them, so
+what a request produced — including a change made elsewhere in the meantime — is
+shown with that request and never earlier. While you are not asking anything the
+session keeps following the work of the project it is on — or, with no project
+selected, the work the daemon reports for every project it holds — so work the
+daemon moves from one task to the next appears as it happens; a read that finds
+nothing new writes nothing at all.
 
 The session summarises the task state beside the input line as one compact
 working-state section of at most two rows, for the project you are working on:
@@ -337,7 +402,7 @@ unfiltered and without attributing any of it to a project of the session's own:
 the daemon's list of the projects it holds is shown whole and contiguous, closed
 by its own rule, and a list the daemon's report does not spell out is built from
 the projects it names. Each entry names its own project and keeps the state the
-engine words for it current as that project's work moves, and the work wording
+daemon words for it current as that project's work moves, and the work wording
 never stands inside the list itself. A report that states each project's own
 state shows each project's own work under its own name beneath the list, with
 the task in progress, that project's number of completed tasks and last
@@ -354,9 +419,9 @@ only watching — those same rows are updated in place: the task now in progress
 the newly last completed task and the new next task with their counts. The
 section keeps its two rows even when a part has nothing to say, that row staying
 empty, so the area never changes size or place as the work moves. Every task
-status the engine reports changing and every release stage the engine reports
+status the daemon reports changing and every release stage the daemon reports
 moving to is also written into the dialog as its own activity entry, in the
-order the engine reports them, marked so it stays apart from the ordinary
+order the daemon reports them, marked so it stays apart from the ordinary
 dialogue text and from an action entry. Each entry keeps its place in the
 scrollback as later activity and the answer arrive, so you can scroll back to
 it, and a report that says what it already says adds no entry. A section that
@@ -366,12 +431,12 @@ doing are written once where they changed, a state that says what it already
 says is not written again, so an idle session adds nothing.
 
 While one of your requests runs, the same section shows the work as it happens
-instead of waiting for the answer: it names the task the engine reports as being
+instead of waiting for the answer: it names the task the daemon reports as being
 worked on, and, while a release runs, the stage that release has reached. The
 name changes as the work moves from one task or stage to the next and the
 section keeps its place and its at-most-two rows, while the reported changes
 join the dialog as activity entries in the order they happen and the message
-you are typing is never taken away. A moment in which the engine reports
+you are typing is never taken away. A moment in which the daemon reports
 nothing new keeps the running work named rather than emptying the section, and
 when the work ends the section settles on the outcome it actually reached: work
 that fails reads as failed, work you interrupt reads as interrupted, and a
@@ -440,7 +505,7 @@ order the actions happen: the entry names the action, what it acted on and how
 it ended. A started action settles into its final outcome in the same entry
 when it finishes, so no line is shown twice; a failed or refused one states the
 short reason the run gave and the session keeps running. An action the request
-never finished — the answer was interrupted, the engine failed, the call timed
+never finished — the answer was interrupted, the daemon failed, the call timed
 out or the answer could not be read — is marked as not completed, and the
 session says what happened and what to do next. The entries stay in the
 scrollback with the turn they belong to, in the order the actions happened
@@ -503,79 +568,81 @@ the answer to the question that asked it, exactly once, and the whole set is
 what the agent continues with. A request that printed its answer and is still
 reading its input for a question it asked stays open until that question is
 decided, so the decision reaches the agent after the answer as well. A question
-the engine keeps in its own state is shown the same way with no request running:
-the session reads the questions that wait from the state the engine reports while
+the daemon keeps in its own state is shown the same way with no request running:
+the session reads the questions that wait from the state the daemon reports while
 you are at the prompt, so a decision the agent comes to need is drawn as it is
 asked, before you send anything. The
 answer is recorded against the question it was given for, so it reaches the agent
 that asked it even when the request that asked it has ended. A question the
-engine's session reports belongs to the project that session names, so the answer
+daemon's session reports belongs to the project that session names, so the answer
 is delivered on that project even when the session is on no project itself; a
 state read that fails keeps the questions it last reported, so a question you
-never answered never leaves the list because the engine could not answer a read,
-and the session's short engine commands reach the engine one after another, so an
+never answered never leaves the list because the daemon could not answer a read,
+and the session's short daemon calls reach the daemon one after another, so an
 answer is never recorded while the state it belongs to is being read. While a
 question is open the keyboard acts inside it, the message you already composed
 stays as it was and is sent afterwards, and the rest of the session keeps
 working: the dialog, the actions, the proposals, the working-state section and
 the progress of the running request stay on the screen. Once you answer, the
 session states that the answer was taken, naming the question it belongs to, and
-the question leaves the screen; a question the engine reports as answered or
+the question leaves the screen; a question the daemon reports as answered or
 withdrawn leaves it as well. A question you never answered keeps its place and
 keeps waiting, even after the request that asked it has ended, and an answer
 that cannot be delivered leaves the question waiting with what you gave it
 rather than sending it to another question. A request that asks nothing shows no
 question at all, and the arrows and Enter keep working exactly as before.
 
-A slash that opens a message offers the engine's commands instead of leaving
+A slash that opens a message offers the daemon's commands instead of leaving
 you to remember their names. Typing `/` shows the commands the session can
 forward, every further character narrows the list to the names that begin with
 what you typed, and the first entry is highlighted. Up and Down walk the list
 while it is open — they never move the caret, recall an earlier message or wrap
 from the last entry to the first — and Enter runs the entry the highlight stands
-on. The command reaches the engine exactly as the engine's own command, so its
-answer is shown as the answer to any other request and picking it out of the
-list gives the same engine result as typing the whole name yourself. The
-free-text entry point is not offered, because a message is free text already,
-and neither is any command the session cannot forward. What you typed after the
-command name stays in the input window rather than travelling with the command.
-Escape closes the list without sending anything and keeps the text in the input
-as ordinary text, and the list comes back only when a new slash opens a message.
-A text after the slash that names no command shows a list with no entry that
-says so, and Enter then sends nothing and leaves the text for you to correct.
-Wherever no list is open, the arrows and Enter keep exactly the meaning they had.
+on. The command reaches the daemon through its command operation as its own
+command, so its answer is shown as the answer to any other request and picking
+it out of the list gives the same daemon result as typing the whole name
+yourself. The free-text entry point is not offered, because a message is free
+text already, and neither is any command the session cannot forward. What you
+typed after the command name stays in the input window rather than travelling
+with the command. Escape closes the list without sending anything and keeps the
+text in the input as ordinary text, and the list comes back only when a new slash
+opens a message. A text after the slash that names no command shows a list with
+no entry that says so, and Enter then sends nothing and leaves the text for you
+to correct. Wherever no list is open, the arrows and Enter keep exactly the
+meaning they had.
 
 Every message you send takes one of three paths:
 
 | You write | What happens |
 | --- | --- |
-| a message that opens with `/` | the session offers the engine's commands and forwards the chosen one to the engine as its own command |
+| a message that opens with `/` | the session offers the daemon's commands and forwards the chosen one to the daemon as its own command |
 | a session-ending word — `exit`, `quit`, `leave`, `bye`, `logout`, `выход`, `выйти`, `пока`, `хватит`, `конец`, `завершить`, `заверши сеанс` — or the end of the input | the session ends |
-| any other message | the message goes to the engine as a model request exactly as you typed it and the model's answer is shown |
+| any other message | the message goes to the daemon as a model request exactly as you typed it and the model's answer is shown |
 
 The client never parses, rewords or intercepts ordinary text. A message that
 names a task without naming an action, or that reads like an action — accepting
 or retrying a task, sending it back for rework, pausing or resuming work,
-naming a goal or switching the project — is handed to the engine as written and
+naming a goal or switching the project — is handed to the daemon as written and
 answered by the model; nothing you type is withheld or answered locally. A
 message that opens with a slash stays a slash operation and is never sent as a
 model request instead.
 
-When an engine call fails, the session shows the reason and the next possible
+When a daemon call fails, the session shows the reason and the next possible
 step and stays usable for the next request; leaving after a failure needs no
-restart. Leaving ends the session even while the engine is still working on
+restart. Leaving ends the session even while the daemon is still working on
 something the session asked for: the client stops without waiting for that
-work to answer and gives the terminal back. An engine that is missing, older
-than the client supports, refusing, timing out or returning something the
-client cannot read does not close the session either: the session says what
-happened and what to do next, keeps accepting messages, and retries the check
-so a later message works once a supported engine is in place. The explicit
-one-shot commands still report the same failure and exit non-zero. Replies
-follow the language of your message, while the text the engine receives stays
-exactly as you typed it.
+work to answer and gives the terminal back. A daemon that cannot be reached,
+refuses the target, answers with an interface version the client does not
+support, times out or returns something the client cannot read does not close
+the session either, and neither does a missing or older same-machine engine: the
+session says what happened and what to do next, keeps accepting messages, and
+retries the check so a later message works once a supported daemon or engine is
+in place. The explicit one-shot commands still report the same failure and exit
+non-zero. Replies follow the language of your message, while the text the daemon
+receives stays exactly as you typed it.
 
 Leaving ends the session at once: the client sends nothing further to the
-engine. Key material never reaches the screen, because a value that names a
+daemon. Key material never reaches the screen, because a value that names a
 secret is replaced before it is shown, and the conversation that is kept holds
 that same replaced text.
 
@@ -602,56 +669,50 @@ never appear here and never reach the agent. There is one conversation per
 working place, so there is nothing to pick, name, search or prune.
 
 The interactive session adds no capability of its own: every answer and every
-piece of state comes from the engine, and the client still calls no model, reads
-no project and runs no check. All commands below keep working one-shot, with the
-same output, exit status and `--json` form as before.
+piece of state comes from the daemon through the SDK, and the client still
+calls no model, reads no project and runs no check. All commands below keep
+working one-shot, with the same output, exit status and `--json` form as before.
 
 ## Commands
 
-Every client command is a thin wrapper over an existing engine command, and
-the engine is always called with `--json`. `<key>` below is the project the
-client session selected with `forgel-code use`; the interactive session also
-resolves it on its own when it opens, as described under
-[Active project](#active-project). A one-shot command started while nothing was
-selected passes no `--project`, so the engine keeps its own active project.
+Every client command performs one operation of the daemon's published API
+through the SDK. `<key>` below is the project the client session selected with
+`forgel-code use`; the interactive session also resolves it on its own when it
+opens, as described under [Active project](#active-project). A one-shot command
+started while nothing was selected sends no project key, so the daemon keeps its
+own active project.
 
-| Client command | Engine command | Purpose |
-| --- | --- | --- |
-| `forgel-code say <phrase>` | `forgel say "<phrase>"` | Turn a free phrase into a task |
-| `forgel-code status` | `forgel status` | State of the task and the milestone |
-| `forgel-code tasks` | `forgel tasks` | List tasks |
-| `forgel-code task <task>` | `forgel tasks` | State of one task, picked out of the engine's task list |
-| `forgel-code accept <task>` | `forgel task accept --task <task> [--project <key>]` | Accept a task |
-| `forgel-code rework <task> <remark...>` | `forgel task reject --task <task> --notes "<remark>" [--project <key>]` | Send a task back for rework with remarks |
-| `forgel-code resume` | `forgel resume` | Start or resume work |
-| `forgel-code pause` | `forgel pause` | Pause work |
-| `forgel-code plan "<goal>" [--milestone <key>]` | `forgel plan [<key>] --goal "<goal>"` | Decompose the milestone goal into tasks |
-| `forgel-code history` | `forgel history` | Short session history |
-| `forgel-code projects` | `forgel projects` | List projects |
-| `forgel-code session` | `forgel session` | Show the session the engine reports |
-| `forgel-code use <key>` | `forgel use <key>` | Select the active project |
+| Client command | Purpose |
+| --- | --- |
+| `forgel-code say <phrase>` | Turn a free phrase into a task |
+| `forgel-code status` | State of the task and the milestone |
+| `forgel-code tasks` | List tasks |
+| `forgel-code task <task>` | State of one task, picked out of the daemon's task list |
+| `forgel-code accept <task>` | Accept a task |
+| `forgel-code rework <task> <remark...>` | Send a task back for rework with remarks |
+| `forgel-code resume` | Start or resume work |
+| `forgel-code pause` | Pause work |
+| `forgel-code plan "<goal>" [--milestone <key>]` | Decompose the milestone goal into tasks |
+| `forgel-code history` | Short session history |
+| `forgel-code projects` | List projects |
+| `forgel-code session` | Show the session the daemon reports |
+| `forgel-code use <key>` | Select the active project |
 
-`forgel-code` does not read a project itself: `task <task>` asks the engine for
+`forgel-code` does not read a project itself: `task <task>` asks the daemon for
 its task list and shows the one task you named. If that task is not in the
-engine's answer — or appears there more than once — the client reports it and
+daemon's answer — or appears there more than once — the client reports it and
 exits with a non-zero code.
 
-`accept` and `rework` lean on the engine's `task` command and its positional
-actions: accepting is `task accept`, sending back is `task reject`, and the
-remarks travel in the engine's `--notes`. The client adds no subcommand and no
-option of its own. The exact engine calls behind them are:
+`accept` and `rework` act through the daemon's task operation: accepting sends
+the accept action and sending back sends the reject action, with the remarks
+travelling as the task's notes. The client adds no operation and no parameter of
+its own.
 
-```sh
-forgel task accept --task <task> --json
-forgel task reject --task <task> --notes "<remark>" --json
-```
-
-When the running engine does not provide the action a point needs, the client
-prints the engine's own message plus an explicit note ("no engine command for
-this point") and exits with a non-zero code instead of inventing behaviour.
-That decision is taken from the engine's return code and structured error
-fields, never from the wording of its message, so it does not depend on the
-locale.
+When the daemon does not provide the action a point needs, the client prints the
+daemon's own message plus an explicit note that the daemon offers no operation
+for this action, and exits with a non-zero code instead of inventing behaviour.
+That decision is taken from the structured failure the daemon returns, never
+from the wording of its message, so it does not depend on the locale.
 
 ### Output
 
@@ -662,14 +723,15 @@ exactly one JSON object to stdout:
 {"command": "status", "project": "acme", "ok": true, "result": {}}
 ```
 
-The `project` field is the project key actually handed to the engine, or `null`
-when nothing was passed. On failure — including an argument-parse error — the
+The `project` field is the project key actually sent to the daemon, or `null`
+when nothing was sent. On failure — including an argument-parse error — the
 client exits with a non-zero code and, with `--json`, prints one JSON object
-with `"ok": false` and the message under `error`. A structured engine refusal
-(`"ok": false` in the engine's answer) is a failure even when the engine exits
-with code 0, and its own fields are carried through. A failure report names the
-engine that answered: the path configured by `--engine`, `$FORGEL_ENGINE` or
-`forgel` leads the message.
+with `"ok": false` and the message under `error`. A structured daemon refusal
+is a failure even when the daemon's transport succeeds, and its own fields are
+carried through. A failure report names what failed: a same-machine daemon
+failure reports the daemon, a remote target reports the remote daemon or its
+address, and a refused same-machine engine names the engine executable — the
+path configured by `--engine`, `$FORGEL_ENGINE` or `forgel`.
 
 ### Active project
 
@@ -687,7 +749,7 @@ explicit project, or it has no project at all.
   nothing the owner sends is attributed to any project. Each such message is
   written under the name of the project that reported it, in the order it
   arrived, so no message is mistaken for another project's work; a message that
-  names no project belongs to none and is shown as the engine gave it. The
+  names no project belongs to none and is shown as the daemon gave it. The
   daemon's own report
   of the projects it holds is shown as well, read with every state read and while
   the owner waits at the prompt — when the session opens, after each request the
@@ -696,7 +758,7 @@ explicit project, or it has no project at all.
   becomes the session's project. The report names every project the daemon
   holds. The daemon's list is drawn whole and contiguous in the work area, with
   its header, every project's entry carrying that project's own name and the
-  state the engine words for it, and its closing rule; the list is built from
+  state the daemon words for it, and its closing rule; the list is built from
   the projects the report names even when its text spells none of them out. A
   project's work wording stands only in that project's own work rows below the
   list, never inside the list itself. Each project's own state is read on that
@@ -712,7 +774,7 @@ explicit project, or it has no project at all.
   and the same holds while the owner waits at the prompt without sending a
   request.
 
-The project the engine is currently working on never becomes the session's
+The project the daemon is currently working on never becomes the session's
 project, neither at start nor later, and a daemon message that names a project
 never makes it active. A startup folder that could not be consulted leaves the
 project undetermined: the screen states that, which reads differently from no
@@ -724,9 +786,9 @@ its daemon messages appear — a message naming another project is never shown,
 and neither is one that names no project at all, since it cannot belong to the
 active project — the header, the
 working-state section and the task list speak about it, and everything the
-session asks the engine concerns it, so tasks of another project never appear.
+session asks the daemon concerns it, so tasks of another project never appear.
 With no project active the screen shows the list of every project the daemon
-holds, unfiltered and with each project's identity and the state the engine
+holds, unfiltered and with each project's identity and the state the daemon
 words for it whole and readable, beside the work the daemon reports for every
 project it holds, unfiltered and without attributing any of it to a project of
 the session's own: a report that states each project's own state shows each
@@ -742,42 +804,47 @@ choice belongs to that session alone and is not recorded for the working
 place, so a later session opened in a folder of an attached project shows that
 folder's project.
 
-Every project-scoped command then passes `--project <key>`. The client attaches
-the key to the engine command a request actually becomes: the client's accept,
-rework and retry actions are the engine's `task` command, so they are scoped
-through it like any other. The commands that act on the installation rather
+Every project-scoped operation then sends the project key with the request. The
+client attaches the key to the operation a request actually becomes: the
+client's accept and rework actions act through the daemon's task operation, so
+they are scoped like any other. The commands that act on the installation rather
 than on a project — `resume`, `pause`, `history` and `projects` — take no
 project key, so the client sends none there and the request is never refused as
-malformed. `forgel-code projects` lists what the engine knows about.
-`forgel-code use <key>` selects a project for the one-shot commands as well,
-and they keep sending `--project <key>` until another key is selected. A project
+malformed. `forgel-code projects` lists what the daemon knows about.
+`forgel-code use <key>` selects a project for the one-shot commands as well, and
+they keep sending that project key until another key is selected. A project
 named that way is for those commands only: it never decides which project a
 session opens on. Set `FORGEL_CODE_HOME` to move the session file.
 
-### Engine calls and the daemon
+### Daemon calls and the local daemon
 
-The client waits for an engine call to end; it puts no wall-clock limit on it.
-The engine decides when a call is over: its liveness judge stops a call that
-cannot finish, and its model budget ends a call the provider has not answered
-for an hour. The engine's stdout is always decoded as UTF-8 and the child
-process does not receive the client's stdin.
+The client performs its operations through the SDK over the daemon's API and
+waits for a daemon call to end; it puts no wall-clock limit on it. The daemon
+decides when a call is over. Replies and the progress of the work arrive through
+the API's event stream while the request runs.
 
-Before a command that changes work — `say`, `plan`, `accept`, `rework`,
-`retry`, `resume` — the client asks the engine to make sure its daemon is
-running and starts one in the background when it is not. The daemon holds a
-single lock with a heartbeat every five minutes; a lock whose heartbeat is ten
-minutes old belongs to a dead process and is taken over. Two clients asking at
-the same moment therefore leave exactly one daemon working.
+A same-machine daemon needs no token configured by you: the client uses it
+automatically. When no local daemon is running, the client asks the engine's own
+life-cycle operation to start one in the background and then retries its
+request; a daemon that cannot be made available is reported promptly with what
+failed and what to do next. A remote target never starts a local daemon.
 
-`--json` and `--engine` are parsed as options of their own and are
-never substituted inside argument text, so a phrase or remark that mentions
-such a word reaches the engine unchanged. Put `--` before a remark that itself
-begins with a hyphen.
+The engine's command line is used by the client for nothing besides the local
+daemon's life cycle — starting a local daemon when none is running, stopping it
+and reporting its state — and for the engine's own version report; every other
+client operation goes through the SDK over the daemon's API. The daemon holds a
+single lock, so two clients asking at the same moment leave exactly one daemon
+working.
+
+`--json`, `--engine`, `--remote` and `--token` are parsed as options of their
+own and are never substituted inside argument text, so a phrase or remark that
+mentions such a word reaches the daemon unchanged. Put `--` before a remark that
+itself begins with a hyphen.
 
 ## Tests
 
-From a checkout the suite needs nothing but the Python standard library and no
-network access:
+From a checkout the suite needs the Python standard library, the SDK the client
+depends on and no network access:
 
 ```sh
 python -m unittest discover -s tests
