@@ -1229,42 +1229,21 @@ class Composition:
     def action_lines(self, item: Item, width: int) -> List[str]:
         """One action entry: what was done, on what, and how it ended.
 
-        The compact entry stays on one line: a long target is shortened so the
-        action and its outcome remain legible beside it. The whole target and
-        the whole result stay one request away, in the entry of details.
+        The entry opens with the action's name, its target and how it ended on
+        one compact row, so every entry reads the same way wherever it is
+        shown and whatever work reported it. What the work reports about the
+        action — the role or runtime, the stage, the release and task, a retry,
+        its progress and its result — follows in indented rows under it. The
+        whole target and the whole result stay one request away, in the entry
+        of details.
         """
         data = item.data
         name = str(data.get("name") or "") or self.labels.get("action_unknown", "?")
         target = str(data.get("target") or "")
         reason = str(data.get("reason") or "")
-        actor = str(data.get("actor") or "")
-        stage = str(data.get("stage") or "")
-        release = str(data.get("release") or "")
-        task = str(data.get("task") or "")
-        retry_of = str(data.get("retry_of") or "")
-        progress = str(data.get("progress") or "")
-        project = str(data.get("project") or "")
         outcome = self.action_outcome(data)
-        head = ACTION_MARKER
-        if project:
-            head += " [" + project + "]"
-        if actor:
-            head += " " + actor
-        head += " " + name
+        head = ACTION_MARKER + " " + name
         tail = "  " + outcome
-        extra: List[str] = []
-        if stage:
-            extra.append(self.labels.get("action_stage", "stage %s") % stage)
-        if release:
-            extra.append(self.labels.get("action_release", "release %s") % release)
-        if task and task not in head and task not in target:
-            extra.append(self.labels.get("action_task", "task %s") % task)
-        if retry_of:
-            extra.append(self.labels.get("action_retry", "retry of %s") % retry_of)
-        if extra:
-            tail += " [" + "; ".join(extra) + "]"
-        if progress and data.get("outcome") == ACTION_STARTED:
-            tail += " — " + shorten(progress, max(8, width // 3))
         if reason and data.get("outcome") in (ACTION_FAILED, ACTION_NOT_COMPLETED):
             # A failed action states why, in as few words as fit the entry.
             tail += " " + shorten(reason, max(8, width // 3))
@@ -1272,7 +1251,53 @@ class Composition:
         # The target is never dropped from the entry: a line that does not fit
         # beside a long action name wraps instead.
         shown = shorten(target, max(8, room)) if target else ""
-        return plain_lines(head + (" " + shown if shown else "") + tail, width)
+        lines = plain_lines(head + (" " + shown if shown else "") + tail, width)
+        lines.extend(self.action_attribution_lines(data, width))
+        return lines
+
+    def action_attribution_lines(
+        self, data: Dict[str, Any], width: int
+    ) -> List[str]:
+        """What the work reported about one action, as rows under its entry.
+
+        The attribution stays under the entry's own row so the entry itself
+        keeps the one shape every action has: its name, its target and its
+        outcome. A surface that shows no colour reads the same rows.
+        """
+        parts: List[str] = []
+        project = str(data.get("project") or "")
+        actor = str(data.get("actor") or "")
+        stage = str(data.get("stage") or "")
+        release = str(data.get("release") or "")
+        task = str(data.get("task") or "")
+        retry_of = str(data.get("retry_of") or "")
+        progress = str(data.get("progress") or "")
+        result = str(data.get("result") or "")
+        outcome = data.get("outcome")
+        if project:
+            parts.append("[" + project + "]")
+        if actor:
+            parts.append(actor)
+        if stage:
+            parts.append(self.labels.get("action_stage", "stage %s") % stage)
+        if release:
+            parts.append(self.labels.get("action_release", "release %s") % release)
+        if task:
+            parts.append(self.labels.get("action_task", "task %s") % task)
+        if retry_of:
+            parts.append(self.labels.get("action_retry", "retry of %s") % retry_of)
+        if result and outcome not in (ACTION_FAILED, ACTION_NOT_COMPLETED):
+            parts.append(self.labels.get("result", "result:") + " " + result)
+        if progress and outcome == ACTION_STARTED:
+            parts.append(
+                self.labels.get("action_progress", "progress:") + " " + progress
+            )
+        if not parts:
+            return []
+        indent = "    "
+        room = max(8, width - len(indent))
+        rows = plain_lines(" · ".join(parts), room)
+        return [indent + row for row in rows]
 
     def action_detail_lines(
         self,

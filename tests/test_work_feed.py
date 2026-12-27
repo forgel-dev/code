@@ -173,9 +173,8 @@ class SnapshotAndEventsTest(FeedCase):
             lambda: any("in progress: t-1 open the entry point" in row and "release stage: audit" in row for row in session.section),
             "the subscription's snapshot never reached the section",
         )
-        # Joining work already under way shows its current stage as the
-        # starting point of the history in the main area.
-        self.assertIn("release stage: audit", self.dialog(session))
+        # A snapshot is the current state, never a reported transition.
+        self.assertNotIn(screen.ACTIVITY_MARKER, self.dialog(session))
 
         state["tasks"] = [
             {"id": "t-1", "state": "done", "title": "open the entry point"},
@@ -594,12 +593,32 @@ class WorkFrameShapeTest(FeedCase):
             time.sleep(0.02)
         self.assertEqual(list(session.section), before_section)
         dialog = self.dialog(session)
-        actions = [
-            line for line in dialog.splitlines() if line.startswith(screen.ACTION_MARKER)
+        rows = dialog.splitlines()
+        starts = [
+            index
+            for index, line in enumerate(rows)
+            if line.startswith(screen.ACTION_MARKER)
         ]
-        self.assertEqual(len(actions), 1, dialog)
-        for fragment in ("coder", "edit", "src/app.py", "failed", "stage developer"):
-            self.assertIn(fragment, actions[0])
+        self.assertEqual(len(starts), 1, dialog)
+        entry = [rows[starts[0]]]
+        for line in rows[starts[0] + 1:]:
+            if not line.startswith("    "):
+                break
+            entry.append(line)
+        # The entry keeps the one row every action has and carries what the
+        # work reported about it on the rows beneath it.
+        self.assertRegex(
+            rows[starts[0]], r"^• edit src/app\.py  failed$"
+        )
+        text = "\n".join(entry)
+        for fragment in (
+            "coder",
+            "stage developer",
+            "release 0.9.0",
+            "task t-1",
+            "failed",
+        ):
+            self.assertIn(fragment, text)
         self.assertEqual(session.work_entries[0].get("status"), "running")
         self.assertEqual(session.release_stage, "audit")
 

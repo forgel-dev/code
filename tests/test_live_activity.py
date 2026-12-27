@@ -376,10 +376,7 @@ class LiveActivityTest(ActivityCase):
             "%s task t-3 publish the release: ready → running" % ACTIVITY_MARKER,
             "%s release stage: finalize" % ACTIVITY_MARKER,
         ]
-        positions = [
-            next(index for index, row in enumerate(rows) if line in row)
-            for line in transitions
-        ]
+        positions = [rows.index(line) for line in transitions]
         self.assertEqual(positions, sorted(positions), "\n".join(rows))
         # The tool activity is its own entry, apart from the ordinary text.
         action_rows = [row for row in rows if row.startswith(screen.ACTION_MARKER)]
@@ -489,9 +486,7 @@ class IdleActivityTest(ActivityCase):
         self.assertEqual(
             self.screen.output, before, "a read that found the same work wrote"
         )
-        self.assertIn(
-            "%s release stage: audit" % ACTIVITY_MARKER, self.screen.text()
-        )
+        self.assertNotIn(ACTIVITY_MARKER, self.screen.text())
 
         self.set_state(
             self.state(

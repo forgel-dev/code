@@ -14,6 +14,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import tempfile
 import time
 import unittest
@@ -129,11 +130,21 @@ class FeedCase(unittest.TestCase):
         return "\n".join(session.composition.conversation(160))
 
     def actions(self, session) -> list:
-        return [
-            line
-            for line in self.dialog(session).splitlines()
-            if line.startswith(screen.ACTION_MARKER)
-        ]
+        """The action entries as whole entries: the row and its attribution."""
+        lines = self.dialog(session).splitlines()
+        entries: list = []
+        index = 0
+        while index < len(lines):
+            line = lines[index]
+            index += 1
+            if not line.startswith(screen.ACTION_MARKER):
+                continue
+            entry = [line]
+            while index < len(lines) and lines[index].startswith("    "):
+                entry.append(lines[index])
+                index += 1
+            entries.append("\n".join(entry))
+        return entries
 
     def drain_until(self, session, predicate, description: str) -> None:
         deadline = time.monotonic() + 15.0
@@ -185,6 +196,18 @@ class ConcreteActionTest(FeedCase):
         self.assertEqual(len(running), 1, running)
         for fragment in ("coder", "edit", "src/app.py", "developer", "0.9.0", "t-1", "running"):
             self.assertIn(fragment, running[0])
+        # The entry keeps the compact row every action is parsed from: the
+        # name right after the bullet, its target, and the state as the final
+        # word after two or more spaces.
+        match = re.match(
+            r"^\s*•\s*(?P<tool>\S+)\s+(?P<target>.*?)\s{2,}"
+            r"(?P<state>running|completed|done|failed)\s*$",
+            running[0].splitlines()[0],
+        )
+        self.assertIsNotNone(match, running[0])
+        self.assertEqual(match.group("tool"), "edit")
+        self.assertEqual(match.group("target"), "src/app.py")
+        self.assertEqual(match.group("state"), "running")
 
         # On-going progress updates the same running entry, never a new one.
         self.daemon.push_event(
@@ -225,7 +248,8 @@ class ConcreteActionTest(FeedCase):
         retry = [
             line for line in self.actions(session) if "retry of" in line
         ][0]
-        self.assertIn("coder edit src/app.py", retry)
+        for fragment in ("edit src/app.py", "coder", "retry of"):
+            self.assertIn(fragment, retry)
         self.daemon.push_event(
             "activity",
             id="a-2",
@@ -332,8 +356,75 @@ class ConcreteActionTest(FeedCase):
         self.assertIn("beta.py", rows)
 
 
+class RepeatedActionTest(FeedCase):
+    def test_reports_without_an_id_update_one_entry_without_new_output(self) -> None:
+        state = {
+            "project": "acme",
+            "tasks": [
+                {"id": "t-1", "state": "running", "title": "open the entry point"}
+            ],
+            "release": {"version": "0.9.0", "state": "running", "stage": "audit"},
+        }
+        session = self.start(state, project="acme")
+        session.start_work_feed()
+        self.drain_until(
+            session,
+            lambda: any("in progress: t-1" in row for row in session.section),
+            "the opening snapshot never arrived",
+        )
+        shared = {
+            "project": "acme",
+            "actor": "coder",
+            "action": "read_file",
+            "target": "src/app.py",
+        }
+        self.daemon.push_event("activity", state="running", **shared)
+        self.drain_until(
+            session,
+            lambda: len(self.actions(session)) == 1,
+            "the running action never appeared",
+        )
+        self.daemon.push_event(
+            "activity_progress", state="running", elapsed=2.0, **shared
+        )
+        self.drain_until(
+            session,
+            lambda: "2.0s" in self.actions(session)[0],
+            "the progress never updated the running entry",
+        )
+        self.assertEqual(len(self.actions(session)), 1)
+        # A repeated report that says what the entry already says adds neither
+        # an entry nor output.
+        before = self.dialog(session)
+        for _ in range(5):
+            self.daemon.push_event("activity", state="running", **shared)
+            self.daemon.push_event(
+                "activity_progress", state="running", elapsed=2.0, **shared
+            )
+        for _ in range(20):
+            session.drain_work_feed()
+            time.sleep(0.02)
+        self.assertEqual(len(self.actions(session)), 1)
+        self.assertEqual(self.dialog(session), before)
+
+
+class ReleaseRowTest(FeedCase):
+    def test_the_release_row_names_the_stage_and_follows_it(self) -> None:
+        state = {
+            "project": "acme",
+            "tasks": [],
+            "release": {"version": "0.9.0", "stage": "audit"},
+        }
+        session = self.start(state, project="acme")
+        session.refresh()
+        self.assertIn("release: 0.9.0 audit", session.state_journal)
+        session.release_stage = "finalize"
+        session.follow_release_row()
+        self.assertIn("release: 0.9.0 finalize", session.state_journal)
+
+
 class ReportedHistoryTest(FeedCase):
-    def test_recent_history_and_current_stage_are_shown_once_in_order(self) -> None:
+    def test_reported_history_is_shown_in_order_without_a_replayed_stage(self) -> None:
         state = {
             "project": "acme",
             "tasks": [
@@ -384,18 +475,55 @@ class ReportedHistoryTest(FeedCase):
         ordered = [
             "release stage: audit",
             "task t-1 open the entry point: running → done",
-            "read_file",
-            "release stage: finalize",
+            "read_file src/app.py",
         ]
         positions = [dialog.index(item) for item in ordered]
         self.assertEqual(positions, sorted(positions), dialog)
-        self.assertIn("0.9.0", dialog)
         self.assertIn("coder", dialog)
+        self.assertIn("stage developer", dialog)
+        # The current stage follows from the state itself, never replayed as
+        # a transition entry, and is named in the working-state section.
+        self.assertIn("release stage: finalize", "\n".join(session.section))
+        self.assertNotIn(
+            "%s release stage: finalize" % screen.ACTIVITY_MARKER, dialog
+        )
 
         # The same snapshot again writes none of it a second time.
         before = self.dialog(session)
         session.apply_feed_snapshot(snapshot)
         self.assertEqual(self.dialog(session), before)
+
+    def test_a_long_reported_history_is_bounded_to_one_page(self) -> None:
+        state = {
+            "project": "acme",
+            "tasks": [
+                {"id": "t-1", "state": "running", "title": "open the entry point"}
+            ],
+            "release": {"version": "0.9.0", "state": "running", "stage": "finalize"},
+        }
+        session = self.start(state, project="acme")
+        history = ["step %d finished" % index for index in range(200)]
+        page = screen.diff_page_rows(session.terminal.size()[1])
+        self.assertTrue(
+            session.apply_feed_snapshot(
+                {
+                    "project": "acme",
+                    "tasks": state["tasks"],
+                    "release": state["release"],
+                    "stage": "finalize",
+                    "history": history,
+                }
+            )
+        )
+        dialog = self.dialog(session)
+        shown = [
+            line
+            for line in dialog.splitlines()
+            if line.startswith(screen.ACTIVITY_MARKER)
+        ]
+        self.assertLessEqual(len(shown), page, dialog)
+        self.assertIn("step 199 finished", dialog)
+        self.assertNotIn("step 0 finished", dialog)
 
 
 class DiffPageTest(unittest.TestCase):

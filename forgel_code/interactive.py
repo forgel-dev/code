@@ -23,7 +23,7 @@ import threading
 import time
 from typing import Any, Dict, List, Optional, Sequence, TextIO, Tuple
 
-from . import __version__, commands, compat, markup, remote, slash, stream
+from . import __version__, commands, compat, markup, remote, screen, slash, stream
 from .daemon import Daemon
 from .editor import Composer
 from .engine import Engine, EngineError
@@ -3530,6 +3530,35 @@ def release_text(payload: Any) -> Optional[str]:
     return None
 
 
+RELEASE_STATE_FIELDS = ("state", "status", "phase")
+
+
+def release_state_text(payload: Any, lang: str) -> Tuple[str, str, bool]:
+    """The release row of the work state, its base value and stage following.
+
+    The row names the release as the engine reports it. When the release
+    record carries no wording of its own state, the stage the release reached
+    is named on the row and the row follows that stage as it moves, so the
+    work state always says where the release stands.
+    """
+    unknown = _message("release_unknown", lang)
+    if not isinstance(payload, dict):
+        return unknown, unknown, False
+    text = release_text(payload) or unknown
+    stage = release_stage(payload)
+    if not stage or stage.lower() in text.lower():
+        return text, text, False
+    value = payload.get("release")
+    named = isinstance(value, dict) and any(
+        str(value.get(name) or "").strip() for name in RELEASE_STATE_FIELDS
+    )
+    if named:
+        return text, text, False
+    if text == unknown:
+        return stage, unknown, True
+    return text + " " + stage, text, True
+
+
 def reply_text(payload: Any) -> Optional[str]:
     """The agent's reply inside an engine answer, without the envelope."""
     if not isinstance(payload, dict):
@@ -4210,9 +4239,11 @@ class InteractiveSession:
         self.work_feed: Optional[WorkFeed] = None
         self.feed_projects: Dict[str, Dict[str, Any]] = {}
         self.feed_failure: Optional[str] = None
-        # The concrete actions the live feed reported, by identifier, so a
-        # running action is updated in place and a retry stands beside it.
+        # The concrete actions the live feed reported, by identifier and, when
+        # a report names none, by what it did and acted on, so a running action
+        # is updated in place and a retry stands beside it.
         self.feed_action_items: Dict[str, Item] = {}
+        self.feed_action_by_key: Dict[tuple, Item] = {}
         self.feed_retries: Dict[str, int] = {}
         # The history entries the work already reported when the session joined
         # it, so a restored subscription never writes one of them twice.
@@ -4222,6 +4253,12 @@ class InteractiveSession:
         # The actions the owner's own request stream already showed, so a work
         # event of the same action never shows it a second time.
         self.stream_action_ids: set = set()
+        self.stream_action_items: Dict[str, Item] = {}
+        self.stream_action_keys: Dict[tuple, Item] = {}
+        # Whether the release row of the work state follows the release stage,
+        # and the value it states before the stage is named on it.
+        self.release_row_stage_driven = False
+        self.release_row_base = ""
         # Whether a request is in flight and the concrete action the engine
         # reported for it last. While a request runs the indicator stays on the
         # screen; it is removed as soon as the turn ends.
@@ -5647,8 +5684,12 @@ class InteractiveSession:
             self.release_name = None
         if status is None:
             release = _message("release_unknown", self.lang)
+            self.release_row_base = release
+            self.release_row_stage_driven = False
         else:
-            release = release_text(status) or _message("release_unknown", self.lang)
+            release, self.release_row_base, self.release_row_stage_driven = (
+                release_state_text(status, self.lang)
+            )
         text = [self.project_line()]
         if not self.project:
             # Every message the daemon reports appears, whatever project the
@@ -6180,17 +6221,19 @@ class InteractiveSession:
 
     def activity_attribution(
         self,
-        release: str = "",
         project: str = "",
         base: str = "",
     ) -> str:
-        """The release and project an activity entry belongs to, as a suffix."""
-        parts: List[str] = []
-        if release and release not in base:
-            parts.append(_message("action_release", self.lang) % release)
+        """The project an activity entry belongs to, when none is selected.
+
+        A session with a project selected shows that project's work alone, so
+        its entries need no project named on them. A session with no project
+        shows every project's work, so each entry names the project it belongs
+        to.
+        """
         if project and project not in base:
-            parts.append(_message("action_project", self.lang) % project)
-        return (" · " + " · ".join(parts)) if parts else ""
+            return " · " + (_message("action_project", self.lang) % project)
+        return ""
 
     def observe_tasks(
         self,
@@ -6242,30 +6285,18 @@ class InteractiveSession:
                     old,
                     now["shown"],
                 )
-                stage = now.get("stage") or ""
-                if stage and stage.lower() not in (
-                    now["state"].lower(),
-                    now["shown"].lower(),
-                ):
-                    base += " · " + (
-                        _message("action_stage", self.lang) % stage
-                    )
-                reported.append(
-                    base + self.activity_attribution("", label, base)
-                )
+                reported.append(base + self.activity_attribution(label, base))
             elif (
                 before.get("stage", "") != now.get("stage", "")
                 and now.get("stage")
             ):
                 old_stage = before.get("stage") or ""
-                base = _message("activity_task_stage", self.lang) % (
+                base = _message("activity_task_change", self.lang) % (
                     now["name"],
                     old_stage or "-",
                     now["stage"],
                 )
-                reported.append(
-                    base + self.activity_attribution("", label, base)
-                )
+                reported.append(base + self.activity_attribution(label, base))
         return reported
 
     def observe_stage(
@@ -6277,20 +6308,56 @@ class InteractiveSession:
     ) -> Optional[str]:
         """The entry for a release stage that changed since the last read.
 
-        The first stage a project reports while work is already under way is
-        the starting point of the history shown, and a later report of a
-        different stage is one transition. A release that names no stage is not
-        a stage the client may invent, so no entry is written for it; the
-        section still follows the engine's report.
+        The first stage a project reports is its starting point: the state the
+        session joins is stated where the work stands, and only a later report
+        of a different stage is one transition. A release that names no stage
+        is not a stage the client may invent, so no entry is written for it;
+        the section still follows the engine's report.
         """
-        if scope in self.activity_stages and self.activity_stages[scope] == stage:
+        if scope not in self.activity_stages:
+            self.activity_stages[scope] = stage
+            return None
+        if self.activity_stages[scope] == stage:
             return None
         self.activity_stages[scope] = stage
         if not stage:
             return None
         base = _message("section_stage", self.lang) % stage
         label = project_label or self.project_label(scope)
-        return base + self.activity_attribution(release, label, base)
+        return base + self.activity_attribution(label, base)
+
+    def follow_release_row(self) -> None:
+        """Let the release row of the work state follow the stage it reached.
+
+        A release record whose own state wording names the release already
+        states where it stands; one that carries none names the stage on its
+        row, and that row follows every later stage the work reports.
+        """
+        if not self.release_row_stage_driven or not self.project:
+            return
+        stage = self.release_stage
+        if not stage:
+            return
+        journal = list(self.state_journal)
+        if len(journal) < 2:
+            return
+        row = journal[1]
+        if stage.lower() in row.lower():
+            return
+        prefix = _message("release", self.lang).split("%s")[0]
+        if not row.startswith(prefix):
+            return
+        value = row[len(prefix):]
+        unknown = _message("release_unknown", self.lang)
+        if not value or value == unknown:
+            return
+        base = self.release_row_base or value
+        named = stage if base == unknown else base + " " + stage
+        if journal[1] == prefix + named:
+            return
+        journal[1] = prefix + named
+        self.state_journal = journal
+        self.sync_work()
 
     def report_activity(self, entries: Sequence[str]) -> bool:
         """Add reported activity entries to the session, in the order given.
@@ -6361,6 +6428,7 @@ class InteractiveSession:
         if stage_entry:
             activity.append(stage_entry)
         self.report_activity(activity)
+        self.follow_release_row()
         if working is not None:
             # Work that started takes the place of what the work area showed.
             self.running_task = task_name(working)
@@ -6419,6 +6487,7 @@ class InteractiveSession:
         if stage_entry:
             activity.append(stage_entry)
         self.report_activity(activity)
+        self.follow_release_row()
         self.show_section()
         self.paint()
 
@@ -6550,9 +6619,7 @@ class InteractiveSession:
                     name = label
                     break
         label = self.project_label(key, name)
-        history_changed, history_stages = self.apply_feed_history(
-            payload, key, label
-        )
+        history_changed = self.apply_feed_history(payload, key, label)
         # A snapshot is the project's whole state: the release and the task it
         # reports as current are the ones it names, and none is kept from a
         # snapshot before it.
@@ -6566,9 +6633,7 @@ class InteractiveSession:
             "release": feed_release_name(payload),
             "task": str(payload.get("task") or "").strip() or None,
         }
-        display_changed = self.apply_feed_display(
-            key, snapshot=True, history_stages=history_stages
-        )
+        display_changed = self.apply_feed_display(key, snapshot=True)
         if history_changed:
             self.keep()
         return bool(history_changed or display_changed)
@@ -6639,6 +6704,14 @@ class InteractiveSession:
         label = " ".join(part for part in (name, target) if part).strip()
         return label or str(data.get("id") or "").strip() or fallback or "?"
 
+    def action_key(self, data: Dict[str, Any], scope: str = "") -> tuple:
+        """What makes two reports the same action when neither names its id."""
+        return (
+            str(scope or "").strip().lower(),
+            str(data.get("name") or "").strip(),
+            str(data.get("target") or "").strip(),
+        )
+
     def _add_new_feed_action_item(self, data: Dict[str, Any]) -> Item:
         if self.composition.live() is not None:
             item = self.composition.report_action(data)
@@ -6648,15 +6721,67 @@ class InteractiveSession:
         self.keep()
         return item
 
+    ACTION_MERGE_FIELDS = (
+        "name",
+        "actor",
+        "target",
+        "reason",
+        "result",
+        "stage",
+        "release",
+        "task",
+        "progress",
+        "project",
+        "retry_of",
+    )
+
+    def merge_action_item(self, item: Item, data: Dict[str, Any]) -> bool:
+        """Apply one report to an entry already shown; ``False`` if it says the same."""
+        changed = False
+        final_states = (ACTION_DONE, ACTION_FAILED, ACTION_NOT_COMPLETED)
+        for field in self.ACTION_MERGE_FIELDS:
+            value = data.get(field)
+            if value in (None, ""):
+                continue
+            if item.data.get(field) != value:
+                item.data[field] = value
+                changed = True
+        if data.get("outcome") and item.data.get("outcome") != data["outcome"]:
+            item.data["outcome"] = data["outcome"]
+            changed = True
+        if data.get("outcome") in final_states and item.data.get("progress"):
+            item.data["progress"] = ""
+            changed = True
+        if changed:
+            self.composition.journal_touch()
+        return changed
+
     def add_feed_action(self, data: Dict[str, Any]) -> bool:
-        """Show one concrete work action, updating it in place by identifier."""
+        """Show one concrete work action, updating it in place by identity.
+
+        A repeated report of the same action is the same entry, never a second
+        one: the entry improves in place as its state, progress and result
+        arrive. An action the owner's own request already showed is settled on
+        that same entry, matched by its identifier or, when none is carried, by
+        what it did and what it acted on. A retry is its own entry naming the
+        action it repeats.
+        """
         data = dict(data)
         identifier = str(data.get("id") or "")
+        scope = self.project or str(data.get("project") or "")
+        key = self.action_key(data, scope)
         if identifier and identifier in self.stream_action_ids:
-            # The owner's own request stream already showed this action.
+            item = self.stream_action_items.get(identifier)
+            if item is not None:
+                return self.merge_action_item(item, data)
             return False
+        stream_item = self.stream_action_keys.get(key)
+        if stream_item is not None:
+            return self.merge_action_item(stream_item, data)
         retry_ref = str(data.get("retry_of") or "")
         item = self.feed_action_items.get(identifier) if identifier else None
+        if item is None:
+            item = self.feed_action_by_key.get(key)
         if item is not None:
             previous_outcome = str(item.data.get("outcome") or "")
             final_states = (ACTION_DONE, ACTION_FAILED, ACTION_NOT_COMPLETED)
@@ -6679,30 +6804,12 @@ class InteractiveSession:
                 self.feed_action_items[new_id] = retry_item
                 if identifier:
                     self.feed_action_items[identifier] = retry_item
+                self.feed_action_by_key[key] = retry_item
                 return True
-            for field in (
-                "name",
-                "actor",
-                "target",
-                "reason",
-                "result",
-                "stage",
-                "release",
-                "task",
-                "progress",
-                "project",
-            ):
-                value = data.get(field)
-                if value not in (None, ""):
-                    item.data[field] = value
-            if data.get("outcome"):
-                item.data["outcome"] = data["outcome"]
-            if data.get("outcome") in final_states:
-                item.data["progress"] = ""
-            self.composition.journal_touch()
+            changed = self.merge_action_item(item, data)
             if data.get("outcome") in final_states:
                 self.keep()
-            return True
+            return changed
         if retry_ref:
             earlier = (
                 None
@@ -6733,6 +6840,7 @@ class InteractiveSession:
             data["id"] = identifier
         item = self._add_new_feed_action_item(data)
         self.feed_action_items[identifier] = item
+        self.feed_action_by_key[key] = item
         return True
 
     def add_feed_proposal(
@@ -6773,134 +6881,208 @@ class InteractiveSession:
             changed = True
         return changed
 
-    def apply_feed_history(
+    def history_entries(
         self, payload: Dict[str, Any], key: str, label: str
-    ) -> Tuple[bool, set]:
-        """Show the recent history the work reports when the session joins it."""
-        changed = False
-        stages: set = set()
-        _present, current_stage = feed_stage(payload)
-        for entry in feed_history_payloads(payload):
-            if isinstance(entry, str):
-                if current_stage and current_stage in entry:
-                    stages.add(current_stage)
-                if self.report_history_text(entry, key, label):
-                    changed = True
+    ) -> List[Dict[str, Any]]:
+        """The reported recent history as the entries the main area can show."""
+        entries: List[Dict[str, Any]] = []
+        for raw in feed_history_payloads(payload):
+            if isinstance(raw, str):
+                text = raw.strip()
+                if not text:
+                    continue
+                full = text + self.activity_attribution(label, text)
+                entries.append(
+                    {
+                        "kind": ACTIVITY,
+                        "token": ("text", key, text),
+                        "text": full,
+                    }
+                )
                 continue
-            if not isinstance(entry, dict):
+            if not isinstance(raw, dict):
                 continue
-            event = str(entry.get("event") or entry.get("kind") or "").strip().lower()
-            stage_text = _feed_text(entry.get("stage"))
-            if stage_text and event not in ACTIVITY_EVENT_KINDS:
-                stages.add(stage_text)
-            target = _feed_text(_feed_first(entry, FEED_ACTION_TARGET_FIELDS))
-            change = feed_change_data(entry, event or "proposal", target)
+            event = str(raw.get("event") or raw.get("kind") or "").strip().lower()
+            stage_text = _feed_text(raw.get("stage"))
+            target = _feed_text(_feed_first(raw, FEED_ACTION_TARGET_FIELDS))
+            change = feed_change_data(raw, event or "proposal", target)
             if change is not None:
                 identifier = str(change.get("id") or "")
-                token = (
-                    "proposal",
-                    key,
-                    identifier or repr(change.get("files")),
+                files = self.mask_files(change.get("files") or [])
+                if not files:
+                    continue
+                entries.append(
+                    {
+                        "kind": PROPOSAL,
+                        "token": (
+                            "proposal",
+                            key,
+                            identifier or repr(files),
+                        ),
+                        "data": change,
+                    }
                 )
-                if token not in self.feed_proposals_seen and token not in self.feed_history_seen:
-                    self.feed_history_seen.add(token)
-                    if self.add_feed_proposal(change, key, label):
-                        changed = True
                 continue
+            action: Optional[Dict[str, Any]] = None
             if event in ACTIVITY_EVENT_KINDS:
                 if event == "idle":
                     continue
-                action = feed_activity_action(entry, event, label)
-                if action is not None:
-                    identifier = str(action.get("id") or "")
-                    token = (
-                        ("action", key, identifier)
-                        if identifier
-                        else (
-                            "action",
-                            key,
-                            action.get("name"),
-                            action.get("target"),
-                            action.get("outcome"),
-                        )
-                    )
-                    if token in self.feed_history_seen:
-                        continue
-                    if identifier and identifier in self.feed_action_items:
-                        continue
-                    self.feed_history_seen.add(token)
-                    if self.add_feed_action(action):
-                        changed = True
-                continue
-            has_action = bool(
-                _feed_first(entry, FEED_ACTION_NAME_FIELDS)
-                or _feed_first(entry, FEED_ACTOR_FIELDS)
-            )
-            if event in stream.ACTION_KINDS or (
-                has_action
-                and (
-                    "state" in entry
-                    or "status" in entry
-                    or "action" in entry
-                    or "actor" in entry
+                action = feed_activity_action(raw, event, label)
+            else:
+                has_action = bool(
+                    _feed_first(raw, FEED_ACTION_NAME_FIELDS)
+                    or _feed_first(raw, FEED_ACTOR_FIELDS)
                 )
-            ):
-                action = feed_activity_action(entry, "activity", label)
-                if action is not None:
-                    identifier = str(action.get("id") or "")
-                    token = (
-                        ("action", key, identifier)
-                        if identifier
-                        else (
-                            "action",
-                            key,
-                            action.get("name"),
-                            action.get("target"),
-                            action.get("outcome"),
-                        )
+                if event in stream.ACTION_KINDS or (
+                    has_action
+                    and (
+                        "state" in raw
+                        or "status" in raw
+                        or "action" in raw
+                        or "actor" in raw
                     )
-                    if (
-                        token not in self.feed_history_seen
-                        and not (identifier and identifier in self.feed_action_items)
-                    ):
-                        self.feed_history_seen.add(token)
-                        if self.add_feed_action(action):
-                            changed = True
-                    continue
+                ):
+                    action = feed_activity_action(raw, "activity", label)
+            if action is not None:
+                identifier = str(action.get("id") or "")
+                token = (
+                    ("action", key, identifier)
+                    if identifier
+                    else (
+                        "action",
+                        key,
+                        action.get("name"),
+                        action.get("target"),
+                        action.get("outcome"),
+                    )
+                )
+                entries.append({"kind": ACTION, "token": token, "data": action})
+                continue
             text = _feed_text(
-                _feed_first(entry, ("text", "summary", "description"))
+                _feed_first(raw, ("text", "summary", "description"))
             )
             if text:
-                if current_stage and current_stage in text:
-                    stages.add(current_stage)
-                if self.report_history_text(text, key, label):
-                    changed = True
+                full = text + self.activity_attribution(label, text)
+                entries.append(
+                    {
+                        "kind": ACTIVITY,
+                        "token": ("text", key, text),
+                        "text": full,
+                    }
+                )
                 continue
-            release = _feed_text(_feed_first(entry, ("release", "release_id")))
+            release = _feed_text(_feed_first(raw, ("release", "release_id")))
             task = _feed_text(
-                _feed_first(entry, ("task", "task_id", "work_id", "id"))
+                _feed_first(raw, ("task", "task_id", "work_id", "id"))
             )
             if task:
-                title = _feed_text(_feed_first(entry, ("title", "name")))
+                title = _feed_text(_feed_first(raw, ("title", "name")))
                 shown = (task + " " + title).strip() if title else task
                 base = _message("action_task", self.lang) % shown
                 if stage_text:
                     base += ": " + stage_text
-                full = base + self.activity_attribution(release, label, base)
-                token = ("text", key, full)
-                if token not in self.feed_history_seen:
-                    self.feed_history_seen.add(token)
-                    if self.report_activity([full]):
-                        changed = True
+                full = base + self.activity_attribution(label, base)
+                entries.append(
+                    {
+                        "kind": ACTIVITY,
+                        "token": ("text", key, full),
+                        "text": full,
+                    }
+                )
             elif stage_text:
                 base = _message("section_stage", self.lang) % stage_text
-                full = base + self.activity_attribution(release, label, base)
-                token = ("text", key, full)
-                if token not in self.feed_history_seen:
-                    self.feed_history_seen.add(token)
-                    if self.report_activity([full]):
-                        changed = True
-        return changed, stages
+                full = base + self.activity_attribution(label, base)
+                entries.append(
+                    {
+                        "kind": ACTIVITY,
+                        "token": ("text", key, full),
+                        "text": full,
+                    }
+                )
+        return entries
+
+    def reported_history_room(self) -> Tuple[int, int, int]:
+        """The width, height and rows reported history may take on the screen.
+
+        Reported history arrives above the input window when the session joins
+        work already under way. The rows already standing there — the identity,
+        the dialog, the work state and the live part — keep their place, so the
+        reported history is given at most one visible page of the main area and
+        at most the rows free on the screen. Joining work therefore never fills
+        the terminal or pushes output already written away.
+        """
+        width, height = self.terminal.size()
+        width, height = max(1, width), max(1, height)
+        page = screen.diff_page_rows(height)
+        if not self.terminal.is_tty():
+            return width, height, page
+        used = len(self.identity_block(width))
+        used += len(self.composition.conversation(width, height))
+        used += 2 + len(self.composition.work_lines())
+        used += len(self.composition.section_lines(width))
+        used += len(self.composition.indicator_lines(width))
+        used += screen.INPUT_MIN_ROWS + screen.BLOCK_ROWS
+        return width, height, min(page, max(0, height - used))
+
+    def history_entry_lines(
+        self, entry: Dict[str, Any], width: int, height: int
+    ) -> List[str]:
+        """The rows one reported history entry takes on the screen."""
+        kind = entry["kind"]
+        if kind == ACTION:
+            item = Item(ACTION, dict(entry["data"]))
+        elif kind == PROPOSAL:
+            files = self.mask_files(entry["data"].get("files") or [])
+            item = Item(
+                PROPOSAL,
+                {"id": entry["data"].get("id") or "", "files": files},
+            )
+        else:
+            item = Item(ACTIVITY, {"text": entry.get("text") or ""})
+        return self.composition.item_lines(item, max(1, width), height)
+
+    def apply_feed_history(
+        self, payload: Dict[str, Any], key: str, label: str
+    ) -> bool:
+        """Show the recent history the work reports when the session joins it.
+
+        The reported history is the starting point of the work already under
+        way. Only the part that fits within one visible page of the main area
+        is written, keeping the entries nearest the current moment, so joining
+        work with a long history never fills the terminal or pushes the dialog
+        already on the screen away. Each reported entry is shown once, and the
+        current stage and task state follow from the state itself.
+        """
+        entries = self.history_entries(payload, key, label)
+        if not entries:
+            return False
+        width, height, budget = self.reported_history_room()
+        chosen: List[Dict[str, Any]] = []
+        used = 0
+        for entry in reversed(entries):
+            if entry["token"] in self.feed_history_seen:
+                continue
+            rows = len(self.history_entry_lines(entry, width, height))
+            if used + rows > budget:
+                break
+            chosen.append(entry)
+            used += rows
+        self.feed_history_seen.update(entry["token"] for entry in entries)
+        changed = False
+        for entry in reversed(chosen):
+            kind = entry["kind"]
+            if kind == ACTION:
+                if self.add_feed_action(entry["data"]):
+                    changed = True
+            elif kind == PROPOSAL:
+                if self.add_feed_proposal(entry["data"], key, label):
+                    changed = True
+            else:
+                self.composition.add_activity_item(
+                    Item(ACTIVITY, {"text": entry["text"]})
+                )
+                changed = True
+        return changed
 
     def report_history_text(
         self, text: str, key: str, label: str
@@ -6913,17 +7095,15 @@ class InteractiveSession:
         if token in self.feed_history_seen:
             return False
         self.feed_history_seen.add(token)
-        full = shown + self.activity_attribution("", label, shown)
+        full = shown + self.activity_attribution(label, shown)
         return self.report_activity([full])
 
     def apply_feed_display(
         self,
         key: str,
         snapshot: bool = False,
-        history_stages: Optional[set] = None,
     ) -> bool:
         """Show the work state the feed last reported."""
-        stages = history_stages or set()
         if self.project:
             state = self.feed_projects.get(self.project)
             if state is None:
@@ -6942,14 +7122,10 @@ class InteractiveSession:
             self.project_stages[self.project] = stage
             changed = False
             if snapshot:
+                # A snapshot is the state the session joins, never a replayed
+                # transition: it sets the baseline and the display.
                 self.observe_tasks(tasks, self.project, release)
-                if stage and stage in stages:
-                    self.activity_stages.setdefault(self.project, stage)
-                stage_entry = self.observe_stage(
-                    stage, self.project, release
-                )
-                if stage_entry:
-                    changed = self.report_activity([stage_entry]) or changed
+                self.observe_stage(stage, self.project, release)
             else:
                 activity = self.observe_tasks(tasks, self.project, release)
                 stage_entry = self.observe_stage(stage, self.project, release)
@@ -6970,6 +7146,7 @@ class InteractiveSession:
                 self.work_outcome = None
             elif self.work_outcome is None:
                 self.running_task = None
+            self.follow_release_row()
             return self.update_section() or changed
         projects: List[Tuple[str, str, List[Dict[str, Any]], Optional[str]]] = []
         work: List[Dict[str, Any]] = []
@@ -6994,11 +7171,7 @@ class InteractiveSession:
             )
             if snapshot:
                 self.observe_tasks(tasks, key, release, label)
-                if stage and stage in stages:
-                    self.activity_stages.setdefault(key, stage)
-                stage_entry = self.observe_stage(stage, key, release, label)
-                if stage_entry:
-                    changed = self.report_activity([stage_entry]) or changed
+                self.observe_stage(stage, key, release, label)
             else:
                 activity = self.observe_tasks(tasks, key, release, label)
                 stage_entry = self.observe_stage(
@@ -7541,6 +7714,8 @@ class InteractiveSession:
         self.active = True
         self.begin_indicator()
         self.stream_action_ids = set()
+        self.stream_action_items = {}
+        self.stream_action_keys = {}
         self.running_task = None
         self.work_outcome = None
         earlier = list(self.composition.blocks)
@@ -7646,29 +7821,25 @@ class InteractiveSession:
         elif event.kind == stream.ACTION:
             data = self.action_text(event)
             identifier = str(data.get("id") or "")
-            if identifier and identifier in self.feed_action_items:
+            item = None
+            if identifier:
+                item = self.feed_action_items.get(identifier) or (
+                    self.stream_action_items.get(identifier)
+                )
+            if item is not None and item.kind == ACTION:
                 # The live feed already opened this action's entry: settle the
                 # same entry instead of showing the action a second time.
-                item = self.feed_action_items[identifier]
-                for field in (
-                    "name",
-                    "target",
-                    "reason",
-                    "id",
-                    "result",
-                    "actor",
-                    "stage",
-                ):
-                    value = data.get(field)
-                    if value not in (None, ""):
-                        item.data[field] = value
-                if data.get("outcome"):
-                    item.data["outcome"] = data["outcome"]
-                self.composition.journal_touch()
+                self.merge_action_item(item, data)
+                if data.get("id") and not item.data.get("id"):
+                    item.data["id"] = identifier
             else:
-                self.composition.report_action(data)
+                item = self.composition.report_action(data)
             if identifier:
                 self.stream_action_ids.add(identifier)
+                self.stream_action_items[identifier] = item
+            self.stream_action_keys[
+                self.action_key(data, self.project or "")
+            ] = item
             action = indicator_action_text(data)
             if action:
                 self.update_indicator(action)
@@ -7748,11 +7919,15 @@ class InteractiveSession:
         self.activity_stages = {}
         self.project_stages = {}
         self.feed_action_items = {}
+        self.feed_action_by_key = {}
         self.feed_retries = {}
         self.feed_history_seen = set()
         self.feed_proposals_seen = set()
         self.feed_sequence = 0
         self.stream_action_ids = set()
+        self.stream_action_items = {}
+        self.stream_action_keys = {}
+        self.release_row_stage_driven = False
         self.running_task = None
         self.work_outcome = None
         self.section = [""] * MAX_SECTION_ROWS
@@ -7787,11 +7962,15 @@ class InteractiveSession:
         self.activity_stages = {}
         self.project_stages = {}
         self.feed_action_items = {}
+        self.feed_action_by_key = {}
         self.feed_retries = {}
         self.feed_history_seen = set()
         self.feed_proposals_seen = set()
         self.feed_sequence = 0
         self.stream_action_ids = set()
+        self.stream_action_items = {}
+        self.stream_action_keys = {}
+        self.release_row_stage_driven = False
         self.running_task = None
         self.work_outcome = None
         self.section = [""] * MAX_SECTION_ROWS
@@ -8024,6 +8203,8 @@ class InteractiveSession:
         self.active = True
         self.begin_indicator()
         self.stream_action_ids = set()
+        self.stream_action_items = {}
+        self.stream_action_keys = {}
         self.forget_proposal()
         # A question still waiting for the owner keeps its place while the next
         # request starts: the owner may be answering it as that request is sent,

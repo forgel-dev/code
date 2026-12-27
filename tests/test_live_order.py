@@ -494,9 +494,7 @@ class LiveOrderTest(OrderCase):
         self.assertEqual(rows_after.index(task_change), place)
         action = self.row_index(rows_after, ACTION_MARKER + " read_file")
         later = rows_after.index(second_change)
-        stage = next(
-            index for index, row in enumerate(rows_after) if stage_change in row
-        )
+        stage = rows_after.index(stage_change)
         self.assertLess(place, action, "\n".join(rows_after))
         self.assertLess(action, later, "\n".join(rows_after))
         self.assertLess(later, stage, "\n".join(rows_after))
