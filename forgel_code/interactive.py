@@ -3638,6 +3638,9 @@ class InteractiveSession:
         # The four regions and the composed input.
         self.composition = Composition(_screen_labels(self.lang), self.reply_style())
         self.composer = Composer()
+        # The input line is edited by the owner's keys and read when the screen
+        # is drawn, so the two never see it half changed.
+        self.input_lock = threading.RLock()
         # The engine's commands offered after a slash, and where the list stands.
         self.suggest = slash.Suggestions()
         # The working place the session is held in — the directory the client
@@ -3682,7 +3685,12 @@ class InteractiveSession:
         self.leave_requested = False
         # The read beside the input, and the moment of the last one.
         self.state_reader: Optional[threading.Thread] = None
+        self.state_read_lock = threading.Lock()
         self.state_read_at = 0.0
+        # The live work feed is applied beside the input as well, never on the
+        # path that reads a keystroke.
+        self.feed_worker: Optional[threading.Thread] = None
+        self.feed_stop = threading.Event()
         # The proposal the agent is waiting for an answer to, and whether the
         # request that carried it has already been answered.
         self.proposal: Optional[Dict[str, Any]] = None
@@ -4506,7 +4514,7 @@ class InteractiveSession:
                 # exactly one of the two is ever given.
                 state["text"] = ""
             state["required"] = False
-        self.paint()
+        self.paint(echo=True)
 
     def type_answer(self, text: str) -> None:
         """Add the owner's own words to the free-text form of the question."""
@@ -4520,7 +4528,7 @@ class InteractiveSession:
                 # the place of the option that was picked.
                 state["choice"] = -1
             state["required"] = False
-        self.paint()
+        self.paint(echo=True)
 
     def erase_answer(self) -> None:
         """Take the last written character back out of the free-text form."""
@@ -4531,7 +4539,7 @@ class InteractiveSession:
                 return
             state["text"] = text[:-1]
             state["required"] = False
-        self.paint()
+        self.paint(echo=True)
 
     def toggle_choice(self) -> None:
         """Tick or untick the option the highlight stands on."""
@@ -4549,7 +4557,7 @@ class InteractiveSession:
                 checked.append(choice)
             state["checked"] = sorted(checked)
             state["required"] = False
-        self.paint()
+        self.paint(echo=True)
 
     def confirm_question(self) -> None:
         """Deliver the answer to the question that asked it, and to no other.
@@ -4583,7 +4591,7 @@ class InteractiveSession:
         if not selected and not text:
             with self.question_lock:
                 self.question_input["required"] = True
-            self.paint()
+            self.paint(echo=True)
             return
         answer = {
             "question": str(question.get("id") or ""),
@@ -4699,7 +4707,12 @@ class InteractiveSession:
 
     # -- drawing ---------------------------------------------------------
 
-    def paint(self) -> None:
+    def input_snapshot(self) -> Tuple[str, str, int]:
+        """The text being composed, the prompt and the caret, as one read."""
+        with self.input_lock:
+            return self.composer.text(), PROMPT, self.composer.caret()
+
+    def paint(self, echo: bool = False) -> None:
         """Draw what changed, on whichever surface the session writes to.
 
         A terminal keeps what it was written: everything the session has to say
@@ -4707,29 +4720,38 @@ class InteractiveSession:
         and only when it changed. Nothing is drawn for a keystroke that changed
         nothing, for an idle session or for a window that kept its size, so the
         screen stays as it is and a selection made on it stays selected.
+
+        An echo paint of a keystroke draws only the live part, so neither a
+        background state read nor a journal being rendered holds it back.
         """
-        with self.paint_lock:
-            self.show_question()
-            self.sync_suggestions()
-            if self.terminal.is_tty():
-                width, height = self.terminal.size()
-                painter = self.screen_painter
-                if painter is None:
-                    painter = ScreenPainter(
-                        self.terminal.write,
-                        identity=self.identity_block(width),
-                        history=self.restored_count,
-                    )
-                    self.screen_painter = painter
-                painter.paint(
-                    self.composition,
-                    width,
-                    height,
-                    self.composer.text(),
-                    PROMPT,
-                    self.composer.caret(),
-                )
-            else:
+        self.show_question()
+        self.sync_suggestions()
+        if self.terminal.is_tty():
+            width, height = self.terminal.size()
+            painter = self.screen_painter
+            if painter is None:
+                with self.paint_lock:
+                    painter = self.screen_painter
+                    if painter is None:
+                        painter = ScreenPainter(
+                            self.terminal.write,
+                            identity=self.identity_block(width),
+                            history=self.restored_count,
+                        )
+                        self.screen_painter = painter
+            text, prompt, caret = self.input_snapshot()
+            painter.paint(
+                self.composition,
+                width,
+                height,
+                text,
+                prompt,
+                caret,
+                echo=echo,
+                input_state=self.input_snapshot,
+            )
+        else:
+            with self.paint_lock:
                 self.log_painter.paint(self.composition)
 
     def status_line(self) -> str:
@@ -5660,6 +5682,44 @@ class InteractiveSession:
         feed.stop()
         feed.join(1.0)
 
+    def start_feed_worker(self) -> None:
+        """Apply the live work feed beside the input, never in its way."""
+        if self.feed_worker is not None and self.feed_worker.is_alive():
+            return
+        self.feed_stop.clear()
+        thread = threading.Thread(target=self._feed_loop, daemon=True)
+        self.feed_worker = thread
+        thread.start()
+
+    def stop_feed_worker(self) -> None:
+        """Stop applying the feed; the session is ending."""
+        self.feed_stop.set()
+        thread = self.feed_worker
+        self.feed_worker = None
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(2.0)
+
+    def _feed_loop(self) -> None:
+        """Apply what the live feed delivered while the owner is idle.
+
+        The keystroke path never drains the feed: its work state, activity and
+        report are applied here, so a slow state read, a slow render or a burst
+        of events cannot hold a typed character back.
+        """
+        while not self.feed_stop.wait(0.02):
+            if self.stopped:
+                return
+            if self.active or (
+                self.worker is not None and self.worker.running()
+            ):
+                continue
+            try:
+                changed = self.drain_work_feed()
+            except Exception:  # pragma: no cover - the session stays usable
+                continue
+            if changed:
+                self.read_reported_beside_input(force=True)
+
     def drain_work_feed(self) -> bool:
         """Apply the live work items the daemon delivered since the last drain."""
         feed = self.work_feed
@@ -5925,10 +5985,11 @@ class InteractiveSession:
         """
         if self.stopped or not self.engine_ready:
             return
-        self.state_read_at = time.monotonic()
-        thread = threading.Thread(target=self._read_state_once, daemon=True)
-        self.state_reader = thread
-        thread.start()
+        with self.state_read_lock:
+            self.state_read_at = time.monotonic()
+            thread = threading.Thread(target=self._read_state_once, daemon=True)
+            self.state_reader = thread
+            thread.start()
 
     def _read_state_once(self) -> None:
         try:
@@ -6018,16 +6079,17 @@ class InteractiveSession:
             return
         if self.active or (self.worker is not None and self.worker.running()):
             return
-        thread = self.state_reader
-        if thread is not None and thread.is_alive():
-            return
-        now = time.monotonic()
-        if not force and now - self.state_read_at < IDLE_STATE_INTERVAL:
-            return
-        self.state_read_at = now
-        thread = threading.Thread(target=self._read_reported_once, daemon=True)
-        self.state_reader = thread
-        thread.start()
+        with self.state_read_lock:
+            thread = self.state_reader
+            if thread is not None and thread.is_alive():
+                return
+            now = time.monotonic()
+            if not force and now - self.state_read_at < IDLE_STATE_INTERVAL:
+                return
+            self.state_read_at = now
+            thread = threading.Thread(target=self._read_reported_once, daemon=True)
+            self.state_reader = thread
+            thread.start()
 
     def _read_reported_once(self) -> None:
         try:
@@ -6037,10 +6099,11 @@ class InteractiveSession:
 
     def join_state_reader(self) -> None:
         """Let the read beside the input finish; the session is ending."""
-        thread = self.state_reader
+        with self.state_read_lock:
+            thread = self.state_reader
+            self.state_reader = None
         if thread is not None:
             thread.join(2.0)
-        self.state_reader = None
 
     # -- input ----------------------------------------------------------
 
@@ -6051,8 +6114,9 @@ class InteractiveSession:
         narrows it, and a message that no longer opens with a slash closes it,
         so the list and the text the owner reads never disagree.
         """
-        self.suggest.follow(self.composer.text())
-        self.composition.set_suggestions(self.suggest.surface())
+        with self.input_lock:
+            self.suggest.follow(self.composer.text())
+            self.composition.set_suggestions(self.suggest.surface())
 
     def read_keys(self, timeout: float = READ_TIMEOUT) -> List[Key]:
         """The keys that arrived, or none when the owner has not typed.
@@ -6109,12 +6173,12 @@ class InteractiveSession:
                 # comes back only when a new slash opens a message.
                 self.suggest.dismiss()
                 self.sync_suggestions()
-                self.paint()
+                self.paint(echo=True)
                 return
             if name in ("up", "down"):
                 self.suggest.move(-1 if name == "up" else 1)
                 self.sync_suggestions()
-                self.paint()
+                self.paint(echo=True)
                 return
             if name == "enter":
                 self.choose_suggestion()
@@ -6140,14 +6204,17 @@ class InteractiveSession:
             # nothing for a key it does not act on.
             return
         if name == "enter":
-            text = self.composer.text()
+            with self.input_lock:
+                text = self.composer.text()
             if text.strip():
                 self.submit(text)
             return
-        self.fit_composer()
-        if self.composer.handle(key) == "leave":
+        with self.input_lock:
+            self.fit_composer()
+            outcome = self.composer.handle(key)
+        if outcome == "leave":
             self.leave_requested = True
-        self.paint()
+        self.paint(echo=True)
 
     def choose_suggestion(self) -> None:
         """Accept the highlighted entry: the engine runs it, the rest stays typed.
@@ -6158,17 +6225,18 @@ class InteractiveSession:
         command accepts nothing: the text stays for the owner to correct and
         nothing is sent.
         """
-        message = self.composer.text()
-        name = self.suggest.highlighted()
-        if name is None:
-            return
-        keep = slash.remainder(message, name)
-        if keep:
-            self.composer.replace(keep)
-        else:
-            self.composer.clear()
+        with self.input_lock:
+            message = self.composer.text()
+            name = self.suggest.highlighted()
+            if name is None:
+                return
+            keep = slash.remainder(message, name)
+            if keep:
+                self.composer.replace(keep)
+            else:
+                self.composer.clear()
         self.sync_suggestions()
-        self.paint()
+        self.paint(echo=True)
         self.accept(slash.SLASH + name, name=name)
 
     def fit_composer(self) -> None:
@@ -6210,7 +6278,8 @@ class InteractiveSession:
             return
         if not text.strip():
             return
-        self.composer.clear()
+        with self.input_lock:
+            self.composer.clear()
         self.accept(text)
         self.paint()
 
@@ -6236,7 +6305,8 @@ class InteractiveSession:
             and not self.queued
             and (self.worker_thread is None or not self.worker_thread.is_alive())
         )
-        self.composer.remember(text)
+        with self.input_lock:
+            self.composer.remember(text)
         intent = {"kind": "command", "name": name} if name else resolve(text)
         kind = intent["kind"]
 
@@ -6638,7 +6708,9 @@ class InteractiveSession:
         if not surface:
             return False
         name = key.name
-        if name != "escape" and not self.composer.empty():
+        with self.input_lock:
+            composed = not self.composer.empty()
+        if name != "escape" and composed:
             # The message being composed owns the keyboard: its caret and
             # editing keys move through it and Enter sends it, while the task
             # view keeps its own keys whenever the input window holds no text.
@@ -6649,7 +6721,7 @@ class InteractiveSession:
             if name == "escape":
                 surface["mode"] = "list"
                 surface["detail_scroll"] = 0
-                self.paint()
+                self.paint(echo=True)
                 return True
             if name in (
                 "up",
@@ -6677,7 +6749,7 @@ class InteractiveSession:
                 else:
                     scroll = 10 ** 9
                 surface["detail_scroll"] = max(0, scroll)
-                self.paint()
+                self.paint(echo=True)
                 return True
             if name == "enter":
                 return True
@@ -6710,13 +6782,13 @@ class InteractiveSession:
             else:
                 index = len(entries) - 1
             surface["index"] = max(0, min(len(entries) - 1, index))
-            self.paint()
+            self.paint(echo=True)
             return True
         if name == "enter":
             if entries:
                 surface["mode"] = "detail"
                 surface["detail_scroll"] = 0
-                self.paint()
+                self.paint(echo=True)
             return True
         return False
 
@@ -6869,6 +6941,7 @@ class InteractiveSession:
             if not getattr(self.daemon, "is_remote", False):
                 self.engine.ensure_daemon()
             self.start_work_feed()
+        self.start_feed_worker()
         if not self.terminal.is_tty():
             self._log_write(PROMPT)
         # The one read that opens the session happens beside the input and is
@@ -6891,21 +6964,17 @@ class InteractiveSession:
                     # what it was already given. Nothing is written twice.
                     last_size = size
                     self.paint()
-                # Nothing was typed: apply the live work the daemon delivered
-                # and read what the engine reports with no request of the
-                # owner's own, so a question and a daemon message reach the
-                # screen as they arrive. A running request applies the feed
-                # on its own thread, so the owner's keys are never held back.
-                changed = False
-                if not self.active and (
-                    self.worker is None or not self.worker.running()
-                ):
-                    changed = self.drain_work_feed()
-                self.read_reported_beside_input(force=changed)
+                # Nothing was typed: read what the engine reports with no
+                # request of the owner's own, so a question and a daemon
+                # message reach the screen as they arrive. The live work feed
+                # is applied on its own thread, so the owner's keys are never
+                # held back.
+                self.read_reported_beside_input()
         except KeyboardInterrupt:  # pragma: no cover - interactive convenience
             pass
         finally:
             try:
+                self.stop_feed_worker()
                 self.join_state_reader()
                 if self.leave_requested:
                     # Leaving ends the session at once: nothing further is sent.

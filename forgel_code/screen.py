@@ -14,8 +14,9 @@ after the conversation is restored.
 from __future__ import annotations
 
 import re
+import threading
 import unicodedata
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from . import markup
 
@@ -763,22 +764,30 @@ class Composition:
         # owner asking for it again does not show it twice.
         self.detailed: Optional[Tuple[int, int]] = None
         self.revision = 0
+        # How often what the journal writes changed: the blocks, their items
+        # and the state area. A surface that only draws the live part again —
+        # a typed character, an indicator — leaves the journal as it is.
+        self.journal_revision = 0
 
     # -- content --------------------------------------------------------
 
     def touch(self) -> None:
         self.revision += 1
 
+    def journal_touch(self) -> None:
+        self.journal_revision += 1
+        self.revision += 1
+
     def add_owner(self, text: str) -> Block:
         block = Block("owner", text=text)
         self.blocks.append(block)
-        self.touch()
+        self.journal_touch()
         return block
 
     def add_answer(self, state: str = LIVE) -> Block:
         block = Block("agent", state=state)
         self.blocks.append(block)
-        self.touch()
+        self.journal_touch()
         return block
 
     def live(self) -> Optional[Block]:
@@ -799,7 +808,7 @@ class Composition:
         if block is None:
             block = self.add_answer()
         block.items.append(item)
-        self.touch()
+        self.journal_touch()
         return item
 
     def add_activity(self, texts: Sequence[str]) -> Block:
@@ -815,7 +824,7 @@ class Composition:
             state=DONE,
         )
         self.blocks.append(block)
-        self.touch()
+        self.journal_touch()
         return block
 
     def append_text(self, delta: str, source: str = "") -> None:
@@ -841,7 +850,7 @@ class Composition:
             if source:
                 delta = PROJECT_MARK % source + delta
             block.items.append(Item(TEXT, {"text": delta, "source": source}))
-        self.touch()
+        self.journal_touch()
 
     def finish(self, state: str) -> Optional[Block]:
         block = self.live()
@@ -852,7 +861,7 @@ class Composition:
         block.state = state
         if state == INTERRUPTED:
             block.items.append(Item(NOTICE, {"text": self.labels["interrupted"]}))
-        self.touch()
+        self.journal_touch()
         return block
 
     def set_work(
@@ -869,7 +878,7 @@ class Composition:
             return False
         self.work = wanted
         self.project_state = wanted_project
-        self.touch()
+        self.journal_touch()
         return True
 
     def coloured(self) -> bool:
@@ -974,7 +983,7 @@ class Composition:
 
     def set_labels(self, labels: Dict[str, str]) -> None:
         self.labels = labels
-        self.touch()
+        self.journal_touch()
 
     # -- actions --------------------------------------------------------
 
@@ -998,11 +1007,11 @@ class Composition:
                 for field, value in data.items():
                     if value not in (None, ""):
                         item.data[field] = value
-                self.touch()
+                self.journal_touch()
                 return item
         item = Item(ACTION, data)
         block.items.append(item)
-        self.touch()
+        self.journal_touch()
         return item
 
     def abandon_actions(self) -> bool:
@@ -1022,7 +1031,7 @@ class Composition:
         for item in pending:
             item.data["outcome"] = ACTION_NOT_COMPLETED
         if pending:
-            self.touch()
+            self.journal_touch()
         return bool(pending)
 
     def details_item(self) -> Optional[Item]:
@@ -2264,7 +2273,13 @@ class ScreenPainter:
     ) -> None:
         self.write = write
         self.journal = LogPainter(self._collect, width, drawn=True)
-        self.pending = ""
+        # The journal text being prepared: rendering grows with what is new in
+        # the conversation, so it happens beside the live part and outside the
+        # lock the input line is drawn under.
+        self._staged: List[str] = []
+        self.journal_lock = threading.Lock()
+        self.paint_lock = threading.Lock()
+        self.journal_revision: Optional[int] = None
         # The startup identity block, written once above everything else the
         # session has to say and never written again.
         self.identity = list(identity)
@@ -2284,7 +2299,7 @@ class ScreenPainter:
         self.size: Optional[Tuple[int, int]] = None
 
     def _collect(self, text: str) -> None:
-        self.pending += text
+        self._staged.append(text)
 
     def _history_lines(
         self, composition: "Composition", count: int, width: int
@@ -2402,18 +2417,42 @@ class ScreenPainter:
         text: str,
         prompt: str,
         caret: int,
+        echo: bool = False,
+        input_state: Optional[Callable[[], Tuple[str, str, int]]] = None,
     ) -> None:
-        """Write what is new, then draw the live part if it changed or the window did."""
+        """Write what is new, then draw the live part if it changed or the window did.
+
+        An echo paint only draws the live part: the input line, the indicator
+        and the section are laid out and changed without rendering the journal
+        or waiting for a render already under way. A full paint renders the
+        journal beside the live part and writes the two together, so a long
+        transcript never holds the lock the input line is drawn under.
+        """
         width = max(1, width)
-        self.pending = ""
-        resized = self.size != (width, height)
-        self.size = (width, height)
-        if width != self.journal.width:
-            # The rows were written at another width: what is not written yet
-            # continues at the new width instead of being written twice, and the
-            # row still growing ends where it stopped.
-            self.journal.resize(width)
-        open_row = self.journal.open_row()
+        if (
+            echo
+            and self.started
+            and self.size == (width, height)
+            and self.journal.width == width
+        ):
+            self._paint_echo(
+                composition, width, height, text, prompt, caret, input_state
+            )
+        else:
+            self._paint_full(
+                composition, width, height, text, prompt, caret, input_state
+            )
+
+    def _build_region(
+        self,
+        composition: "Composition",
+        width: int,
+        height: int,
+        text: str,
+        prompt: str,
+        caret: int,
+    ) -> Tuple[List[str], Tuple[int, int], int]:
+        """The live part as it stands, the caret inside it and the work rows."""
         section = composition.section_lines(width)
         indicator = composition.indicator_lines(width)
         question = composition.question_lines(width)
@@ -2465,35 +2504,107 @@ class ScreenPainter:
             + place[0],
             place[1],
         )
-        preface = ""
-        if not self.started:
-            self.started = True
-            # The identity opens the journal: it is written once, in the same
-            # order as the rest, so the terminal's own scrollback keeps it and
-            # its own pointer selects it. The restored history is bounded here
-            # against the window the session opened on.
-            preface = self._begin(composition, width, height, region)
-        self.journal.paint(composition)
-        if preface:
-            self.pending = preface + self.pending
-        if (
-            not self.pending
-            and not resized
-            and region == self.region
-            and place == self.caret
-        ):
-            # Nothing arrived, the window kept its size and the live part holds
-            # what it held: the screen stays as it is, with a selection on it
-            # untouched.
-            return
-        if not self.pending and not resized and 0 <= place[0] < len(region):
-            # Only the work area says something else: it is drawn again in its
-            # own rows, so no row outside it is written at all.
-            span = self.changed_work_rows(region, last)
-            if span is not None:
-                self.redraw_work(span, region, place)
+        return region, place, last
+
+    def _paint_echo(
+        self,
+        composition: "Composition",
+        width: int,
+        height: int,
+        text: str,
+        prompt: str,
+        caret: int,
+        input_state: Optional[Callable[[], Tuple[str, str, int]]],
+    ) -> None:
+        """Draw the live part only, for a keystroke or another small change."""
+        with self.paint_lock:
+            if input_state is not None:
+                text, prompt, caret = input_state()
+            region, place, last = self._build_region(
+                composition, width, height, text, prompt, caret
+            )
+            if region == self.region and place == self.caret:
                 return
-        self.draw(open_row, region, place, resized)
+            if 0 <= place[0] < len(region):
+                span = self.changed_work_rows(region, last)
+                if span is not None:
+                    self.redraw_work(span, region, place)
+                    return
+            self.draw("", "", region, place, False)
+
+    def _paint_full(
+        self,
+        composition: "Composition",
+        width: int,
+        height: int,
+        text: str,
+        prompt: str,
+        caret: int,
+        input_state: Optional[Callable[[], Tuple[str, str, int]]],
+    ) -> None:
+        """Render what the journal grew, then write it with the live part."""
+        with self.journal_lock:
+            staged: List[str] = []
+            self._staged = staged
+            width_changed = width != self.journal.width
+            if width_changed:
+                # The rows were written at another width: what is not written
+                # yet continues at the new width instead of being written twice,
+                # and the row still growing ends where it stopped.
+                self.journal.resize(width)
+            open_row = self.journal.open_row()
+            revision = composition.journal_revision
+            dirty = (
+                not self.started
+                or width_changed
+                or revision != self.journal_revision
+            )
+            preface = ""
+            if not self.started:
+                region0, _place0, _last0 = self._build_region(
+                    composition, width, height, text, prompt, caret
+                )
+                # The identity opens the journal: it is written once, in the
+                # same order as the rest, so the terminal's own scrollback keeps
+                # it and its own pointer selects it. The restored history is
+                # bounded here against the window the session opened on.
+                preface = self._begin(composition, width, height, region0)
+            if dirty:
+                self.journal.paint(composition)
+                self.journal_revision = revision
+            pending = preface + "".join(staged)
+            with self.paint_lock:
+                if input_state is not None:
+                    text, prompt, caret = input_state()
+                resized = self.size != (width, height)
+                self.size = (width, height)
+                region, place, last = self._build_region(
+                    composition, width, height, text, prompt, caret
+                )
+                if not self.started:
+                    self.started = True
+                if (
+                    not pending
+                    and not resized
+                    and region == self.region
+                    and place == self.caret
+                ):
+                    # Nothing arrived, the window kept its size and the live
+                    # part holds what it held: the screen stays as it is, with
+                    # a selection on it untouched.
+                    return
+                if (
+                    not pending
+                    and not resized
+                    and 0 <= place[0] < len(region)
+                ):
+                    # Only the work area says something else: it is drawn again
+                    # in its own rows, so no row outside it is written at all.
+                    span = self.changed_work_rows(region, last)
+                    if span is not None:
+                        self.redraw_work(span, region, place)
+                        return
+                self.draw(open_row if pending else "", pending, region, place, resized)
 
     def changed_work_rows(
         self, region: List[str], last: int
@@ -2558,6 +2669,7 @@ class ScreenPainter:
     def draw(
         self,
         open_row: str,
+        pending: str,
         region: List[str],
         caret: Tuple[int, int],
         resized: bool = False,
@@ -2575,12 +2687,12 @@ class ScreenPainter:
         on the screen.
         """
         out: List[str] = []
-        if self.pending:
+        if pending:
             if not self.region:
                 # The first drawing of the session starts where the cursor is.
                 out.append(START_OF_ROW)
-                out.append(self.pending.replace("\n", NEXT_ROW))
-                if not self.pending.endswith("\n"):
+                out.append(pending.replace("\n", NEXT_ROW))
+                if not pending.endswith("\n"):
                     out.append(NEXT_ROW)
             elif open_row:
                 # The row the journal is still growing takes what continues it.
@@ -2590,16 +2702,16 @@ class ScreenPainter:
                 if width < self.journal.width:
                     if width:
                         out.append(FORWARD % width)
-                    head, end, rest = self.pending.partition("\n")
+                    head, end, rest = pending.partition("\n")
                 else:
                     # The row filled its line: what continues it starts below.
-                    head, end, rest = "", "\n", self.pending
+                    head, end, rest = "", "\n", pending
                 out.append(head)
                 if end:
                     # The row ends here; everything below is written afresh.
                     out.append(NEXT_ROW + START_OF_ROW + ERASE_BELOW)
                     out.append(rest.replace("\n", NEXT_ROW))
-                if not self.pending.endswith("\n"):
+                if not pending.endswith("\n"):
                     # The input line never starts on the row the journal is on.
                     out.append(NEXT_ROW)
                 out.append(START_OF_ROW + ERASE_BELOW)
@@ -2610,8 +2722,8 @@ class ScreenPainter:
                 out.append(START_OF_ROW + ERASE_BELOW)
                 # A line break in the journal returns to the start of the next
                 # row, which a terminal in raw mode does not do for a newline.
-                out.append(self.pending.replace("\n", NEXT_ROW))
-                if not self.pending.endswith("\n"):
+                out.append(pending.replace("\n", NEXT_ROW))
+                if not pending.endswith("\n"):
                     out.append(NEXT_ROW)
                 out.append(START_OF_ROW + ERASE_BELOW)
             start = 0
