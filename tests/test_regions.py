@@ -301,7 +301,9 @@ class NoColourTest(unittest.TestCase):
         self.assertIn("release:", text)
         self.assertIn("state: ready", text)
         self.assertIn("in progress:", text)
-        self.assertTrue(lines[-1].startswith(screen.INPUT_BOTTOM_LEFT))
+        self.assertTrue(lines[-1 - screen.BLOCK_ROWS].startswith(
+            screen.INPUT_BOTTOM_LEFT
+        ))
         self.assertTrue(any("forgel>" in row for row in lines))
 
     def test_the_empty_states_read_as_words_with_no_marking(self) -> None:

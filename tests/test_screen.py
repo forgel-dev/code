@@ -48,7 +48,10 @@ class CompositionTest(unittest.TestCase):
         # frame cell and one space in from its left border.
         self.assertIn("forgel> next message", lines[cursor[0]])
         self.assertEqual(cursor[1], 2 + len("forgel> ") + 12)
-        self.assertEqual(lines[-1][0], screen.INPUT_BOTTOM_LEFT)
+        # The window closes on its bottom border and the block keeps its two
+        # rows directly below it.
+        self.assertEqual(lines[-1 - screen.BLOCK_ROWS][0], screen.INPUT_BOTTOM_LEFT)
+        self.assertEqual(len(lines[-screen.BLOCK_ROWS:]), screen.BLOCK_ROWS)
 
     def test_the_answer_grows_without_touching_the_input(self) -> None:
         comp = composition()
@@ -61,9 +64,14 @@ class CompositionTest(unittest.TestCase):
         self.assertIn("first", "\n".join(before))
         self.assertIn("first and second", "\n".join(after))
         self.assertTrue(
-            after[-2].startswith(screen.INPUT_SIDE + " forgel> typed"), after[-2]
+            after[-2 - screen.BLOCK_ROWS].startswith(
+                screen.INPUT_SIDE + " forgel> typed"
+            ),
+            after[-2 - screen.BLOCK_ROWS],
         )
-        self.assertTrue(after[-1].startswith(screen.INPUT_BOTTOM_LEFT))
+        self.assertTrue(
+            after[-1 - screen.BLOCK_ROWS].startswith(screen.INPUT_BOTTOM_LEFT)
+        )
 
     def test_a_multiline_message_keeps_the_caret_in_sight(self) -> None:
         comp = composition()

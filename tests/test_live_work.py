@@ -510,7 +510,10 @@ class RunningWorkTest(LiveCase):
         # The release the stage belongs to is stated in its own area; the
         # reported stage is also an activity entry of the session.
         before = self.screen.text()
-        self.assertEqual(before.count("release: 0.4.0 open"), before.count("release:"))
+        # The release is stated once in the state area and once in the block
+        # under the input window, and nowhere else.
+        self.assertEqual(before.count("release: 0.4.0 open"), 1, before)
+        self.assertEqual(before.count("release:"), 2, before)
         self.assertIn("▸ release stage: audit", before)
         self.wait_for_section("release stage: finalize")
         shown = self.screen.text()

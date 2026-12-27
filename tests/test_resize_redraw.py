@@ -123,6 +123,12 @@ def composition(colour: bool = False) -> screen.Composition:
     comp = screen.Composition(labels(), markup.COLOUR if colour else markup.RAW)
     comp.set_work(["state: ready for the next message"], ["project: one"])
     comp.set_section(["in progress: t-2 the resize", "queued 1, next: t-3 more"])
+    comp.set_block(
+        [
+            "project: one · release: 0.9.0 · stage: coding · tasks: 1 of 3 finished",
+            "task: t-2 the resize · stage: coding",
+        ]
+    )
     comp.add_owner("an earlier question")
     comp.add_answer()
     comp.append_text("an answer that was already written out and stays as it is")
@@ -190,10 +196,23 @@ class Painted(unittest.TestCase):
                 plain(row).endswith(screen.INPUT_SIDE),
                 "a row of the window is not framed on its right: %r" % row,
             )
-        for row in rows[bottom + 1:]:
-            self.assertEqual(
-                row.strip(), "", "something is left below the window: %r" % row
+        for index, row in enumerate(rows[bottom + 1:]):
+            if index >= screen.BLOCK_ROWS:
+                self.assertEqual(
+                    row.strip(),
+                    "",
+                    "something is left below the window: %r" % row,
+                )
+                continue
+            # The block keeps its two rows directly below the window: no frame
+            # character and no row of a previous layout stands among them.
+            self.assertNotIn(
+                screen.INPUT_SIDE,
+                plain(row),
+                "a frame character is left below the window: %r" % row,
             )
+            self.assertNotIn(screen.INPUT_BOTTOM_LEFT, row)
+            self.assertNotIn(screen.INPUT_TOP_LEFT, row)
         return rows, top, bottom
 
     def no_residue(self, display) -> tuple:
@@ -371,19 +390,28 @@ class NewSizeTest(Painted):
 class NoResidueTest(Painted):
     """Work package 2: a resize leaves nothing of the previous layout behind."""
 
-    def test_the_bottom_of_the_screen_holds_only_the_closing_border(self) -> None:
+    def test_the_bottom_of_the_screen_holds_the_closing_border_and_the_block(
+        self,
+    ) -> None:
         comp = composition()
         for columns, height in ((40, 16), (64, 24), (40, 12), (56, 18)):
             display, painter = painted(comp, 56, 18, "typed", 5)
             resized(display, painter, comp, columns, height, "typed", 5)
 
-            rows, _top, _bottom = self.no_residue(display)
-            filled = [row for row in rows if row.strip()]
+            rows, _top, bottom = self.no_residue(display)
             self.assertTrue(
-                plain(filled[-1]).startswith(screen.INPUT_BOTTOM_LEFT),
-                "the last row of the screen is not the window's closing border: %r"
-                % (filled[-1],),
+                plain(rows[bottom]).startswith(screen.INPUT_BOTTOM_LEFT),
+                "the closing border is not under the window: %r" % (rows[bottom],),
             )
+            below = [row for row in rows[bottom + 1:] if row.strip()]
+            self.assertEqual(
+                len(below),
+                screen.BLOCK_ROWS,
+                "the last rows of the screen are not the block's two rows:\n%s"
+                % "\n".join(rows),
+            )
+            self.assertTrue(plain(below[0]).startswith("project: "), below[0])
+            self.assertTrue(plain(below[-1]).startswith("task: "), below[-1])
 
     def test_no_row_of_the_previous_layout_survives_a_resize(self) -> None:
         comp = composition()
@@ -674,7 +702,7 @@ class TightWindowTest(Painted):
 
     def test_a_short_window_keeps_the_live_part_inside_the_screen(self) -> None:
         comp = composition()
-        for columns, height in ((40, 10), (40, 8), (40, 6), (40, 5), (40, 4)):
+        for columns, height in ((40, 10), (40, 8), (40, 6), (40, 5)):
             display, painter = painted(comp, 56, 18, "typed", 5)
             resized(display, painter, comp, columns, height, "typed", 5)
 
@@ -683,10 +711,12 @@ class TightWindowTest(Painted):
             self.assertEqual(len(rows), height)
             for row in rows:
                 self.assertLessEqual(screen.visible_width(row), columns, row)
+            # The block keeps its two rows under the window at every height.
+            self.assertIn("project: one", "\n".join(rows))
 
     def test_a_screen_too_short_for_the_frame_keeps_the_live_part_inside(self) -> None:
         comp = composition()
-        for height in (3, 2):
+        for height in (4, 3, 2):
             display, painter = painted(comp, 40, 18, "typed", 5)
             resized(display, painter, comp, 40, height, "typed", 5)
 
@@ -694,11 +724,9 @@ class TightWindowTest(Painted):
             self.assertEqual(len(rows), height)
             for row in rows:
                 self.assertLessEqual(screen.visible_width(row), 40, row)
-            self.assertEqual(len(marks(rows, screen.INPUT_TOP_LEFT)), 1,
-                             "\n".join(rows))
-            # Nothing is drawn on the last row of the screen and no row of a
-            # previous layout is left anywhere on it.
-            self.assertEqual(rows[-1].strip(), "", "\n".join(rows))
+            # The block keeps its two rows at the bottom of the screen and no
+            # row of a previous layout is left anywhere on it.
+            self.assertIn("project: one", "\n".join(rows))
             self.assertEqual(
                 [row for row in rows if screen.INPUT_SIDE in plain(row)], []
             )
@@ -706,7 +734,7 @@ class TightWindowTest(Painted):
     def test_the_shortest_screen_that_holds_the_frame_keeps_it(self) -> None:
         comp = composition()
         display, painter = painted(comp, 40, 18, "typed", 5)
-        resized(display, painter, comp, 24, 3, "typed", 5)
+        resized(display, painter, comp, 24, 6, "typed", 5)
 
         rows = rows_of(display)
         tops = marks(rows, screen.INPUT_TOP_LEFT)
@@ -716,11 +744,18 @@ class TightWindowTest(Painted):
         self.assertLess(tops[0], bottoms[0])
         for row in rows:
             self.assertLessEqual(screen.visible_width(row), 24, row)
-        # No row of the previous layout is left above or below the frame.
+        # No row of the previous layout is left anywhere on the screen, and
+        # the block keeps its two rows under the frame.
         self.assertEqual(
-            [row for row in rows if screen.INPUT_SIDE in plain(row)], []
+            [index for index, row in enumerate(rows) if screen.INPUT_SIDE in plain(row)],
+            [index for index in range(tops[0] + 1, bottoms[0])],
         )
-        self.assertEqual([row for row in rows[bottoms[0] + 1:] if row.strip()], [])
+        self.assertEqual(
+            len([row for row in rows[bottoms[0] + 1:] if row.strip()]),
+            screen.BLOCK_ROWS,
+            "\n".join(rows),
+        )
+        self.assertIn("project: one", "\n".join(rows))
 
     def test_resizing_between_narrow_and_wide_sizes_settles_cleanly(self) -> None:
         comp = composition()
@@ -879,10 +914,10 @@ class SessionResizeTest(unittest.TestCase):
         self.resize(30, 16)
 
         paint = "".join(self.out.written)
-        self.assertNotIn("ask", screen.STYLE.sub("", paint))
+        self.assertNotIn("you ask", screen.STYLE.sub("", paint))
         self.assertNotIn("an answer", paint)
         rows = "\n".join(self.window_rows())
-        self.assertEqual(rows.count("ask"), 1, rows)
+        self.assertEqual(rows.count("you ask"), 1, rows)
         self.assertEqual(rows.count("an answer that was already"), 1, rows)
 
     def test_an_answer_that_arrives_across_a_resize_continues_in_the_journal(self) -> None:
@@ -976,7 +1011,7 @@ class RealWindowSizeTest(Painted):
             self.session.dispatch(Key("char", key))
         expected = "".join(text.split())
 
-        for columns, height in ((12, 8), (8, 6), (6, 3), (16, 6), (40, 16)):
+        for columns, height in ((12, 8), (8, 6), (6, 5), (16, 6), (40, 16)):
             self.resize(columns, height)
             rows, top, bottom = self.no_residue(self.display)
             self.assertTrue(
@@ -989,7 +1024,7 @@ class RealWindowSizeTest(Painted):
             )
             for row in rows:
                 self.assertLessEqual(screen.visible_width(row), columns, row)
-            if height >= 8 or columns >= 40:
+            if height >= 10 or columns >= 40:
                 self.assertEqual(self.composed(self.display), expected)
             self.assertEqual(self.session.composer.text(), text)
 

@@ -277,7 +277,11 @@ class BoundedStartupTest(StartupHistoryCase):
                 for row in rows:
                     self.assertLessEqual(screen.visible_width(row), columns, row)
                 self.assertLess(len(history_rows(rows)), lines)
+                # The block under the input window takes two rows of the
+                # screen, so a 24-line screen keeps the newest answer alone.
                 if lines >= 24:
+                    self.assertIn("answer 79", visible)
+                if lines >= 26:
                     self.assertIn("question 79", visible)
                 self.assertNotIn("question 00", visible)
                 self.assertIn("question 00", "\n".join(out.display.history))
@@ -391,7 +395,7 @@ class StartupIdentityTest(StartupHistoryCase):
 
         short = self.workspace("short")
         self.seed(short, 2)
-        session, out = self.open(short, (80, 24))
+        session, out = self.open(short, (80, 26))
         visible = out.visible()
         self.assertEqual(out.rows()[0], interactive.LOGO[0])
         self.assertIn("question 00", visible)
@@ -399,14 +403,14 @@ class StartupIdentityTest(StartupHistoryCase):
         self.assertNotIn("earlier lines", out.shown())
 
         # The screen is exactly what the painter writes without a bound.
-        baseline = Screen(80, 24)
+        baseline = Screen(80, 26)
         painter = ScreenPainter(
             baseline.write, identity=session.identity_block(80)
         )
         painter.paint(
             session.composition,
             80,
-            24,
+            26,
             session.composer.text(),
             PROMPT,
             session.composer.caret(),

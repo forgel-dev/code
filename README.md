@@ -453,30 +453,51 @@ completed result is shown as it always was. A run whose output is captured as
 text states the same activity entries as plain lines, without the section drawn
 in place.
 
+Directly below the input window sits a separate block of exactly two lines,
+shown on every drawing of the screen while the session runs. The first line
+names the current project and the current release, the stage that release has
+reached and how many of its tasks are finished out of the total number of its
+tasks; the second line names the current task with the concrete stage the work
+of that task is passing through at that moment. The block states only what the
+engine reported: a part the engine reports nothing about is left out rather
+than filled in, and when the engine reports no release and no task in progress
+the block says plainly that nothing is under way instead of keeping a release, a
+task, a stage or a count that the work has moved past. With no project selected
+the block says so and names no release, task, stage or count of any project. It
+follows the work by itself: a stage change, a task transition or a change of the
+counts replaces its two lines in place, without adding a row, reprinting the
+dialogue or disturbing the text you are typing, the caret or a selection on the
+screen, and a report that says what the block already says changes nothing. The
+block keeps its two rows at every window size — a line longer than the window is
+shortened within its row rather than wrapped — and the rows of the screen above
+it give way where a display is too short for everything.
+
 The areas of the screen are drawn apart from each other. The project you are
-working on, the task list beside it, the current work and the input window each
-carry a colour of their own, on the screen you open and on every later drawing
-of it, including while the work moves and after the window is resized; a project
-with nothing to show keeps its area's colour as well, so the plain statement of
-an empty or unselected state belongs to the same area as the work it stands for.
-The input window is enclosed by a border on every side, so you always know where
-your typing lands: the border follows the message as it grows to several lines
-and the window as the display changes, and the text you type never leaves the
-frame. On a terminal that shows no colour, or when colour is switched off, the
-areas stay apart by their labels, their separators and that frame, and nothing
-of the colouring itself appears as characters on the screen. Typing, scrolling,
-selecting, copying and the appearance of answers, diffs and marked-up text are
-the same as before.
+working on, the task list beside it, the current work, the input window and the
+block below it each carry a colour of their own, on the screen you open and on
+every later drawing of it, including while the work moves and after the window
+is resized; a project with nothing to show keeps its area's colour as well, so
+the plain statement of an empty or unselected state belongs to the same area as
+the work it stands for. The input window is enclosed by a border on every side,
+so you always know where your typing lands: the border follows the message as it
+grows to several lines and the window as the display changes, and the text you
+type never leaves the frame. On a terminal that shows no colour, or when colour
+is switched off, the areas stay apart by their labels, their separators and that
+frame, and nothing of the colouring itself appears as characters on the screen.
+Typing, scrolling, selecting, copying and the appearance of answers, diffs and
+marked-up text are the same as before.
 
 The screen follows the window when it is resized. Making the terminal wider,
 narrower, taller or shorter draws the working-state section, the question
-waiting for an answer, the commands offered after a slash and the framed input
-window again for the size the window now has, so no border character or row of
-the previous layout is left on the screen and the bottom of the screen holds the
-window's closing border or nothing. A window too narrow for the prompt or too
-short for every region keeps the frame and your text inside the screen, the
-regions giving way to one another. Text you have typed but not sent stays in
-the window with its caret and is not sent by the resize, an answer that is still
+waiting for an answer, the commands offered after a slash, the framed input
+window and the block below it again for the size the window now has, so no
+border character or row of the previous layout is left on the screen and the
+bottom of the screen holds the block's two rows under the window's closing
+border. A window too narrow for the prompt or too short for every region keeps
+the frame and your text inside the screen together with the block's two rows,
+the regions above the window giving way to them. Text you have typed but not
+sent stays in the window with its caret and is not sent by the resize, an answer
+that is still
 arriving goes on at the new width, and the earlier dialogue stays in the
 terminal's scrollback and stays selectable, because a resize never writes a row
 the session has already written.

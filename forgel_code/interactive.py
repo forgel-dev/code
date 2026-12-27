@@ -39,6 +39,7 @@ from .render import render_human
 from .screen import (
     ACTION,
     ACTIVITY,
+    BLOCK_ROWS,
     DONE,
     FAILED,
     INTERRUPTED,
@@ -1259,6 +1260,60 @@ MESSAGES = {
         "ru": "нет задачи в работе, ничего не завершено и ничего не в очереди",
         "fr": "aucune tâche en cours, rien de terminé et rien en attente",
         "es": "ninguna tarea en curso, nada completado y nada en cola",
+    },
+    "block_project": {
+        "en": "project: %s",
+        "ru": "проект: %s",
+        "fr": "projet : %s",
+        "es": "proyecto: %s",
+    },
+    "block_no_project": {
+        "en": "no project selected",
+        "ru": "проект не выбран",
+        "fr": "aucun projet sélectionné",
+        "es": "ningún proyecto seleccionado",
+    },
+    "block_project_unknown": {
+        "en": "the active project could not be determined",
+        "ru": "не удалось определить активный проект",
+        "fr": "le projet actif n'a pas pu être déterminé",
+        "es": "no se pudo determinar el proyecto activo",
+    },
+    "block_release": {
+        "en": "release: %s",
+        "ru": "релиз: %s",
+        "fr": "publication : %s",
+        "es": "publicación: %s",
+    },
+    "block_stage": {
+        "en": "stage: %s",
+        "ru": "этап: %s",
+        "fr": "étape : %s",
+        "es": "etapa: %s",
+    },
+    "block_tasks": {
+        "en": "tasks: %d of %d finished",
+        "ru": "задачи: %d из %d завершено",
+        "fr": "tâches : %d sur %d terminées",
+        "es": "tareas: %d de %d terminadas",
+    },
+    "block_no_release": {
+        "en": "no release under way",
+        "ru": "релиз не выполняется",
+        "fr": "aucune publication en cours",
+        "es": "ninguna publicación en curso",
+    },
+    "block_task": {
+        "en": "task: %s",
+        "ru": "задача: %s",
+        "fr": "tâche : %s",
+        "es": "tarea: %s",
+    },
+    "block_no_task": {
+        "en": "no task under way",
+        "ru": "задача не выполняется",
+        "fr": "aucune tâche en cours",
+        "es": "ninguna tarea en curso",
     },
     "left": {
         "en": "session ended",
@@ -3215,6 +3270,182 @@ def work_section(
     return rows
 
 
+def task_stage(entry: Dict[str, Any]) -> str:
+    """The concrete stage the engine reports for one task.
+
+    A task entry carries the stage the work is passing through in a field of its
+    own when the engine reports it; a report that carries only the task's state
+    states that state, so the block never invents a stage the engine did not
+    report.
+    """
+    return (
+        _field(entry, ("stage", "step"))
+        or _field(entry, ("state", "status", "phase"))
+        or ""
+    )
+
+
+def stage_wording(stage: str) -> str:
+    """One stage as the owner reads it; the same stage reads the same way."""
+    return " ".join(str(stage or "").replace("_", " ").split())
+
+
+def task_in_progress(entry: Dict[str, Any]) -> bool:
+    """Whether the engine reports the work of this task as under way."""
+    if _field(entry, ("stage", "step")):
+        return True
+    state = task_state(entry)
+    return bool(state) and state not in TASK_DONE_STATES and state not in TASK_QUEUED_STATES
+
+
+def current_task_entry(
+    entries: Sequence[Dict[str, Any]], key: Optional[str] = None
+) -> Optional[Dict[str, Any]]:
+    """The task the engine reports as being worked on, if it reports one.
+
+    The task the live feed names as current is taken when the engine reports
+    that task under way; otherwise the task the engine reports in a working
+    state is. A task the engine reports as finished or as still waiting is never
+    named as the work in progress, so the block never shows stale work.
+    """
+    candidates = [entry for entry in entries if task_in_progress(entry)]
+    wanted = str(key or "").strip().lower()
+    if wanted:
+        for entry in candidates:
+            if task_key(entry).strip().lower() == wanted:
+                return entry
+    for entry in candidates:
+        if task_state(entry) in TASK_WORKING_STATES:
+            return entry
+    if candidates:
+        return candidates[0]
+    if wanted:
+        # A task the feed names and the engine states nothing about is the work
+        # in progress rather than an entry the block may drop.
+        for entry in entries:
+            if task_key(entry).strip().lower() == wanted and not task_state(entry):
+                return entry
+    return None
+
+
+def work_block(
+    project: str,
+    lang: str,
+    release: Optional[str] = None,
+    stage: Optional[str] = None,
+    entries: Sequence[Dict[str, Any]] = (),
+    task: Optional[Dict[str, Any]] = None,
+    unknown: bool = False,
+) -> List[str]:
+    """The two lines of the block under the input window.
+
+    The first line names the current project and the release with the stage it
+    reached and how many of its tasks are finished out of the total; the second
+    names the current task with the concrete stage it is at. Every part is what
+    the engine reported: a part the engine reports as nothing leaves its place
+    empty or says plainly that nothing is under way, so no stage, task or count
+    appears that the engine never reported, and a stale one is never kept. A
+    session with no project says so instead of naming another project's work.
+    """
+    if not project:
+        wording = _message(
+            "block_project_unknown" if unknown else "block_no_project", lang
+        )
+        return [
+            SECTION_SEPARATOR.join([wording, _message("block_no_release", lang)]),
+            SECTION_SEPARATOR.join([wording, _message("block_no_task", lang)]),
+        ]
+    parts: List[str] = []
+    if release:
+        parts.append(_message("block_release", lang) % release)
+    stage_text = stage_wording(stage or "")
+    if stage_text:
+        parts.append(_message("block_stage", lang) % stage_text)
+    if parts:
+        total = len(entries)
+        if total:
+            done = sum(
+                1 for entry in entries if task_state(entry) in TASK_DONE_STATES
+            )
+            parts.append(_message("block_tasks", lang) % (done, total))
+    else:
+        parts = [_message("block_no_release", lang)]
+    release_row = SECTION_SEPARATOR.join(
+        [_message("block_project", lang) % project] + parts
+    )
+    if task is None:
+        task_row = _message("block_no_task", lang)
+    else:
+        task_parts = [_message("block_task", lang) % task_name(task)]
+        task_stage_text = stage_wording(task_stage(task))
+        if task_stage_text:
+            task_parts.append(_message("block_stage", lang) % task_stage_text)
+        task_row = SECTION_SEPARATOR.join(task_parts)
+    return [release_row, task_row]
+
+
+def release_name(payload: Any) -> Optional[str]:
+    """The current release an engine answer names, as the owner reads it.
+
+    A release the engine reports as finished, published or closed is no release
+    under way, so it names none: the block states that nothing is under way
+    instead of keeping a release that has already ended.
+    """
+    if not isinstance(payload, dict):
+        return None
+    for key in RELEASE_KEYS:
+        value = payload.get(key)
+        if isinstance(value, dict):
+            if not release_present(value):
+                return None
+            name = _field(value, ("name", "version", "tag", "id", "title"))
+            if name:
+                return name
+        elif isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
+def feed_release_name(payload: Any) -> Optional[str]:
+    """The current release a snapshot or event names, as the owner reads it."""
+    if not isinstance(payload, dict):
+        return None
+    release = payload.get("release")
+    releases = payload.get("releases")
+    items = releases if isinstance(releases, list) else []
+    if isinstance(release, dict):
+        if not release_present(release):
+            return None
+        return _field(release, ("name", "title", "version", "id", "tag"))
+    if isinstance(release, str) and release.strip():
+        identifier = release.strip()
+        for item in items:
+            if (
+                isinstance(item, dict)
+                and str(item.get("id") or "").strip() == identifier
+            ):
+                if not release_present(item):
+                    return None
+                name = _field(item, ("title", "name", "version"))
+                if name:
+                    return name
+        return identifier
+    if isinstance(releases, dict):
+        if not release_present(releases):
+            return None
+        return _field(releases, ("name", "title", "version", "id", "tag"))
+    for item in items:
+        if isinstance(item, dict):
+            if not release_present(item):
+                continue
+            name = _field(item, ("title", "name", "version", "id"))
+            if name:
+                return name
+        elif isinstance(item, str) and item.strip():
+            return item.strip()
+    return None
+
+
 def release_stage(payload: Any) -> Optional[str]:
     """The stage the release an answer reports has reached, if it names one."""
     if not isinstance(payload, dict):
@@ -3592,6 +3823,9 @@ class InteractiveSession:
         # size and its place never change as the work moves.
         self.state_journal: List[str] = []
         self.section: List[str] = [""] * MAX_SECTION_ROWS
+        # The block under the input window, as it was last composed: its two
+        # rows keep their place and change in place as the work moves.
+        self.block: List[str] = [""] * BLOCK_ROWS
         # The project's tasks and the stage its release reported, as they were
         # last read, so the section can be composed again as the work moves.
         self.work_entries: List[Dict[str, Any]] = []
@@ -3608,6 +3842,10 @@ class InteractiveSession:
         # unfiltered section of every project's work.
         self.project_states = False
         self.release_stage: Optional[str] = None
+        # The release the engine reports as the current one, as it names it, so
+        # the block under the input window names the same release the engine
+        # does and never one the engine no longer reports.
+        self.release_name: Optional[str] = None
         # The task states and release stages the session last saw for each
         # project, so only the changes the engine reports are shown as activity
         # entries and nothing is repeated while the report stays the same.
@@ -4002,12 +4240,14 @@ class InteractiveSession:
         self.project_states = False
         self.daemon_listing = ""
         self.release_stage = None
+        self.release_name = None
         self.activity_tasks = {}
         self.activity_stages = {}
         self.project_stages = {}
         self.running_task = None
         self.work_outcome = None
         self.section = [""] * MAX_SECTION_ROWS
+        self.block = [""] * BLOCK_ROWS
         self.sync_work()
 
     def show_failure(self, exc: EngineError) -> None:
@@ -4846,6 +5086,12 @@ class InteractiveSession:
                 limit=None if grouped else MAX_SECTION_ROWS,
                 wrap=grouped,
             )
+            # The block under the input window is drawn beside the section from
+            # the same read, so both speak about the work as it stands now.
+            block = self.block_lines()
+            if self.composition.set_block(block):
+                changed = True
+            self.block = block
         else:
             lines = (
                 self.last_state.split("\n")
@@ -5016,11 +5262,13 @@ class InteractiveSession:
                 activity.extend(self.observe_tasks(entries, self.project))
             if status is not None:
                 self.release_stage = release_stage(status)
+                self.release_name = release_name(status)
                 stage_entry = self.observe_stage(self.release_stage, self.project)
                 if stage_entry:
                     activity.append(stage_entry)
             else:
                 self.release_stage = None
+                self.release_name = None
             self.report_activity(activity)
         else:
             # The work area shows the work the daemon reported for every
@@ -5032,6 +5280,7 @@ class InteractiveSession:
                 self.project_work = daemon_projects
                 self.project_states = daemon_states
             self.release_stage = None
+            self.release_name = None
         if status is None:
             release = _message("release_unknown", self.lang)
         else:
@@ -5401,6 +5650,56 @@ class InteractiveSession:
             outcome=self.work_outcome,
         )
 
+    def block_project_name(self) -> str:
+        """The name of the project the session works for, as the engine gives it."""
+        if not self.project:
+            return ""
+        identifier = self.project.lower()
+        for key, name, _entries, _stage in self.project_work:
+            if key.lower() == identifier and name:
+                return name
+        for key, state in self.feed_projects.items():
+            if key.lower() == identifier and state.get("label"):
+                return str(state["label"])
+        return self.project
+
+    def feed_task_key(self) -> Optional[str]:
+        """The task the live feed reports as the one being worked on."""
+        if not self.project:
+            return None
+        for key, state in self.feed_projects.items():
+            if key.lower() == self.project.lower():
+                return state.get("task") or None
+        return None
+
+    def block_lines(self) -> List[str]:
+        """The two lines under the input window for the work as it stands.
+
+        The release line names the current project and the release the engine
+        reports with the stage it reached and how many of that release's tasks
+        are finished out of the total; the task line names the task the engine
+        reports as being worked on with the concrete stage it is at. Only the
+        selected project's work is read, so no other project's release, task,
+        stage or count is ever named, and the values are the ones the last read
+        reported, so a stale release or stage never stays on the screen.
+        """
+        if not self.project:
+            entries: List[Dict[str, Any]] = []
+            task = None
+        else:
+            entries = list(self.work_entries)
+            task = current_task_entry(entries, self.feed_task_key())
+        rows = work_block(
+            self.block_project_name(),
+            self.lang,
+            release=self.release_name if self.project else None,
+            stage=self.release_stage if self.project else None,
+            entries=entries,
+            task=task,
+            unknown=self.origin == UNKNOWN,
+        )
+        return [redact(row) for row in rows]
+
     def listing_region_lines(self) -> List[str]:
         """The unfiltered list of every project, as the work area shows it.
 
@@ -5452,9 +5751,15 @@ class InteractiveSession:
         """
         kept = [redact(line) for line in self.section_lines()]
         listing = self.shown_listing_region()
-        if kept == self.section and listing == self.listing_region:
+        block = self.block_lines()
+        if (
+            kept == self.section
+            and listing == self.listing_region
+            and block == self.block
+        ):
             return
         self.section = kept
+        self.block = block
         self.sync_work()
         self.paint()
 
@@ -5474,9 +5779,15 @@ class InteractiveSession:
         """Compose the section for the work last read; ``True`` when it changed."""
         kept = [redact(line) for line in self.section_lines()]
         listing = self.shown_listing_region()
-        if kept == self.section and listing == self.listing_region:
+        block = self.block_lines()
+        if (
+            kept == self.section
+            and listing == self.listing_region
+            and block == self.block
+        ):
             return False
         self.section = kept
+        self.block = block
         return True
 
     def observe_tasks(
@@ -5598,6 +5909,7 @@ class InteractiveSession:
         )
         self.work_entries = entries
         self.release_stage = release_stage(status)
+        self.release_name = release_name(status)
         activity = self.observe_tasks(entries, self.project)
         stage_entry = self.observe_stage(self.release_stage, self.project)
         if stage_entry:
@@ -5633,6 +5945,7 @@ class InteractiveSession:
             self.project_work = projects
             self.project_states = stated
             self.release_stage = None
+            self.release_name = None
             self.show_section()
             self.paint()
             return
@@ -5650,6 +5963,7 @@ class InteractiveSession:
             self.running_task = task_name(working)
         self.work_entries = entries
         self.release_stage = release_stage(status)
+        self.release_name = release_name(status)
         activity = self.observe_tasks(entries, self.project)
         stage_entry = self.observe_stage(self.release_stage, self.project)
         if stage_entry:
@@ -5785,10 +6099,18 @@ class InteractiveSession:
                 if project_name == key:
                     name = label
                     break
+        # A snapshot is the project's whole state: the release and the task it
+        # reports as current are the ones it names, and none is kept from a
+        # snapshot before it.
         self.feed_projects[key] = {
             "tasks": tasks,
             "stage": stage,
             "name": name or key,
+            # The name the snapshot itself gives the project, so the block
+            # names the project by it and never by the title of a work event.
+            "label": name or key,
+            "release": feed_release_name(payload),
+            "task": str(payload.get("task") or "").strip() or None,
         }
         return self.apply_feed_display(key, snapshot=True)
 
@@ -5810,7 +6132,13 @@ class InteractiveSession:
             return False
         state = self.feed_projects.get(key)
         if state is None:
-            state = {"tasks": [], "stage": None, "name": key}
+            state = {
+                "tasks": [],
+                "stage": None,
+                "name": key,
+                "release": None,
+                "task": None,
+            }
             self.feed_projects[key] = state
         tasks = feed_event_tasks(state.get("tasks") or [], payload)
         state["tasks"] = tasks
@@ -5820,6 +6148,20 @@ class InteractiveSession:
         name = feed_project_name(payload, "")
         if name:
             state["name"] = name
+        release = feed_release_name(payload)
+        if release:
+            state["release"] = release
+        if str(payload.get("work") or "") == "task":
+            # A task event names the task it moves; the task it leaves when
+            # that event is the task's last is no longer the work in progress.
+            identifier = str(payload.get("id") or payload.get("task") or "").strip()
+            if payload.get("final"):
+                if not identifier or (
+                    str(state.get("task") or "").lower() == identifier.lower()
+                ):
+                    state["task"] = None
+            elif identifier:
+                state["task"] = identifier
         return self.apply_feed_display(key, snapshot=False)
 
     def apply_feed_display(self, key: str, snapshot: bool = False) -> bool:
@@ -5837,6 +6179,7 @@ class InteractiveSession:
             stage = state.get("stage")
             self.work_entries = tasks
             self.release_stage = stage
+            self.release_name = state.get("release")
             self.project_stages[self.project] = stage
             if snapshot:
                 # A snapshot is the current state, never a reported transition.
@@ -5873,6 +6216,7 @@ class InteractiveSession:
         self.project_work = projects
         self.work_entries = work
         self.release_stage = None
+        self.release_name = None
         state = self.feed_projects.get(key)
         if state is not None:
             tasks = list(state.get("tasks") or [])
@@ -5944,16 +6288,19 @@ class InteractiveSession:
         kept_journal = [redact(line) for line in journal or []]
         kept_section = [redact(line) for line in section or []]
         kept_listing = self.shown_listing_region()
+        block = self.block_lines()
         if (
             text == self.last_state
             and kept_journal == self.state_journal
             and kept_section == self.section
             and kept_listing == self.listing_region
+            and block == self.block
         ):
             return
         self.last_state = text
         self.state_journal = kept_journal
         self.section = kept_section
+        self.block = block
         self.sync_work()
         self.paint()
 
@@ -6594,12 +6941,14 @@ class InteractiveSession:
         self.project_states = False
         self.daemon_listing = ""
         self.release_stage = None
+        self.release_name = None
         self.activity_tasks = {}
         self.activity_stages = {}
         self.project_stages = {}
         self.running_task = None
         self.work_outcome = None
         self.section = [""] * MAX_SECTION_ROWS
+        self.block = [""] * BLOCK_ROWS
         self.composition.set_task_view(None)
         self.forget_daemon_messages()
         self.sync_work()
@@ -6616,6 +6965,7 @@ class InteractiveSession:
         """
         self.project = None
         self.origin = NONE
+        self.block = [""] * BLOCK_ROWS
         self.folder_failure = None
         self.last_state = None
         self.state_journal = []
@@ -6624,6 +6974,7 @@ class InteractiveSession:
         self.project_states = False
         self.daemon_listing = ""
         self.release_stage = None
+        self.release_name = None
         self.activity_tasks = {}
         self.activity_stages = {}
         self.project_stages = {}

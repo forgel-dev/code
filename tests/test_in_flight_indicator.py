@@ -288,7 +288,7 @@ class IndicatorCase(unittest.TestCase):
         self.assertLess(tops[0], bottoms[0], "\n".join(rows))
         for index in range(tops[0], bottoms[0] + 1):
             self.assertEqual(screen.visible_width(rows[index]), width, rows[index])
-        for row in rows[bottoms[0] + 1:]:
+        for row in rows[bottoms[0] + 1 + screen.BLOCK_ROWS:]:
             self.assertEqual(row.strip(), "", "a stray row stayed below the window")
         return rows, tops[0], bottoms[0]
 

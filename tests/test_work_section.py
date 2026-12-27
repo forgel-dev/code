@@ -904,12 +904,27 @@ class OpeningScreenTest(SectionCase):
         )
         # Filling the area keeps it in the same two rows right above the input
         # window; the input window itself is not moved or rewritten.
-        self.assertEqual(after[top_after:], rows[top:])
+        bottom = next(
+            index for index, row in enumerate(rows)
+            if row.startswith(screen.INPUT_BOTTOM_LEFT)
+        )
+        bottom_after = next(
+            index for index, row in enumerate(after)
+            if row.startswith(screen.INPUT_BOTTOM_LEFT)
+        )
+        self.assertEqual(
+            after[top_after:bottom_after + 1], rows[top:bottom + 1]
+        )
         self.assertEqual(
             after[top_after - 2],
             "in progress: t-1 the running work",
         )
         self.assertIn("queued 1, next: t-2 the next work", after[top_after - 1])
+        # The block under the window takes the release and the task the state
+        # read reported, in the two rows it already held.
+        self.assertIn("release: 0.4.0", after[bottom_after + 1])
+        self.assertIn("tasks: 0 of 2 finished", after[bottom_after + 1])
+        self.assertIn("task: t-1 the running work", after[bottom_after + 2])
 
     def test_the_first_screen_is_drawn_before_the_engine_is_asked_for_a_daemon(
         self,
@@ -1124,7 +1139,15 @@ class UnfilteredWorkAreaTest(unittest.TestCase):
         self.assertTrue(
             any(row.startswith(screen.INPUT_TOP_LEFT) for row in rows), rows
         )
-        self.assertTrue(rows[-1].startswith(screen.INPUT_BOTTOM_LEFT))
+        bottoms = [
+            index
+            for index, row in enumerate(rows)
+            if row.startswith(screen.INPUT_BOTTOM_LEFT)
+            and row.endswith(screen.INPUT_BOTTOM_RIGHT)
+        ]
+        self.assertEqual(len(bottoms), 1, rows)
+        # The block under the input window keeps its two rows below the frame.
+        self.assertEqual(len(rows) - bottoms[0] - 1, screen.BLOCK_ROWS, rows)
 
     def test_the_list_is_closed_by_a_frame_corner(self) -> None:
         self.assertTrue(
@@ -1153,7 +1176,14 @@ class UnfilteredWorkAreaTest(unittest.TestCase):
         self.assertTrue(
             any(row.startswith(screen.INPUT_TOP_LEFT) for row in rows), rows
         )
-        self.assertTrue(rows[-1].startswith(screen.INPUT_BOTTOM_LEFT))
+        bottoms = [
+            index
+            for index, row in enumerate(rows)
+            if row.startswith(screen.INPUT_BOTTOM_LEFT)
+            and row.endswith(screen.INPUT_BOTTOM_RIGHT)
+        ]
+        self.assertEqual(len(bottoms), 1, rows)
+        self.assertEqual(len(rows) - bottoms[0] - 1, screen.BLOCK_ROWS, rows)
         self.assertIn("forgel>", "\n".join(rows))
 
     def test_every_project_block_is_rendered_whole_at_gate_size(self) -> None:

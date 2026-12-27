@@ -1089,7 +1089,11 @@ class RealTerminalWorkTest(RealTerminalCase):
         self.assertEqual(
             self.buffer.count("state: ready for the next message"), 1, self.buffer
         )
-        self.assertEqual(self.buffer.count("project: acme"), 1, self.buffer)
+        self.assertEqual(
+            self.buffer.count("project: acme (from the startup folder)"),
+            1,
+            self.buffer,
+        )
 
         # Ordinary input with no list open: Enter sends exactly what was typed.
         for character in "a plain message":
@@ -1177,7 +1181,9 @@ class RealTerminalWorkTest(RealTerminalCase):
         self.assertIn("state: ready for the next message", self.buffer[:mark])
         self.assertNotIn("state: ready for the next message", movement, movement)
         self.assertNotIn("state: the agent is working", movement, movement)
-        self.assertNotIn("project: acme", movement, movement)
+        self.assertNotIn(
+            "project: acme (from the startup folder)", movement, movement
+        )
         # The input window stands whole and empty under the reported activity.
         self.assertIn(PROMPT, self.last_input_row())
         self.assertNotIn("a plain message", self.last_input_row())

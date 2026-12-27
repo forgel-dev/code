@@ -154,8 +154,17 @@ class PromptEchoTest(unittest.TestCase):
         )
 
         shown = self.screen.text()
-        self.assertIn("forgel> line 34", shown)
-        for index in range(35, 40):
+        # The window shows the rows nearest the caret: the last lines of the
+        # message, the first of them opening with the prompt.
+        numbered = [
+            int(row.split("line ", 1)[1].split()[0])
+            for row in shown.split("\n")
+            if row.startswith(screen.INPUT_SIDE) and "line " in row
+        ]
+        self.assertTrue(numbered, shown)
+        self.assertEqual(numbered, list(range(numbered[0], 40)), shown)
+        self.assertIn("forgel> line %d" % numbered[0], shown)
+        for index in numbered[1:]:
             self.assertIn(" " * len(interactive.PROMPT) + "line %d" % index, shown)
         for line in shown.split("\n"):
             self.assertLessEqual(screen.cell_width(line), 40)

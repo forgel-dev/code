@@ -33,25 +33,30 @@ MAX_INPUT_ROWS = 6
 MAX_STATE_ROWS = 8
 # The working-state section says what it says in at most two rows.
 MAX_SECTION_ROWS = 2
+# The block below the input window always takes exactly this many rows: one for
+# the current release and one for the current task.
+BLOCK_ROWS = 2
 # Rows the opening screen keeps free above the identity so the state the
 # session reads as it opens lands without pushing the identity off the screen.
 STARTUP_SPARE_ROWS = 2
 
 # The regions the interactive screen is drawn in. Each carries a colour of its
 # own, so the owner tells at a glance where a part of the screen belongs: the
-# current project, the task list, the current work and the input window. A
-# surface that shows no colour keeps them apart by their labels, separators and
-# the frame around the input window.
+# current project, the task list, the current work, the input window and the
+# block under it. A surface that shows no colour keeps them apart by their
+# labels, separators and the frame around the input window.
 PROJECT_REGION = "project"
 TASKS_REGION = "tasks"
 WORK_REGION = "work"
 INPUT_REGION = "input"
+BLOCK_REGION = "block"
 
 REGION_CODES = {
     PROJECT_REGION: "36",
     TASKS_REGION: "32",
     WORK_REGION: "35",
     INPUT_REGION: "33",
+    BLOCK_REGION: "34",
 }
 
 # The frame the input window is drawn in. It encloses the editable area on
@@ -750,6 +755,12 @@ class Composition:
         self.section: List[str] = []
         self.section_limit: Optional[int] = MAX_SECTION_ROWS
         self.section_wrap = False
+        # The block directly below the input window: the current release on its
+        # first line and the current task on its second, as the engine reported
+        # them. It always holds exactly two rows, drawn in place under the
+        # window, so a change of the work replaces its rows without adding a
+        # row, moving anything or reprinting the dialog.
+        self.block: List[str] = []
         # The in-flight indicator: ``None`` when no request is in flight, the
         # empty string before a concrete action is reported, and the reported
         # action while one is. It is drawn in place as one row, so its updates
@@ -970,6 +981,20 @@ class Composition:
         self.section = wanted
         self.section_limit = limit
         self.section_wrap = wrap
+        self.touch()
+        return True
+
+    def set_block(self, lines: Sequence[str]) -> bool:
+        """Show ``lines`` as the block under the input window; ``False`` unchanged.
+
+        The block always keeps its two rows: a line the engine does not report
+        leaves its row empty instead of taking the row away, so the block never
+        changes size or place as the work moves.
+        """
+        wanted = list(lines)
+        if wanted == self.block:
+            return False
+        self.block = wanted
         self.touch()
         return True
 
@@ -1385,6 +1410,22 @@ class Composition:
             rows.extend([""] * max(0, self.section_limit - len(rows)))
         return rows
 
+    def block_lines(self, width: int) -> List[str]:
+        """The block under the input window as rows: always exactly two.
+
+        A row longer than the display is shortened to it rather than wrapped, so
+        the block keeps its two rows and its place below the input window at any
+        width. Every row is drawn in the block's own colour, and its labels keep
+        it apart where the surface shows no colour.
+        """
+        rows = list(self.block)[:BLOCK_ROWS]
+        rows.extend([""] * (BLOCK_ROWS - len(rows)))
+        coloured = self.coloured()
+        return [
+            region_styled(shorten(row, width), BLOCK_REGION, coloured)
+            for row in rows
+        ]
+
     def indicator_lines(self, width: int) -> List[str]:
         """The request in flight as the one row naming its current action.
 
@@ -1770,17 +1811,18 @@ class Composition:
         caret: int,
         height: Optional[int] = None,
     ) -> Tuple[List[str], Tuple[int, int]]:
-        """The state of the work, the section and the input window, and the caret.
+        """The state of the work, the section, the input window and the block.
 
         The state is written into the journal where it changed; composing it
         here gives the whole bottom of the screen at once, for a surface that
         is drawn in one piece rather than written as the session goes. The
         working-state section keeps its place between the state and the input
-        window, and the question waiting for the owner between the section and
-        the window, so what is being answered stands beside the answer being
-        typed. A display of ``height`` rows keeps the input window whole and
-        the state above it as far as it has room, so the frame around the text
-        is never cut in half.
+        window, the question waiting for the owner between the section and the
+        window, so what is being answered stands beside the answer being typed,
+        and the block keeps its two rows directly below the input window. A
+        display of ``height`` rows keeps the input window whole with its block
+        under it and the state above it as far as it has room, so the frame
+        around the text is never cut in half.
         """
         head = [self.state_title(width)]
         state = self.state_lines(width)
@@ -1791,38 +1833,56 @@ class Composition:
         head.extend(self.indicator_lines(width))
         head.extend(self.question_lines(width))
         waiting = self.waiting_lines(width)
+        block = self.block_lines(width)
         rows = MAX_INPUT_ROWS + 2
-        if height is not None and self.task_view:
+        if height is not None:
+            rows = min(rows, max(0, height - 1 - BLOCK_ROWS - len(waiting)))
+        task_rows: List[str] = []
+        if self.task_view:
             # The task list and the task detail keep their own room above the
             # input window, so the rows of a list or a long document scroll
-            # inside the screen instead of pushing the input frame away.
-            room = max(
-                0, height - 1 - len(head) - len(waiting) - INPUT_MIN_ROWS
-            )
-            head.extend(self.task_view_lines(width, room))
-        elif self.task_view:
-            head.extend(self.task_view_lines(width))
-        suggestions = self.suggestion_lines(width)
-        if height is not None:
-            # The live part never stands outside the display: the input window
-            # gives way to its frame first and the state above it keeps what
-            # room the rest leaves. Sent messages still waiting their turn
-            # keep their full rows.
-            if self.task_view:
-                head.extend(suggestions)
-                rows = min(rows, max(0, height - 1 - len(head) - len(waiting)))
+            # inside the screen instead of pushing the input frame away. The
+            # block under the window and the window itself keep their room, and
+            # the rows of the state above give way to them where the display is
+            # too short for both.
+            if height is None:
+                task_rows = self.task_view_lines(width)
             else:
-                room = max(0, height - 1 - len(head) - len(waiting))
-                suggestions = suggestions[:room]
-                head.extend(suggestions)
-                rows = min(rows, max(0, height - 1 - len(waiting)))
-                keep = max(0, height - 1 - rows - len(waiting) - len(suggestions))
-                head = head[max(0, len(head) - keep):] if keep else []
-        else:
-            head.extend(suggestions)
+                room = max(
+                    0,
+                    height - 1 - BLOCK_ROWS - len(waiting) - INPUT_MIN_ROWS,
+                )
+                task_rows = self.task_view_lines(width, room)
+        head.extend(task_rows)
+        suggestions = self.suggestion_lines(width)
+        if height is not None and self.task_view:
+            # The rows of the state and of the task view keep their place above
+            # the input window; the window grows only into the room they leave.
+            rows = min(
+                rows,
+                max(0, height - 1 - BLOCK_ROWS - len(head) - len(waiting)),
+            )
+        if height is not None:
+            # The live part never stands outside the display: the block under
+            # the input window keeps its two rows, sent messages still waiting
+            # their turn keep their full rows, and the rest of the rows above
+            # the input window keep what room they are left.
+            room = max(
+                0,
+                height - 1 - BLOCK_ROWS - len(waiting) - len(task_rows),
+            )
+            suggestions = suggestions[:room]
+        head.extend(suggestions)
         head.extend(waiting)
         input_region, cursor = self.input_lines(width, text, prompt, caret, rows)
-        lines = head + input_region
+        if height is not None:
+            # The rows above the input window keep the room the window and the
+            # block under it leave, the rows nearest them first, so the screen
+            # never draws past the display and nothing of the window is cut.
+            keep = max(0, height - 1 - BLOCK_ROWS - len(input_region))
+            if len(head) > keep:
+                head = head[len(head) - keep:] if keep else []
+        lines = head + input_region + block
         return lines, (len(head) + cursor[0], cursor[1])
 
     def frame(
@@ -2318,11 +2378,12 @@ class ScreenPainter:
     in the order it happened, so the terminal's own scrollback keeps it, its own
     pointer selects it and its own clipboard copies it. The only parts drawn
     again in place are the working-state section, the question waiting for the
-    owner and the framed input window under them, and they are drawn again only
-    when what they hold changed: an idle session, a scrolled or selected screen
-    and a window that kept its size write nothing at all. A change that stays
-    inside the working-state section is drawn in the section's own rows, with
-    nothing above or below it written, so a selection outside it is untouched.
+    owner, the framed input window under them and the two-row block directly
+    below it, and they are drawn again only when what they hold changed: an idle
+    session, a scrolled or selected screen and a window that kept its size write
+    nothing at all. A change that stays inside the working-state section or the
+    block is drawn in those rows, with nothing above or between them written, so
+    a selection outside them and the text being typed are untouched.
     A window that changed size lays the whole of them out again for the size it
     now has, from their first row down to the bottom of the screen, so no row of
     the previous layout stays on the screen.
@@ -2516,7 +2577,11 @@ class ScreenPainter:
         prompt: str,
         caret: int,
     ) -> Tuple[List[str], Tuple[int, int], int]:
-        """The live part as it stands, the caret inside it and the work rows."""
+        """The live part as it stands, the caret inside it and the work rows.
+
+        The block keeps its two rows directly below the input window, so the
+        frame around the text keeps room for them on every drawing.
+        """
         section = composition.section_lines(width)
         indicator = composition.indicator_lines(width)
         question = composition.question_lines(width)
@@ -2534,7 +2599,7 @@ class ScreenPainter:
         # belong to. The state of the work is written into the journal where
         # it changed and never drawn again beside itself, so a row of it that
         # already says what it says is not written a second time.
-        limit = max(0, height - 1)
+        limit = max(0, height - 1 - BLOCK_ROWS)
         room = max(0, limit - INPUT_MIN_ROWS - len(waiting))
         if len(question) > room:
             question = question[:room]
@@ -2570,6 +2635,7 @@ class ScreenPainter:
             + task_view
             + suggestions
             + region
+            + composition.block_lines(width)
         )
         place = (
             len(section)
@@ -2685,18 +2751,21 @@ class ScreenPainter:
 
     def changed_work_rows(
         self, region: List[str], last: int
-    ) -> Optional[Tuple[int, int]]:
-        """The rows the work area changed, or ``None`` when it cannot stand alone.
+    ) -> Optional[List[Tuple[int, int]]]:
+        """The row spans the work area and the block changed, or ``None``.
 
-        The work area is the rows before ``last``. It can be drawn again by
-        itself when the live part keeps its rows and only rows of the work area
-        differ: it then changes in place while every row outside it stays
-        untouched.
+        The work area is the rows before ``last`` and the block is the rows the
+        live part keeps under the input window. Either can be drawn again by
+        itself when the live part keeps its rows and only rows of those parts
+        differ: they then change in place while every row outside them — the
+        dialogue, the window with the text being typed and the caret in it —
+        stays untouched.
         """
         if not self.region or len(region) != len(self.region):
             return None
         if not (0 <= self.caret[0] < len(region)):
             return None
+        block_start = max(last, len(region) - BLOCK_ROWS)
         changed = [
             index
             for index in range(len(region))
@@ -2704,38 +2773,48 @@ class ScreenPainter:
         ]
         if not changed:
             return None
-        start, end = changed[0], changed[-1] + 1
-        if end > last:
-            return None
-        return start, end
+        spans: List[Tuple[int, int]] = []
+        for index in changed:
+            if not (index < last or index >= block_start):
+                return None
+            if spans and index == spans[-1][1]:
+                spans[-1] = (spans[-1][0], index + 1)
+            else:
+                spans.append((index, index + 1))
+        return spans
 
     def redraw_work(
-        self, span: Tuple[int, int], region: List[str], caret: Tuple[int, int]
+        self,
+        spans: Sequence[Tuple[int, int]],
+        region: List[str],
+        caret: Tuple[int, int],
     ) -> None:
-        """Draw the work area's rows again where they stand, and nothing else.
+        """Draw the changed rows of the work area and the block where they stand.
 
-        The cursor goes up to the first row that changed, each changed row is
-        written and cleared to its end, and the cursor is put back where the
-        owner is typing. No row above the work area and no row below it is
-        written, nothing is erased below it and the screen does not scroll, so
-        text outside the work area — and a selection made over it — stays as it
-        was, while a copy of the work area's rows is what stands there now.
+        The cursor goes to each row that changed, the row is written and cleared
+        to its end, and the cursor is put back where the owner is typing. No
+        other row is written, nothing is erased below them and the screen does
+        not scroll, so text outside those rows — and a selection made over it —
+        stays as it was, while a copy of those rows is what stands there now.
         """
-        start, end = span
         out: List[str] = []
-        if start < self.caret[0]:
-            out.append(UP_ROW % (self.caret[0] - start))
-        for index in range(start, end):
-            out.append(START_OF_ROW)
-            out.append(region[index])
-            # The row may be shorter than the one it replaces: its old end is
-            # cleared with it rather than left beside the new text.
-            out.append(ERASE_ROW)
-            if index < end - 1:
-                out.append(NEXT_ROW)
-        down = caret[0] - (end - 1)
-        if down > 0:
-            out.append(DOWN_ROW % down)
+        row = self.caret[0]
+        for start, end in spans:
+            for index in range(start, end):
+                if index < row:
+                    out.append(UP_ROW % (row - index))
+                elif index > row:
+                    out.append(DOWN_ROW % (index - row))
+                out.append(START_OF_ROW)
+                out.append(region[index])
+                # The row may be shorter than the one it replaces: its old end
+                # is cleared with it rather than left beside the new text.
+                out.append(ERASE_ROW)
+                row = index
+        if row > caret[0]:
+            out.append(UP_ROW % (row - caret[0]))
+        elif row < caret[0]:
+            out.append(DOWN_ROW % (caret[0] - row))
         out.append(START_OF_ROW)
         if caret[1] > 0:
             out.append(FORWARD % caret[1])

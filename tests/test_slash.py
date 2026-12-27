@@ -384,8 +384,10 @@ class OpeningTest(SessionCase):
         self.press("backspace")
         self.assertEqual(self.session.composer.text(), "")
         shown = self.drawn()
+        rows = shown.split("\n")
         for name in OFFERED:
-            self.assertNotIn(name, shown)
+            self.assertNotIn(screen.SUGGEST_PICK + name, rows)
+            self.assertNotIn(screen.SUGGEST_WAIT + name, rows)
         self.assertNotIn(screen.SUGGEST_PICK, shown)
         self.assertNotIn(message("suggest_none"), shown)
         self.assertEqual(self.drawn().split("\n"), before)
@@ -483,8 +485,10 @@ class AcceptTest(SessionCase):
 
         shown = self.drawn()
         self.assertEqual(self.session.composer.text(), "/st")
+        rows = shown.split("\n")
         for name in OFFERED:
-            self.assertNotIn(name, shown)
+            self.assertNotIn(screen.SUGGEST_PICK + name, rows)
+            self.assertNotIn(screen.SUGGEST_WAIT + name, rows)
         self.assertEqual(self.forwarded(), [])
 
         # The list does not come back while the owner keeps typing.
