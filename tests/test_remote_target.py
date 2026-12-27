@@ -75,7 +75,7 @@ def _make_certificate(directory: Path, name: str):
             "-subj",
             "/CN=localhost",
             "-addext",
-            "subjectAltName=DNS:localhost",
+            "subjectAltName=DNS:localhost,IP:127.0.0.1",
         ],
         check=True,
         capture_output=True,
@@ -221,6 +221,29 @@ class RemoteDaemon(DaemonServer):
             )
             return
         super()._dispatch(connection, method, target, payload)
+
+
+class OutageRemoteDaemon(RemoteDaemon):
+    """A remote stand-in that can stop listening and return at the same address."""
+
+    def go_down(self) -> None:
+        self._stop.set()
+        try:
+            self._listener.close()
+        except OSError:
+            pass
+        self._thread.join(2.0)
+
+    def come_back(self) -> None:
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", self.port))
+        listener.listen(64)
+        listener.settimeout(0.05)
+        self._stop = threading.Event()
+        self._listener = listener
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
 
 
 def start_remote(testcase, directory: Path, handler=None, env=None, **options) -> RemoteDaemon:
@@ -666,6 +689,17 @@ class RemoteConnectionTest(unittest.TestCase):
         self.assertEqual(self.local_daemon.requests, [])
         self.assertEqual(self.engine_calls(), [])
 
+    def test_connect_dials_the_remote_daemon_again(self) -> None:
+        with environment(self.base_env()):
+            daemon = Daemon(Engine(str(self.engine)), self.address, TOKEN)
+            first = daemon.connect()
+            second = daemon.connect()
+        self.assertIsNotNone(first)
+        self.assertIsNotNone(second)
+        self.assertIsNot(second, first)
+        self.assertEqual(self.local_daemon.requests, [])
+        self.assertEqual(self.engine_calls(), [])
+
     def test_same_machine_start_is_unchanged(self) -> None:
         env = self.base_env()
         env.pop("SSL_CERT_FILE")
@@ -1014,6 +1048,49 @@ class RemoteInteractiveTest(unittest.TestCase):
         self.assertIn("command", operations)
         self.assertIn("tasks", operations)
         self.assertEqual(self.local_daemon.requests, [])
+
+    def test_remote_session_reconnects_after_the_connection_is_lost(self) -> None:
+        server = OutageRemoteDaemon(
+            self.home / "reconnecting",
+            handler=response_handler(self.responses),
+        )
+        self.addCleanup(server.close)
+        address = "https://127.0.0.1:%d" % server.port
+        out = RecordingOutput()
+        with environment(self.base_env()):
+            daemon = Daemon(Engine(str(self.engine)), address, TOKEN)
+            session = interactive.InteractiveSession(
+                Engine(str(self.engine)),
+                Session(self.home / "client" / "session.json"),
+                out,
+                io.StringIO(""),
+                size=(80, 40),
+                daemon=daemon,
+            )
+            self.addCleanup(close_session, session)
+            session.submit("hello")
+            self.assertTrue(session.wait_for_idle(20), out.getvalue())
+            self.assertIn("remote answer", out.getvalue())
+            first_client = daemon._client
+            self.assertIsNotNone(first_client)
+
+            server.go_down()
+            session.submit("while away")
+            self.assertTrue(session.wait_for_idle(20), out.getvalue())
+            failure_text = out.getvalue()
+            self.assertIn("did not answer", failure_text)
+            self.assertIn("No local daemon is started", failure_text)
+            self.assertIsNone(daemon._client)
+
+            server.come_back()
+            session.submit("hello again")
+            self.assertTrue(session.wait_for_idle(20), out.getvalue())
+            final_text = out.getvalue()
+            self.assertGreaterEqual(final_text.count("remote answer"), 2)
+            self.assertIsNotNone(daemon._client)
+            self.assertIsNot(daemon._client, first_client)
+        self.assertEqual(self.local_daemon.requests, [])
+        self.assertNotIn(TOKEN, out.getvalue())
 
     def test_interactive_failure_stays_open_and_repeats_the_statement(self) -> None:
         server = start_remote(

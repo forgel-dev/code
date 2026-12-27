@@ -205,8 +205,13 @@ class Daemon:
             raise self._unavailable(last)  # pragma: no cover - loop always raises
 
     def connect(self) -> Any:
-        """Establish the daemon connection, refusing an unusable target first."""
-        return self._connect()
+        """Establish the daemon connection, refusing an unusable target first.
+
+        The connection is always established anew rather than reusing a client
+        cached before a lost connection, so a later confirmation reaches the
+        daemon again.
+        """
+        return self._reconnect()
 
     def _reset(self) -> None:
         with self._connect_lock:
@@ -316,6 +321,9 @@ class Daemon:
     def connection_error(self, exc: BaseException) -> EngineError:
         if self.is_remote:
             if isinstance(exc, sdk.ConnectionFailure):
+                # A lost connection is never kept for a later request: the next
+                # request dials the remote daemon again.
+                self._reset()
                 return self._remote_failure(exc)
             return self._remote_error(
                 "the remote daemon connection failed: %s"
@@ -342,6 +350,7 @@ class Daemon:
             except sdk.OperationError as exc:
                 raise self.operation_error(operation, exc) from None
             except sdk.ConnectionFailure as exc:
+                self._reset()
                 raise self.connection_error(exc) from None
             return result.to_dict()
         last: Optional[BaseException] = None
@@ -389,6 +398,7 @@ class Daemon:
             except sdk.OperationError as exc:
                 raise self.operation_error(operation, exc) from None
             except sdk.ConnectionFailure as exc:
+                self._reset()
                 raise self.connection_error(exc) from None
         last: Optional[BaseException] = None
         for attempt in range(CONNECT_ATTEMPTS):
