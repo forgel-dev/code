@@ -15,7 +15,7 @@ import os
 import sys
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from . import MIN_ENGINE_VERSION, __version__, compat
+from . import MIN_ENGINE_VERSION, __version__, compat, remote
 from .daemon import Daemon
 from .engine import Engine, EngineError
 from .render import render_human
@@ -107,6 +107,24 @@ def _global_options() -> argparse.ArgumentParser:
         default=argparse.SUPPRESS,
         help="engine executable to run (default: $FORGEL_ENGINE or 'forgel')",
     )
+    parser.add_argument(
+        "--remote",
+        metavar="URL",
+        default=argparse.SUPPRESS,
+        help=(
+            "protected https address of a remote daemon "
+            "(default: $FORGEL_CODE_REMOTE)"
+        ),
+    )
+    parser.add_argument(
+        "--token",
+        metavar="TOKEN",
+        default=argparse.SUPPRESS,
+        help=(
+            "access token for the remote daemon "
+            "(default: $FORGEL_CODE_TOKEN)"
+        ),
+    )
     return parser
 
 
@@ -124,7 +142,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--version", action="version", version="forgel-code %s" % __version__
     )
 
-    sub = parser.add_subparsers(dest="command", metavar="command", required=True)
+    sub = parser.add_subparsers(dest="command", metavar="command")
 
     def add(name: str, help_text: str) -> argparse.ArgumentParser:
         return sub.add_parser(
@@ -354,18 +372,19 @@ def report_version() -> int:
     return 0
 
 
-def run_interactive() -> int:
-    """Open the interactive session the client falls into with no arguments."""
+def run_interactive(
+    engine: Optional[Engine] = None,
+    remote_address: Optional[str] = None,
+    token: Optional[str] = None,
+) -> int:
+    """Open the interactive session the client falls into with no command."""
     from .interactive import run
 
-    return run()
+    return run(engine=engine, remote_address=remote_address, token=token)
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
-    if not raw:
-        # No arguments is the interactive session, never a usage error.
-        return run_interactive()
     if version_requested(raw):
         # The report is the client's own declaration: no engine is discovered or
         # run, and no session or project takes part in it.
@@ -383,6 +402,23 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     as_json = bool(getattr(args, "json_output", False))
     command = args.command
+    configured = getattr(args, "engine", None)
+    binary = configured or os.environ.get("FORGEL_ENGINE") or "forgel"
+
+    if command is None:
+        # No command is the interactive session, with the global options the
+        # client was started with, never a usage error.
+        return run_interactive(
+            Engine(binary),
+            getattr(args, "remote", None),
+            getattr(args, "token", None),
+        )
+
+    settings = remote.resolve(
+        getattr(args, "remote", None), getattr(args, "token", None)
+    )
+    if settings.error is not None:
+        return _report_failure(command, None, settings.error, as_json, 2)
 
     session = Session()
     # Only a key the engine accepted is handed back to the engine.
@@ -393,17 +429,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     except ValueError as exc:
         return _report_failure(command, engine_project, str(exc), as_json, 2)
 
-    configured = getattr(args, "engine", None)
-    binary = configured or os.environ.get("FORGEL_ENGINE") or "forgel"
     engine = Engine(binary)
-    daemon = Daemon(engine)
+    daemon = Daemon(engine, settings.address, settings.token)
     # The project the JSON envelope reports: the key actually handed to the
     # daemon, never the client's local session label.
     reported_project = engine_project
     try:
         # An engine older than the client's floor, or one that cannot say which
         # version it runs, is refused before the requested work is attempted.
-        compat.confirm(engine)
+        # A remote target is decided by the remote daemon's interface version,
+        # never by the locally installed engine.
+        if not daemon.is_remote:
+            compat.confirm(engine)
         if operation == "command":
             result = daemon.command(params.get("argv") or [])
         else:

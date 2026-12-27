@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 import sdk
 
+from . import remote
 from .engine import Engine, EngineError, _structured_message, parse_json_object
 
 # How many times a request is tried when the daemon stopped answering. One
@@ -32,8 +33,26 @@ def _truthy(value: Optional[str]) -> bool:
 class Daemon:
     """The daemon channel: every client operation through the SDK."""
 
-    def __init__(self, engine: Engine) -> None:
+    def __init__(
+        self,
+        engine: Engine,
+        remote_address: Optional[str] = None,
+        token: Optional[str] = None,
+    ) -> None:
         self.engine = engine
+        self.remote_address = remote_address
+        self.token = token
+        self.is_remote = remote_address is not None or token is not None
+        self.remote_error: Optional[EngineError] = None
+        if self.is_remote:
+            message, code = remote.validate(remote_address, token)
+            if message is not None:
+                self.remote_error = EngineError(
+                    message,
+                    1,
+                    {"code": code or remote.MISSING_REMOTE_SETTING,
+                     "message": message},
+                )
         self._connection: Optional[Any] = None
         self._client: Optional[Any] = None
         self._connect_lock = threading.RLock()
@@ -48,6 +67,10 @@ class Daemon:
         payload: Optional[Dict[str, Any]] = None,
         returncode: int = 1,
     ) -> EngineError:
+        if getattr(self, "token", None):
+            detail = remote.scrub(detail, self.token)
+            if isinstance(payload, dict):
+                payload = remote.scrub_value(payload, self.token)
         return EngineError(
             "%s: %s" % (self.label(), detail),
             returncode,
@@ -68,10 +91,99 @@ class Daemon:
              "message": detail},
         )
 
+    def _remote_error(
+        self,
+        message: str,
+        code: str,
+        extra: Optional[Dict[str, Any]] = None,
+    ) -> EngineError:
+        text = remote.scrub(message, self.token)
+        payload: Dict[str, Any] = {"code": code, "message": text}
+        if extra:
+            payload.update(extra)
+        payload = remote.scrub_value(payload, self.token)
+        return EngineError(text, 1, payload)
+
+    def _remote_failure(self, failure: "sdk.ConnectionFailure") -> EngineError:
+        category = getattr(failure, "category", None)
+        key = str(getattr(category, "value", category) or "").strip().lower()
+        detail = str(failure)
+        if isinstance(failure, sdk.InvalidRemoteAddressFailure):
+            message = detail
+            if not message.startswith("the remote "):
+                message = "the remote address is invalid: %s" % message
+            return self._remote_error(message, remote.INVALID_REMOTE_ADDRESS)
+        if isinstance(failure, sdk.InvalidRemoteTokenFailure):
+            message = detail
+            if not message.startswith("the remote "):
+                message = "the remote access token is invalid: %s" % message
+            return self._remote_error(message, remote.INVALID_REMOTE_TOKEN)
+        if isinstance(failure, sdk.MissingRemoteSettingFailure):
+            message = detail
+            if not message.startswith("the remote "):
+                message = "the remote target is incomplete: %s" % message
+            return self._remote_error(message, remote.MISSING_REMOTE_SETTING)
+        if isinstance(failure, sdk.UnverifiedPeerFailure):
+            return self._remote_error(
+                remote.unverified_statement(detail, self.token),
+                remote.UNVERIFIED_PEER,
+            )
+        if isinstance(failure, sdk.DaemonRefusedFailure):
+            code = str(getattr(failure, "code", "") or remote.DAEMON_REFUSED)
+            reason = getattr(failure, "message", detail)
+            if code.strip().lower() == remote.VERSION_MISMATCH:
+                return self._remote_error(
+                    remote.version_statement(reason, self.token),
+                    remote.VERSION_MISMATCH,
+                )
+            return self._remote_error(
+                remote.refusal_statement(code, reason, self.token), code
+            )
+        if isinstance(failure, sdk.DaemonUnavailableFailure):
+            return self._remote_error(
+                remote.unavailable_statement(
+                    self.remote_address, detail, self.token
+                ),
+                remote.DAEMON_UNAVAILABLE,
+            )
+        return self._remote_error(
+            "the remote daemon could not be reached: %s"
+            % remote.scrub(detail, self.token),
+            key or remote.DAEMON_UNAVAILABLE,
+        )
+
+    def _connect_remote(self) -> Any:
+        if self.remote_error is not None:
+            raise self.remote_error
+        try:
+            connection = sdk.connect(
+                remote_address=self.remote_address, token=self.token
+            )
+        except sdk.ConnectionFailure as exc:
+            raise self._remote_failure(exc) from None
+        supported = getattr(
+            sdk, "SUPPORTED_API_VERSIONS", (getattr(sdk, "API_VERSION", None),)
+        )
+        reported = getattr(connection, "api_version", None)
+        if reported not in supported:
+            raise self._remote_error(
+                remote.version_statement(
+                    "the client carries API version %s and the daemon reports "
+                    "interface version %s" % (getattr(sdk, "API_VERSION", "?"), reported),
+                    self.token,
+                ),
+                remote.VERSION_MISMATCH,
+            )
+        self._connection = connection
+        self._client = sdk.Client(connection)
+        return self._client
+
     def _connect(self) -> Any:
         with self._connect_lock:
             if self._client is not None:
                 return self._client
+            if self.is_remote:
+                return self._connect_remote()
             last: Optional[BaseException] = None
             for attempt in range(CONNECT_ATTEMPTS):
                 try:
@@ -91,6 +203,10 @@ class Daemon:
                 return self._client
             assert last is not None
             raise self._unavailable(last)  # pragma: no cover - loop always raises
+
+    def connect(self) -> Any:
+        """Establish the daemon connection, refusing an unusable target first."""
+        return self._connect()
 
     def _reset(self) -> None:
         with self._connect_lock:
@@ -125,6 +241,8 @@ class Daemon:
         if result is not None:
             to_dict = getattr(result, "to_dict", None)
             payload["result"] = to_dict() if callable(to_dict) else dict(result)
+        if self.is_remote:
+            return self._remote_operation_error(operation, exc, code, message)
         if isinstance(exc, sdk.VersionMismatchError):
             text = exc.incompatibility_text()
             payload["message"] = text
@@ -134,7 +252,76 @@ class Daemon:
             )
         return self.failure(text, payload, 1)
 
+    def _remote_operation_error(
+        self,
+        operation: str,
+        exc: "sdk.OperationError",
+        code: Any,
+        message: str,
+    ) -> EngineError:
+        key = str(code or "").strip().lower()
+        reason = remote.scrub(message, self.token)
+        if isinstance(exc, sdk.VersionMismatchError):
+            return self._remote_error(
+                remote.version_statement(
+                    exc.incompatibility_text(), self.token
+                ),
+                remote.VERSION_MISMATCH,
+            )
+        if isinstance(exc, sdk.UnauthorizedError) or key in remote.TOKEN_REFUSAL_CODES:
+            return self._remote_error(
+                remote.refusal_statement(
+                    key or remote.UNAUTHORIZED, reason, self.token
+                ),
+                str(code or remote.UNAUTHORIZED),
+            )
+        if (
+            isinstance(exc, sdk.UnprotectedChannelError)
+            or key in remote.UNPROTECTED_CODES
+        ):
+            return self._remote_error(
+                remote.refusal_statement(
+                    remote.UNPROTECTED_CHANNEL, reason, self.token
+                ),
+                remote.UNPROTECTED_CHANNEL,
+            )
+        if (
+            isinstance(exc, sdk.RemoteAccessDisabledError)
+            or key in remote.REMOTE_DISABLED_CODES
+        ):
+            return self._remote_error(
+                remote.refusal_statement(
+                    remote.REMOTE_ACCESS_DISABLED, reason, self.token
+                ),
+                remote.REMOTE_ACCESS_DISABLED,
+            )
+        if (
+            isinstance(exc, sdk.UntrustedPeerError)
+            or key in remote.UNTRUSTED_PEER_CODES
+        ):
+            return self._remote_error(
+                remote.refusal_statement(
+                    remote.UNTRUSTED_PEER, reason, self.token
+                ),
+                remote.UNTRUSTED_PEER,
+            )
+        detail = reason or (
+            "the daemon reported %s" % (code or remote.OPERATION_ERROR)
+        )
+        return self._remote_error(
+            "the remote daemon refused the request: %s" % detail,
+            str(code or remote.OPERATION_ERROR),
+        )
+
     def connection_error(self, exc: BaseException) -> EngineError:
+        if self.is_remote:
+            if isinstance(exc, sdk.ConnectionFailure):
+                return self._remote_failure(exc)
+            return self._remote_error(
+                "the remote daemon connection failed: %s"
+                % remote.scrub(str(exc), self.token),
+                remote.DAEMON_UNAVAILABLE,
+            )
         if isinstance(exc, sdk.ConnectionFailure):
             return self._unavailable(exc)
         return self.failure(str(exc), {"code": "operation_error", "message": str(exc)}, 1)
@@ -148,6 +335,15 @@ class Daemon:
         clean = {
             name: value for name, value in (params or {}).items() if value is not None
         }
+        if self.is_remote:
+            client = self._connect()
+            try:
+                result = client.call(operation, clean)
+            except sdk.OperationError as exc:
+                raise self.operation_error(operation, exc) from None
+            except sdk.ConnectionFailure as exc:
+                raise self.connection_error(exc) from None
+            return result.to_dict()
         last: Optional[BaseException] = None
         for attempt in range(CONNECT_ATTEMPTS):
             client = self._reconnect() if attempt else self._connect()
@@ -181,6 +377,19 @@ class Daemon:
         clean = {
             name: value for name, value in (params or {}).items() if value is not None
         }
+        if self.is_remote:
+            client = self._connect()
+            try:
+                return client.stream(
+                    operation,
+                    clean,
+                    request_id=request_id,
+                    answer_input=answer_input,
+                )
+            except sdk.OperationError as exc:
+                raise self.operation_error(operation, exc) from None
+            except sdk.ConnectionFailure as exc:
+                raise self.connection_error(exc) from None
         last: Optional[BaseException] = None
         for attempt in range(CONNECT_ATTEMPTS):
             client = self._reconnect() if attempt else self._connect()

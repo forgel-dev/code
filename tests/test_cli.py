@@ -935,6 +935,7 @@ class NoEngineImportTest(unittest.TestCase):
         "__future__",
         "argparse",
         "codecs",
+        "dataclasses",
         "difflib",
         "hashlib",
         "json",
@@ -952,6 +953,7 @@ class NoEngineImportTest(unittest.TestCase):
         "tty",
         "typing",
         "unicodedata",
+        "urllib",
     }
 
     def test_client_sources_import_only_stdlib(self) -> None:

@@ -22,7 +22,7 @@ import threading
 import time
 from typing import Any, Dict, List, Optional, Sequence, TextIO, Tuple
 
-from . import __version__, commands, compat, markup, slash, stream
+from . import __version__, commands, compat, markup, remote, slash, stream
 from .daemon import Daemon
 from .editor import Composer
 from .engine import Engine, EngineError
@@ -89,7 +89,7 @@ GENERIC_FAILURE_CODES = frozenset(
 def failure_statement(exc: EngineError) -> str:
     """The readable statement of a failed request: what failed, not its envelope."""
     message = exc.message
-    if message.startswith("the Forgel daemon is unavailable"):
+    if message.startswith(("the Forgel daemon is unavailable", "the remote ")):
         return message
     payload = exc.payload if isinstance(exc.payload, dict) else {}
     error = payload.get("error")
@@ -3554,9 +3554,15 @@ class InteractiveSession:
         size: Optional[Tuple[int, int]] = None,
         place: Optional[str] = None,
         daemon: Optional[Daemon] = None,
+        remote_address: Optional[str] = None,
+        token: Optional[str] = None,
     ) -> None:
         self.engine = engine
-        self.daemon = daemon if daemon is not None else Daemon(engine)
+        self.daemon = (
+            daemon
+            if daemon is not None
+            else Daemon(engine, remote_address=remote_address, token=token)
+        )
         self.store = store
         self.out = out
         self.input = inp
@@ -3732,6 +3738,13 @@ class InteractiveSession:
         # it reported none that can be read. The startup identity states this
         # value and never a default or a remembered one.
         self.engine_version: Optional[str] = None
+        # A remote target whose settings are unusable is refused before any
+        # connection, operation or local action; the session still opens to
+        # state the refusal and repeats it on every request.
+        remote_error = getattr(self.daemon, "remote_error", None)
+        if getattr(self.daemon, "is_remote", False) and remote_error is not None:
+            self.engine_ready = False
+            self.startup_failure = remote_error.message
         # The state region states what the session already knows, from its
         # first moment, and the engine's own state follows when it is read.
         self.sync_work()
@@ -4835,9 +4848,19 @@ class InteractiveSession:
 
         A session that could not confirm its engine stays open: the owner reads
         what happened and what to do next, keeps typing, and a later request
-        retries the confirmation instead of the session ending.
+        retries the confirmation instead of the session ending. A remote target
+        is confirmed by its own connection and interface version, never by the
+        locally installed engine's version.
         """
         if self.engine_ready:
+            return True
+        if getattr(self.daemon, "is_remote", False):
+            try:
+                self.daemon.connect()
+            except EngineError as exc:
+                self.notice(redact(exc.message), state=FAILED)
+                return False
+            self.engine_ready = True
             return True
         try:
             compat.confirm(self.engine)
@@ -6843,7 +6866,8 @@ class InteractiveSession:
         # failed its confirmation is asked nothing at all, exactly as its
         # state is not read while it is unconfirmed.
         if self.engine_ready:
-            self.engine.ensure_daemon()
+            if not getattr(self.daemon, "is_remote", False):
+                self.engine.ensure_daemon()
             self.start_work_feed()
         if not self.terminal.is_tty():
             self._log_write(PROMPT)
@@ -6925,14 +6949,55 @@ def confirmed_engine(
         return exc.version, exc.message
 
 
+def engine_version_for_identity(engine: Engine) -> Optional[str]:
+    """The engine version the startup identity shows on a remote target.
+
+    The engine's own version report is read once and never decides whether the
+    remote target is used: an engine that is missing, older or unable to report
+    a readable version leaves the identity stating the version as unavailable.
+    """
+    try:
+        payload = engine.run(("version",))
+    except EngineError:
+        return None
+    found = compat.reported_version(payload)
+    if found is None or compat.version_key(found) is None:
+        return None
+    return found
+
+
 def run(
     engine: Optional[Engine] = None,
     store: Optional[Session] = None,
     out: Optional[TextIO] = None,
     inp: Optional[TextIO] = None,
+    remote_address: Optional[str] = None,
+    token: Optional[str] = None,
 ) -> int:
     """Open the interactive session and keep it open until the owner leaves."""
     engine = engine if engine is not None else default_engine()
+    settings = remote.resolve(remote_address, token)
+    if settings.remote:
+        daemon = Daemon(engine, settings.address, settings.token)
+        session = InteractiveSession(
+            engine,
+            store if store is not None else Session(),
+            out if out is not None else sys.stdout,
+            inp if inp is not None else sys.stdin,
+            daemon=daemon,
+        )
+        if settings.error is None:
+            # A remote target is decided by its own daemon, never by the local
+            # engine version; the engine's report only feeds the identity block.
+            session.engine_version = engine_version_for_identity(engine)
+            try:
+                session.daemon.connect()
+            except EngineError as exc:
+                session.engine_ready = False
+                session.startup_failure = exc.message
+            else:
+                session.engine_ready = True
+        return session.run()
     session = InteractiveSession(
         engine,
         store if store is not None else Session(),
