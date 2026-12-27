@@ -75,6 +75,21 @@
 # set. An installation with ``--client-only`` creates and owns the client's own
 # dedicated environment inside the client prefix instead.
 #
+# The client depends on the daemon API's SDK, so the same run places the SDK into
+# that same dependency environment — the shared engine environment for a paired
+# installation and the client's own environment for a client-only installation —
+# from a released SDK source, never from an unreleased default branch. A local
+# SDK copy supplied through FORGEL_SDK_SOURCE lets the whole installation finish
+# with no network access. The version requirement the client declares is the
+# single source the installation enforces: only an SDK release that satisfies it
+# is placed, and an SDK that is unobtainable or unsatisfying fails the run with a
+# report naming the required version, the version found or offered and the next
+# action, while a previously working installation keeps working at its previous
+# versions. The successful run states the SDK version it placed. The SDK is
+# prepared in the private working area first, so a failure there changes nothing
+# on the machine, and the previous SDK is saved with the previous client so a
+# failure while placing either restores both.
+#
 # Once the engine and the client are both in place, the run checks the engine's
 # background worker through the engine's own daemon interface. A worker that was
 # running before the run is ended and replaced by one the installed engine copy
@@ -99,6 +114,9 @@
 #   FORGEL_CODE_NO_MODIFY_PATH  set to leave the shell profile untouched
 #   FORGEL_CODE_NO_PROFILE_EDIT the same opt-out under its older name
 #   FORGEL_CODE_TIMEOUT         seconds the fresh-shell check may take (default: 10)
+#   FORGEL_SDK_SOURCE           local SDK copy or SDK repository source the run
+#                               obtains the SDK from
+#                               (default: https://github.com/forgel-dev/sdk)
 #   FORGEL_ENGINE_SOURCE        engine source the run obtains the engine and the
 #                               engine's own installer from
 #                               (default: https://github.com/forgel-dev/forgel)
@@ -151,6 +169,17 @@ PUBLISHED_TARGET=
 CREATED_ENV=
 LAUNCHER_WRITTEN=
 CLIENT_ONLY=0
+
+# The SDK side of the installation: the source the SDK is obtained from, the
+# client's declared requirement it must satisfy, the version prepared or found,
+# and where the SDK was resolved to before it was staged. The SDK version is the
+# single source the installation reports and checks against the client.
+SDK_SOURCE=${FORGEL_SDK_SOURCE:-https://github.com/forgel-dev/sdk}
+SDK_REQUIREMENT=
+SDK_AVAILABLE=
+SDK_VERSION=
+SDK_SOURCE_PATH=
+SDK_REPORT=
 
 # The engine side of the installation: the source the engine and its own
 # installer are obtained from, the installer obtained from it, the local copy of
@@ -218,15 +247,17 @@ CHECK_CLEANED=
 CHECK_STATUS=0
 CHECK_OUTPUT=
 
-# How two engine versions are ordered. The ordering is numeric component by
+# How two versions are ordered. The ordering is numeric component by
 # component and ignores one leading version marker, trailing zero components
 # and a build suffix, so ``v1.2.0``, ``1.2`` and ``1.2.0.0`` are the same
 # version. An internal pre-release (``X.Y.Z-alpha.N`` and the other forms)
 # sorts below the final version with the same components; alpha sorts below
 # beta, and beta below rc. A version that carries no such form cannot be
 # ordered at all: the helper exits with status 2 and the caller treats that
-# version as not satisfying a minimum. ``ge`` and ``gt`` compare; both exit 0
-# only for a true answer.
+# version as not satisfying a minimum. ``ge``, ``gt``, ``eq``, ``le`` and
+# ``lt`` compare; ``satisfies`` checks a comma-separated requirement specifier
+# against one version with the same ordering; every operation exits 0 only for
+# a true answer.
 VERSION_HELPER='
 import re
 import sys
@@ -261,19 +292,78 @@ def parse(text):
 if len(sys.argv) < 4:
     sys.exit(2)
 operator, left, right = sys.argv[1], sys.argv[2], sys.argv[3]
+
+def key_of(parsed, width):
+    numbers = list(parsed[0]) + [0] * (width - len(parsed[0]))
+    return tuple(numbers) + (parsed[1], parsed[2])
+
+def satisfied(spec, version):
+    if version is None:
+        return None
+    for part in spec.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        match = re.match(r"^(===|==|!=|>=|<=|~=|>|<)\s*(.+)$", part)
+        if match is None:
+            return None
+        wanted = parse(match.group(2).strip())
+        if wanted is None:
+            return None
+        width = max(len(version[0]), len(wanted[0]))
+        got_key = key_of(version, width)
+        wanted_key = key_of(wanted, width)
+        op = match.group(1)
+        if op == "===":
+            ok = str(version) == str(wanted)
+        elif op == "==":
+            ok = got_key == wanted_key
+        elif op == "!=":
+            ok = got_key != wanted_key
+        elif op == ">=":
+            ok = got_key >= wanted_key
+        elif op == ">":
+            ok = got_key > wanted_key
+        elif op == "<=":
+            ok = got_key <= wanted_key
+        elif op == "<":
+            ok = got_key < wanted_key
+        else:
+            numbers = list(wanted[0])
+            keep = len(numbers) - 1
+            if keep < 1:
+                return None
+            prefix = tuple(list(version[0])[:keep]) == tuple(numbers[:keep])
+            ok = got_key >= wanted_key and prefix
+        if not ok:
+            return False
+    return True
+
+if operator == "satisfies":
+    second = parse(right)
+    if second is None:
+        sys.exit(2)
+    answer = satisfied(left, second)
+    if answer is None:
+        sys.exit(2)
+    sys.exit(0 if answer else 1)
 first = parse(left)
 second = parse(right)
 if first is None or second is None:
     sys.exit(2)
 width = max(len(first[0]), len(second[0]))
-one = list(first[0]) + [0] * (width - len(first[0]))
-two = list(second[0]) + [0] * (width - len(second[0]))
-one_key = tuple(one) + (first[1], first[2])
-two_key = tuple(two) + (second[1], second[2])
+one_key = key_of(first, width)
+two_key = key_of(second, width)
 if operator == "ge":
     sys.exit(0 if one_key >= two_key else 1)
 if operator == "gt":
     sys.exit(0 if one_key > two_key else 1)
+if operator == "eq":
+    sys.exit(0 if one_key == two_key else 1)
+if operator == "le":
+    sys.exit(0 if one_key <= two_key else 1)
+if operator == "lt":
+    sys.exit(0 if one_key < two_key else 1)
 sys.exit(2)
 '
 
@@ -379,6 +469,164 @@ if found is None:
 print(found)
 '
 
+# How the SDK's released source is obtained from its configured source. A local
+# copy is used as it is; a remote source is read the way it publishes its
+# releases: it names its release at ``/releases/latest``, which redirects to that
+# release, and it serves the released source tree as the archive of that
+# release's ref, never its default branch. The program prints the directory
+# holding the SDK source and exits non-zero, with one cause on standard error,
+# when the source supplies none.
+SDK_FETCH_HELPER='
+import sys
+import tarfile
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+AGENT = {"User-Agent": "forgel-code-installer"}
+
+def fail(message):
+    print(message, file=sys.stderr)
+    sys.exit(1)
+
+def carries_source(directory):
+    if not directory.is_dir():
+        return False
+    if (
+        (directory / "pyproject.toml").is_file()
+        or (directory / "setup.py").is_file()
+        or (directory / "setup.cfg").is_file()
+    ):
+        return True
+    return (directory / "sdk" / "__init__.py").is_file()
+
+def locate(root):
+    if carries_source(root):
+        return root
+    for candidate in sorted(root.rglob("pyproject.toml"), key=str):
+        if candidate.is_file() and candidate.parent != root:
+            return candidate.parent
+    for candidate in sorted(root.rglob("sdk"), key=str):
+        if (candidate / "__init__.py").is_file():
+            return candidate.parent
+    return None
+
+def released_ref(source):
+    url = source.rstrip("/") + "/releases/latest"
+    request = urllib.request.Request(url, headers=AGENT)
+    try:
+        with urllib.request.urlopen(request, timeout=300) as response:
+            landed = response.geturl()
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        fail("the SDK source %s names no published release: %s" % (source, exc))
+    marker = "/releases/tag/"
+    position = landed.rfind(marker)
+    if position < 0:
+        fail("the SDK source %s names no published release" % source)
+    reference = landed[position + len(marker):].split("?")[0].split("#")[0].strip("/")
+    if not reference:
+        fail("the SDK source %s names no published release" % source)
+    return reference
+
+def fetch(url, source):
+    request = urllib.request.Request(url, headers=AGENT)
+    try:
+        with urllib.request.urlopen(request, timeout=300) as response:
+            return response.read()
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        fail("the SDK source %s cannot be reached: %s" % (source, exc))
+
+source, destination = sys.argv[1], sys.argv[2]
+tree = Path(source).expanduser()
+if tree.is_dir():
+    found = locate(tree)
+    if found is None:
+        fail("the SDK source %s carries no SDK source" % tree)
+    print(found)
+    sys.exit(0)
+if not source.startswith(("http://", "https://")):
+    fail("the SDK source %s is neither a local copy nor a remote source" % source)
+reference = released_ref(source)
+url = (
+    source.rstrip("/")
+    + "/archive/refs/tags/"
+    + urllib.parse.quote(reference, safe="")
+    + ".tar.gz"
+)
+payload = fetch(url, source)
+target = Path(destination)
+target.mkdir(parents=True, exist_ok=True)
+archive = target / "sdk.tar.gz"
+archive.write_bytes(payload)
+try:
+    with tarfile.open(archive) as bundle:
+        members = []
+        for member in bundle.getmembers():
+            if Path(member.name).is_absolute() or ".." in Path(member.name).parts:
+                fail("the SDK source %s answered with an unsafe archive" % source)
+            if member.isfile() or member.isdir():
+                members.append(member)
+        options = {}
+        if hasattr(tarfile, "data_filter"):
+            options["filter"] = "data"
+        bundle.extractall(target, members=members, **options)
+except (tarfile.TarError, OSError) as exc:
+    fail("the SDK source %s answered with an unreadable archive: %s" % (source, exc))
+found = locate(target)
+if found is None:
+    fail("the SDK source %s carries no SDK source" % source)
+print(found)
+'
+
+# The SDK version requirement the prepared client declares, read from the
+# metadata pip built for it. The client declaration is the single source: the
+# installation enforces exactly what the prepared client carries.
+SDK_REQUIREMENT_HELPER='
+import re
+import sys
+from pathlib import Path
+
+site = Path(sys.argv[1])
+for metadata in sorted(site.glob("forgel_code-*.dist-info/METADATA")):
+    for line in metadata.read_text(encoding="utf-8").splitlines():
+        if not line.lower().startswith("requires-dist:"):
+            continue
+        value = line.split(":", 1)[1].strip()
+        name = re.split(r"[<>=!~;\[\s(]", value, 1)[0].strip()
+        if name.lower().replace("_", "-") != "sdk":
+            continue
+        rest = value[len(name):].split(";", 1)[0].strip()
+        if rest.startswith("(") and rest.endswith(")"):
+            rest = rest[1:-1].strip()
+        print("sdk" + rest)
+        sys.exit(0)
+sys.exit(1)
+'
+
+# The version of the SDK staged in the private area, read from the metadata of
+# the installed distribution. The metadata is the authoritative version of a
+# prepared package.
+SDK_VERSION_HELPER='
+import sys
+from pathlib import Path
+
+site = Path(sys.argv[1])
+for metadata in sorted(site.glob("*.dist-info/METADATA")):
+    name = None
+    version = None
+    for line in metadata.read_text(encoding="utf-8").splitlines():
+        lower = line.lower()
+        if lower.startswith("name:") and name is None:
+            name = line.split(":", 1)[1].strip()
+        elif lower.startswith("version:") and version is None:
+            version = line.split(":", 1)[1].strip()
+    if name and name.lower().replace("_", "-") == "sdk" and version:
+        print(version)
+        sys.exit(0)
+sys.exit(1)
+'
+
 # How the engine's background worker is inspected and directed. The engine's
 # daemon interface is the single source of the worker's identity: --status
 # reports whether a worker runs and which engine copy and version it runs,
@@ -474,22 +722,28 @@ usage() {
     cat <<'USAGE'
 Usage: install.sh [--client-only] [--uninstall] [--help]
 
-Installs the Forgel Code client into a dependency environment the installation
-creates and owns, and its launcher into ${FORGEL_CODE_BIN:-$HOME/.local/bin},
-adding that directory to PATH with one marked block in the profile the login
-shell reads. No manual dependency, environment or activation step is needed.
-The client installed is the newest published release, and its version is the
-one that released source declares. The result is checked in a freshly started
-login interactive shell under a bounded time limit. The same run also makes
-sure an engine the client supports is in place and shares the dependency
-environment with it, and states which engine version it ended with and how it
-was obtained.
+Installs the Forgel Code client and the daemon API SDK it depends on into a
+dependency environment the installation creates and owns, and its launcher into
+${FORGEL_CODE_BIN:-$HOME/.local/bin}, adding that directory to PATH with one
+marked block in the profile the login shell reads. No manual dependency,
+environment or activation step is needed. The client installed is the newest
+published release, and its version is the one that released source declares.
+The SDK is taken from a released source that satisfies the version requirement
+the client declares, and the run states the SDK version it placed. The result
+is checked in a freshly started login interactive shell under a bounded time
+limit. The same run also makes sure an engine the client supports is in place
+and shares the dependency environment with it, and states which engine version
+it ended with and how it was obtained.
 
   --client-only  install the client alone with its own dependency environment
                  and leave any engine untouched
   --uninstall    remove the client, its launcher, its PATH block and the
                  client-owned dependency environment, keeping project data
   --help         show this text
+
+The SDK comes from ${FORGEL_SDK_SOURCE:-https://github.com/forgel-dev/sdk},
+read as a local SDK copy or as the release that source publishes; set
+FORGEL_SDK_SOURCE to a local SDK copy to install with no network access.
 
 The engine and the engine's own installer come from
 ${FORGEL_ENGINE_SOURCE:-https://github.com/forgel-dev/forgel}, read as a local
@@ -1298,6 +1552,20 @@ environment_failure() {
     return 1
 }
 
+# The one failure report of the SDK part of the run: what happened, the version
+# requirement the client declares, the version found or offered, the SDK source
+# and the next action. A run that ends here prints no installed version and
+# leaves a previously working installation as it was.
+sdk_failure() {
+    echo "install.sh: failed step: install the Forgel Code SDK into the installation's dependency environment" >&2
+    echo "install.sh: $1" >&2
+    echo "install.sh: required SDK version: ${SDK_REQUIREMENT:-not declared by the client}" >&2
+    echo "install.sh: available SDK version: ${SDK_AVAILABLE:-none obtained}" >&2
+    echo "install.sh: SDK source: $SDK_SOURCE" >&2
+    echo "install.sh: what you can do: $2" >&2
+    return 1
+}
+
 # A private working area for this run: the client package is built there and
 # what the installation held before is kept there, so nothing outside it is
 # changed until the new installation was checked.
@@ -1335,14 +1603,105 @@ stage_client() {
 
 # The version report of the prepared client, run from the private area.
 staged_version_report() {
-    ( cd "$STAGE" && PYTHONPATH="$STAGE/site" "$PYTHON" -s -m forgel_code --version )
+    ( cd "$STAGE" && PYTHONPATH="$STAGE/site:$STAGE/sdk-site" "$PYTHON" -s -m forgel_code --version )
 }
 
 # The minimum supported engine version, exactly as the prepared client declares
 # it: the declaration is the single source, so the installation and the client
 # can never disagree about it.
 staged_minimum_engine() {
-    ( cd "$STAGE" && PYTHONPATH="$STAGE/site" "$PYTHON" -s -c 'import forgel_code; print(forgel_code.MIN_ENGINE_VERSION)' )
+    ( cd "$STAGE" && PYTHONPATH="$STAGE/site:$STAGE/sdk-site" "$PYTHON" -s -c 'import forgel_code; print(forgel_code.MIN_ENGINE_VERSION)' )
+}
+
+# The SDK version requirement the prepared client declares, read from the
+# metadata of the staged client.
+prepared_sdk_requirement() {
+    "$PYTHON" -c "$SDK_REQUIREMENT_HELPER" "$STAGE/site"
+}
+
+# The source the SDK is obtained from. A local copy is used as it is; a remote
+# source is read as the release it publishes, never its default branch, into
+# the private working area. The requirement the owner can satisfy is enforced
+# afterwards against the prepared SDK.
+resolve_sdk_source() {
+    case $SDK_SOURCE in
+        '')
+            sdk_failure "no SDK source is configured" "set FORGEL_SDK_SOURCE to a local SDK copy or to an SDK repository source, then run install.sh again"
+            return 1
+            ;;
+    esac
+    expanded=$SDK_SOURCE
+    case $expanded in
+        '~'/*) expanded=$HOME_DIR/${expanded#\~/} ;;
+    esac
+    if [ -d "$expanded" ] || [ -f "$expanded" ]; then
+        SDK_SOURCE_PATH=$expanded
+        return 0
+    fi
+    case $SDK_SOURCE in
+        http://*|https://*) ;;
+        *)
+            sdk_failure "the SDK source $SDK_SOURCE is neither a local copy nor a remote source" "point FORGEL_SDK_SOURCE at a local SDK copy or at an SDK repository source, then run install.sh again"
+            return 1
+            ;;
+    esac
+    mkdir -p "$STAGE/sdk-fetch" 2>/dev/null || {
+        sdk_failure "cannot create a directory to obtain the SDK in" "check the free space under ${TMPDIR:-/tmp}, then run install.sh again"
+        return 1
+    }
+    if ! SDK_SOURCE_PATH=$("$PYTHON" -c "$SDK_FETCH_HELPER" "$SDK_SOURCE" "$STAGE/sdk-fetch" 2>"$STAGE/sdk-fetch.err"); then
+        SDK_SOURCE_PATH=
+        cause=$(cat "$STAGE/sdk-fetch.err" 2>/dev/null) || cause=
+        sdk_failure "cannot obtain the SDK from $SDK_SOURCE: ${cause:-the SDK source supplies no SDK source}" "point FORGEL_SDK_SOURCE at a local SDK copy that satisfies $SDK_REQUIREMENT, or at a source that publishes a satisfying SDK release, then run install.sh again"
+        return 1
+    fi
+    return 0
+}
+
+# Prepare the SDK in the private working area from the resolved source,
+# installing nothing into the machine and reaching no package index.
+stage_sdk() {
+    if ! "$PYTHON" -m pip install --target "$STAGE/sdk-site" --upgrade --no-cache-dir --no-build-isolation --no-compile --no-deps --no-index --disable-pip-version-check --no-warn-script-location "$SDK_SOURCE_PATH" >"$STAGE/sdk-pip.log" 2>&1; then
+        cause=$(tail -n 1 "$STAGE/sdk-pip.log" 2>/dev/null) || cause=
+        sdk_failure "the SDK package could not be prepared from $SDK_SOURCE_PATH: ${cause:-pip reported no cause}" "check that $SDK_SOURCE_PATH is a readable released SDK copy that satisfies $SDK_REQUIREMENT, then run install.sh again"
+        return 1
+    fi
+    return 0
+}
+
+# The version of the SDK prepared in the private area.
+staged_sdk_version() {
+    "$PYTHON" -c "$SDK_VERSION_HELPER" "$STAGE/sdk-site"
+}
+
+# Prepare the SDK the client requires: resolve its source, stage it privately,
+# read its version and check that it satisfies the requirement the prepared
+# client declares. Nothing on the machine is touched yet, so an unsatisfying or
+# unobtainable SDK leaves a previously working installation as it was.
+prepare_sdk() {
+    if ! resolve_sdk_source; then
+        return 1
+    fi
+    if ! stage_sdk; then
+        return 1
+    fi
+    if ! SDK_AVAILABLE=$(staged_sdk_version) || [ -z "$SDK_AVAILABLE" ]; then
+        SDK_AVAILABLE=
+        sdk_failure "the prepared SDK declares no version" "point FORGEL_SDK_SOURCE at a released SDK copy that carries its version, then run install.sh again"
+        return 1
+    fi
+    SDK_VERSION=$SDK_AVAILABLE
+    specifier=$(printf '%s\n' "$SDK_REQUIREMENT" | sed 's/^[A-Za-z0-9._-]*//; s/^[[:space:]]*//')
+    if ! version_compare satisfies "$specifier" "$SDK_VERSION"; then
+        sdk_failure "the available SDK version $SDK_VERSION does not satisfy the client's requirement $SDK_REQUIREMENT" "install a released SDK that satisfies $SDK_REQUIREMENT from $SDK_SOURCE, point FORGEL_SDK_SOURCE at a local SDK copy that satisfies it, then run install.sh again"
+        return 1
+    fi
+    if ! ( cd "$STAGE" && PYTHONPATH="$STAGE/site:$STAGE/sdk-site" "$PYTHON" -s -c 'import sdk' ) >"$STAGE/sdk-check.log" 2>&1; then
+        cause=$(tail -n 1 "$STAGE/sdk-check.log" 2>/dev/null) || cause=
+        sdk_failure "the prepared SDK does not import: ${cause:-no output}" "point FORGEL_SDK_SOURCE at a complete released SDK copy that satisfies $SDK_REQUIREMENT, then run install.sh again"
+        return 1
+    fi
+    return 0
 }
 
 # The package location of an installation-owned dependency environment.
@@ -1431,6 +1790,129 @@ restore_client_files() {
     copy_client_files "$saved" "$site"
 }
 
+# The names a site-packages directory holds for the SDK.
+has_sdk_files() {
+    directory=$1
+    if [ -z "$directory" ] || [ ! -d "$directory" ]; then
+        return 1
+    fi
+    for entry in "$directory"/sdk "$directory"/sdk-*.dist-info; do
+        if [ -e "$entry" ]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Copy the SDK files of ``source`` into ``destination``, and nothing else.
+copy_sdk_files() {
+    source_directory=$1
+    destination=$2
+    if [ -z "$source_directory" ] || [ ! -d "$source_directory" ]; then
+        return 0
+    fi
+    if ! mkdir -p "$destination" 2>/dev/null; then
+        return 1
+    fi
+    for entry in "$source_directory"/sdk "$source_directory"/sdk-*.dist-info; do
+        if [ ! -e "$entry" ]; then
+            continue
+        fi
+        rm -rf "$destination/${entry##*/}" 2>/dev/null || return 1
+        if ! cp -Rp "$entry" "$destination/${entry##*/}"; then
+            return 1
+        fi
+    done
+    return 0
+}
+
+# Save the SDK files an environment holds now, so a failure puts them back.
+save_sdk_files() {
+    env=$1
+    destination=$2
+    rm -rf "$destination"
+    if ! mkdir -p "$destination" 2>/dev/null; then
+        return 1
+    fi
+    site=$(environment_packages "$env") || site=
+    copy_sdk_files "$site" "$destination"
+}
+
+# Take the SDK back out of an environment without touching anything else.
+remove_sdk_files() {
+    env=$1
+    site=$(environment_packages "$env") || return 1
+    if [ -z "$site" ] || [ ! -d "$site" ]; then
+        return 0
+    fi
+    for entry in "$site"/sdk "$site"/sdk-*.dist-info; do
+        if [ ! -e "$entry" ]; then
+            continue
+        fi
+        if ! rm -rf "$entry"; then
+            return 1
+        fi
+    done
+    return 0
+}
+
+# Put the saved SDK files back into an environment.
+restore_sdk_files() {
+    env=$1
+    saved=$2
+    if ! has_sdk_files "$saved"; then
+        return 0
+    fi
+    site=$(environment_packages "$env") || return 1
+    if [ -z "$site" ]; then
+        return 1
+    fi
+    copy_sdk_files "$saved" "$site"
+}
+
+# Put the prepared SDK into an environment and check that it imports and
+# reports the prepared version from that environment alone.
+publish_sdk() {
+    env=$1
+    site=$(environment_packages "$env") || site=
+    if [ -z "$site" ]; then
+        environment_failure "place the Forgel Code SDK into the installation's dependency environment" "the dependency environment at $env cannot report its package location" "check that the environment at $env is intact, then run install.sh again"
+        return 1
+    fi
+    if ! mkdir -p "$site" 2>/dev/null; then
+        environment_failure "place the Forgel Code SDK into the installation's dependency environment" "cannot write into $site" "check that you own $env and that it is writable, then run install.sh again"
+        return 1
+    fi
+    PUBLISHED_TARGET=$env
+    if ! remove_sdk_files "$env"; then
+        environment_failure "place the Forgel Code SDK into the installation's dependency environment" "cannot replace the SDK files in $site" "check that you own $site and that it is writable, then run install.sh again"
+        return 1
+    fi
+    for entry in "$STAGE/sdk-site"/*; do
+        if [ ! -e "$entry" ]; then
+            continue
+        fi
+        name=${entry##*/}
+        if [ "$name" = "bin" ]; then
+            continue
+        fi
+        if ! cp -Rp "$entry" "$site/$name"; then
+            environment_failure "place the Forgel Code SDK into the installation's dependency environment" "cannot copy $name into $site" "check the free space and your permissions on $site, then run install.sh again"
+            return 1
+        fi
+    done
+    if ! report=$( "$env/bin/python" -I -c 'import sdk; import importlib.metadata; print(importlib.metadata.version("sdk"))' 2>"$STAGE/sdk-publish.err" ); then
+        cause=$(tail -n 1 "$STAGE/sdk-publish.err" 2>/dev/null) || cause=
+        environment_failure "check the SDK inside the installation's dependency environment" "the SDK placed in $env does not import: ${cause:-no output}" "run install.sh again; if it repeats, report the failure"
+        return 1
+    fi
+    if [ "$(printf '%s\n' "$report" | head -n 1)" != "$SDK_VERSION" ]; then
+        environment_failure "check the SDK inside the installation's dependency environment" "the SDK placed in $env reports a version other than $SDK_VERSION" "run install.sh again; if it repeats, report the failure"
+        return 1
+    fi
+    return 0
+}
+
 # Put the staged client into an environment and check that it runs from there,
 # isolated from every runtime and package collection outside the environment.
 publish_client() {
@@ -1503,9 +1985,11 @@ create_client_environment() {
 save_previous_client() {
     if [ -x "$SHARED_ENV/bin/python" ]; then
         save_client_files "$SHARED_ENV" "$BACKUP_DIR/previous-shared" || true
+        save_sdk_files "$SHARED_ENV" "$BACKUP_DIR/previous-shared-sdk" || true
     fi
     if [ -x "$PREFIX/venv/bin/python" ]; then
         save_client_files "$PREFIX/venv" "$BACKUP_DIR/previous-prefix" || true
+        save_sdk_files "$PREFIX/venv" "$BACKUP_DIR/previous-prefix-sdk" || true
     fi
     return 0
 }
@@ -1565,6 +2049,8 @@ rollback_client() {
     if [ -n "$PUBLISHED_TARGET" ]; then
         remove_client_files "$PUBLISHED_TARGET" 2>/dev/null || true
         restore_client_files "$PUBLISHED_TARGET" "$BACKUP_DIR/target-site" 2>/dev/null || true
+        remove_sdk_files "$PUBLISHED_TARGET" 2>/dev/null || true
+        restore_sdk_files "$PUBLISHED_TARGET" "$BACKUP_DIR/target-sdk-site" 2>/dev/null || true
         PUBLISHED_TARGET=
     fi
     if [ -n "$CREATED_ENV" ]; then
@@ -1651,6 +2137,14 @@ prepare_client() {
     if ! stage_client; then
         return 1
     fi
+    if ! SDK_REQUIREMENT=$(prepared_sdk_requirement) || [ -z "$SDK_REQUIREMENT" ]; then
+        SDK_REQUIREMENT=
+        sdk_failure "the prepared Forgel Code client declares no SDK version requirement" "install Forgel Code from a source that declares its SDK requirement, then run install.sh again"
+        return 1
+    fi
+    if ! prepare_sdk; then
+        return 1
+    fi
     if ! report=$(staged_version_report 2>"$STAGE/verify.err"); then
         cause=$(tail -n 1 "$STAGE/verify.err" 2>/dev/null) || cause=
         environment_failure "check the prepared Forgel Code client" "the prepared client does not run: ${cause:-no output}" "check that $SOURCE is readable and that $PYTHON runs it, then run install.sh again"
@@ -1683,10 +2177,22 @@ install_into_environment() {
         environment_failure "place Forgel Code into the installation's dependency environment" "cannot read the previous client files in $TARGET_ENV" "check that you own $TARGET_ENV, then run install.sh again"
         return 1
     fi
+    if ! save_sdk_files "$TARGET_ENV" "$BACKUP_DIR/target-sdk-site"; then
+        environment_failure "place the Forgel Code SDK into the installation's dependency environment" "cannot read the previous SDK files in $TARGET_ENV" "check that you own $TARGET_ENV, then run install.sh again"
+        return 1
+    fi
     # The engine part may have replaced the environment the client shared with a
-    # fresh one: the client it held before is the state a failure returns to.
+    # fresh one: the client and SDK it held before are the state a failure
+    # returns to.
     if [ "$TARGET_ENV" = "$SHARED_ENV" ] && ! has_client_files "$BACKUP_DIR/target-site" && has_client_files "$BACKUP_DIR/previous-shared"; then
         copy_client_files "$BACKUP_DIR/previous-shared" "$BACKUP_DIR/target-site" || true
+    fi
+    if [ "$TARGET_ENV" = "$SHARED_ENV" ] && ! has_sdk_files "$BACKUP_DIR/target-sdk-site" && has_sdk_files "$BACKUP_DIR/previous-shared-sdk"; then
+        copy_sdk_files "$BACKUP_DIR/previous-shared-sdk" "$BACKUP_DIR/target-sdk-site" || true
+    fi
+    if ! publish_sdk "$TARGET_ENV"; then
+        rollback_client
+        return 1
     fi
     if ! publish_client "$TARGET_ENV"; then
         rollback_client
@@ -1716,6 +2222,7 @@ install_into_environment() {
         rollback_client
         return 1
     fi
+    SDK_REPORT="SDK: sdk $SDK_VERSION placed in $TARGET_ENV"
     echo "Dependency environment: $TARGET_ENV"
     echo "Launcher placed at $LAUNCHER"
     return 0
@@ -2147,6 +2654,9 @@ main() {
             replace_worker || return 1
             finalize_client || true
             echo "$CLIENT_VERSION_LINE"
+            if [ -n "$SDK_REPORT" ]; then
+                echo "$SDK_REPORT"
+            fi
             if [ -n "$ENGINE_REPORT" ]; then
                 echo "$ENGINE_REPORT"
             fi
@@ -2167,6 +2677,9 @@ main() {
             add_path || return 1
             finalize_client || true
             echo "$CLIENT_VERSION_LINE"
+            if [ -n "$SDK_REPORT" ]; then
+                echo "$SDK_REPORT"
+            fi
             report_client_only || return 1
             echo "Forgel Code is installed."
             ;;

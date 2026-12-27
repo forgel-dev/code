@@ -157,12 +157,38 @@ def _declared_minimum() -> str:
     raise AssertionError("forgel_code/__init__.py declares no MIN_ENGINE_VERSION")
 
 
+def _declared_sdk_requirement() -> str:
+    """The single source of the SDK requirement: ``pyproject.toml``."""
+    import tomllib
+
+    data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    for requirement in data.get("project", {}).get("dependencies", []):
+        if requirement.lower().startswith("sdk"):
+            return requirement
+    raise AssertionError("pyproject.toml declares no sdk requirement")
+
+
+def _declare_sdk_requirement(source: Path, requirement: str) -> None:
+    """Set the SDK requirement a private source copy declares."""
+    declaration = source / "pyproject.toml"
+    text = declaration.read_text(encoding="utf-8")
+    replaced, count = re.subn(
+        r'dependencies = \["sdk[^"]*"\]',
+        'dependencies = ["%s"]' % requirement,
+        text,
+    )
+    if count != 1:
+        raise AssertionError("the source declares no single sdk requirement")
+    declaration.write_text(replaced, encoding="utf-8")
+
+
 def _clean_environment() -> dict:
     """The developer's environment without anything that could redirect us."""
     env = dict(os.environ)
     for name in (
         "FORGEL_ENGINE",
         "FORGEL_ENGINE_SOURCE",
+        "FORGEL_SDK_SOURCE",
         "FORGEL_CODE_HOME",
         "FORGEL_CODE_BIN",
         "FORGEL_CODE_SOURCE",
@@ -240,72 +266,62 @@ def _install_python() -> str:
     raise AssertionError("no Python 3.9+ with pip found for the installer tests")
 
 
-@functools.lru_cache(maxsize=1)
-def _sdk_seeded_python() -> str:
-    """An interpreter that places the declared client library in each environment.
+@functools.lru_cache(maxsize=None)
+def _local_sdk(version: str = "") -> str:
+    """A local released SDK copy, built as a wheel from the installed SDK.
 
-    The installer work that ships the client library belongs to another task;
-    this test harness supplies the library the client now declares so that an
-    installation's own environment can run the installed client unchanged.
+    The SDK is the client's declared runtime dependency, installed for the test
+    suite; copying it locally lets every install scenario supply the SDK with no
+    network access and no package index, exactly as the owner supplies a local
+    copy. The version is the installed one unless a scenario asks for another,
+    so an update scenario can place a newer SDK.
     """
-    real = _install_python()
+    import importlib.metadata
     import importlib.util
+    import zipfile
 
     spec = importlib.util.find_spec("sdk")
     if spec is None or not spec.submodule_search_locations:
         raise AssertionError(
             "the client's sdk runtime requirement is not installed for the tests"
         )
-    sdk_source = str(list(spec.submodule_search_locations)[0])
-    directory = Path(tempfile.mkdtemp(prefix="forgel-code-python-"))
+    source = Path(list(spec.submodule_search_locations)[0])
+    installed = importlib.metadata.version("sdk")
+    wanted = version or installed
+    directory = Path(tempfile.mkdtemp(prefix="forgel-code-sdk-"))
     atexit.register(shutil.rmtree, directory, True)
-    wrapper = directory / "python"
-    wrapper.write_text(
-        "#!/bin/sh\n"
-        "REAL=%s\n"
-        "SDK_SOURCE=%s\n"
-        "last=\n"
-        "make_venv=0\n"
-        'for argument in "$@"; do\n'
-        "    last=$argument\n"
-        '    if [ "$argument" = "venv" ]; then\n'
-        "        make_venv=1\n"
-        "    fi\n"
-        "done\n"
-        'if [ "$make_venv" = "1" ]; then\n'
-        '    "$REAL" "$@" || exit $?\n'
-        '    "$REAL" - "$last" "$SDK_SOURCE" <<\'PY\'\n'
-        "import pathlib, shutil, subprocess, sys\n"
-        "target = pathlib.Path(sys.argv[1])\n"
-        "source = pathlib.Path(sys.argv[2])\n"
-        "try:\n"
-        "    purelib = subprocess.check_output(\n"
-        "        [str(target / 'bin' / 'python'), '-I', '-c',\n"
-        "         'import sysconfig; print(sysconfig.get_paths()[\"purelib\"])'],\n"
-        "        text=True,\n"
-        "    ).strip()\n"
-        "except Exception:\n"
-        "    raise SystemExit(0)\n"
-        "destination = pathlib.Path(purelib) / 'sdk'\n"
-        "if destination.exists():\n"
-        "    shutil.rmtree(destination)\n"
-        "if source.is_dir():\n"
-        "    shutil.copytree(\n"
-        "        source, destination,\n"
-        "        ignore=shutil.ignore_patterns('__pycache__'),\n"
-        "    )\n"
-        "PY\n"
-        "    exit $?\n"
-        "fi\n"
-        'exec "$REAL" "$@"\n'
-        % (
-            _shell_quote(real),
-            _shell_quote(sdk_source),
-        ),
-        encoding="utf-8",
-    )
-    wrapper.chmod(0o755)
-    return str(wrapper)
+    wheel_path = directory / ("sdk-%s-py3-none-any.whl" % wanted)
+    dist_info = "sdk-%s.dist-info" % wanted
+    with zipfile.ZipFile(wheel_path, "w", zipfile.ZIP_DEFLATED) as wheel:
+        for path in sorted(source.rglob("*")):
+            if path.is_dir() or "__pycache__" in path.parts:
+                continue
+            data = path.read_bytes()
+            if path.suffix == ".py":
+                text = data.decode("utf-8")
+                if installed != wanted:
+                    text = text.replace(installed, wanted)
+                if path.name == "__init__.py" and path.parent == source:
+                    text = text.rstrip("\n") + '\n__version__ = "%s"\n' % wanted
+                data = text.encode("utf-8")
+            wheel.writestr("sdk/" + path.relative_to(source).as_posix(), data)
+        wheel.writestr(
+            dist_info + "/METADATA",
+            "Metadata-Version: 2.1\n"
+            "Name: sdk\n"
+            "Version: %s\n"
+            "Summary: Forgel daemon API SDK\n"
+            "Requires-Python: >=3.11\n" % wanted,
+        )
+        wheel.writestr(
+            dist_info + "/WHEEL",
+            "Wheel-Version: 1.0\n"
+            "Generator: forgel-code-tests\n"
+            "Root-Is-Purelib: true\n"
+            "Tag: py3-none-any\n",
+        )
+        wheel.writestr(dist_info + "/RECORD", "")
+    return str(wheel_path)
 
 
 def _run(argv, cwd, env) -> subprocess.CompletedProcess:
@@ -327,8 +343,11 @@ def _installer_environment(home: Path, **extra) -> dict:
     env["SHELL"] = "/bin/sh"
     # The interpreter that owns pip here, so the test does not depend on which
     # python3 happens to be first on the developer's PATH.
-    env["FORGEL_CODE_PYTHON"] = _sdk_seeded_python()
-    env["FORGEL_PYTHON"] = _sdk_seeded_python()
+    env["FORGEL_CODE_PYTHON"] = _install_python()
+    env["FORGEL_PYTHON"] = _install_python()
+    # The locally supplied SDK copy, so the installation places the SDK from a
+    # released copy with no network access.
+    env["FORGEL_SDK_SOURCE"] = _local_sdk()
     # The engine side of the run, so the combined installation is exercised by
     # every scenario that installs the client.
     env.update(_engine_environment(home))
@@ -452,6 +471,15 @@ def _installed_version(target: Path) -> str:
             if line.startswith("Version: "):
                 return line.split(":", 1)[1].strip()
     raise AssertionError("no forgel_code dist-info with a Version in %s" % target)
+
+
+def _installed_sdk_version(target: Path) -> str:
+    """The version METADATA of the installed SDK distribution carries."""
+    for metadata in sorted(target.rglob("sdk-*.dist-info/METADATA")):
+        for line in metadata.read_text(encoding="utf-8").splitlines():
+            if line.startswith("Version: "):
+                return line.split(":", 1)[1].strip()
+    raise AssertionError("no sdk dist-info with a Version in %s" % target)
 
 
 def _installed_site(target: Path) -> Path:
