@@ -35,6 +35,21 @@ def _home_instance(home: Path) -> str:
     return hashlib.sha256(resolved.encode("utf-8")).hexdigest()[:24]
 
 
+def _work_event_frame(api_version: int, event: str, **fields: Any) -> Dict[str, Any]:
+    """One live work-event frame in the published contract's shape."""
+    frame = {
+        "api_version": api_version,
+        "type": "event",
+        "event": str(event),
+        "project": str(fields.pop("project", "")),
+        "release": str(fields.pop("release", "")),
+        "task": str(fields.pop("task", "")),
+        "stage": str(fields.pop("stage", "")),
+    }
+    frame.update(fields)
+    return frame
+
+
 def _http_headers(status: int, content_type: str, length: Optional[int]) -> bytes:
     reason = {200: "OK", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden"}.get(
         status, "Status"
@@ -399,6 +414,9 @@ def _stream_say(request: _Request) -> None:
                 parsed = data.rstrip("\n")
             _record(env.get("STREAM_ANSWER_LOG"), parsed)
             continue
+        if "abandon" in step:
+            # The stream ends before the request reports its outcome.
+            return
         if "final" in step:
             result = dict(step["final"])
             request.result(result)
@@ -682,6 +700,8 @@ def _say_steps(
             request.output(payload)
             reply += str(step["text"])
             continue
+        if "abandon" in step:
+            return True
         if "error" in step:
             request.error("operation_failed", str(step["error"]))
             return True
@@ -1649,6 +1669,7 @@ class DaemonServer:
         self.requests: List[Dict[str, Any]] = []
         self._active: Dict[str, _Request] = {}
         self._lock = threading.Lock()
+        self._event_write_lock = threading.Lock()
         self._event_connections: set = set()
         self.input_ends: List[str] = []
         self.api_version = API_VERSION
@@ -1750,42 +1771,90 @@ class DaemonServer:
     def _event_snapshot(
         self, key: str, params_key: str, name: str
     ) -> Optional[Dict[str, Any]]:
-        """One project's snapshot from the fixture state it answers with."""
+        """One project's snapshot in the released daemon's frame shape."""
         params = {"project": params_key} if params_key else {}
         tasks_payload = self._capture_operation("tasks", params)
         status_payload = self._capture_operation("status", params)
         if tasks_payload is None or status_payload is None:
             return None
         raw_tasks = tasks_payload.get("tasks")
-        tasks = list(raw_tasks) if isinstance(raw_tasks, list) else []
+        tasks: List[Dict[str, Any]] = []
+        for entry in raw_tasks if isinstance(raw_tasks, list) else []:
+            if not isinstance(entry, dict):
+                continue
+            tasks.append(
+                {
+                    "id": str(entry.get("id") or entry.get("task_id") or ""),
+                    "title": str(entry.get("title") or entry.get("name") or ""),
+                    "status": str(
+                        entry.get("status")
+                        or entry.get("state")
+                        or entry.get("phase")
+                        or ""
+                    ),
+                    "release": str(
+                        entry.get("release") or entry.get("release_id") or ""
+                    ),
+                }
+            )
         release = status_payload.get("release")
-        releases: List[Any] = []
+        raw_releases: List[Any] = []
         if isinstance(release, dict):
-            releases = [release]
+            raw_releases = [release]
         elif isinstance(release, list):
-            releases = [item for item in release if isinstance(item, dict)]
+            raw_releases = [item for item in release if isinstance(item, dict)]
+        releases: List[Dict[str, Any]] = []
         stage = ""
-        for item in releases:
-            value = item.get("stage") or item.get("step")
+        active_release = ""
+        for item in raw_releases:
+            value = item.get("stage") or item.get("step") or ""
             if value:
                 stage = str(value)
-        work = next(
+            identifier = str(
+                item.get("id") or item.get("version") or item.get("tag") or "release"
+            )
+            if not active_release:
+                active_release = identifier
+            releases.append(
+                {
+                    "id": identifier,
+                    "title": str(item.get("title") or item.get("name") or ""),
+                    "status": str(
+                        item.get("status") or value or item.get("state") or ""
+                    ),
+                }
+            )
+        active = next(
             (
                 entry
                 for entry in tasks
-                if isinstance(entry, dict)
-                and str(entry.get("state") or entry.get("status") or "").lower()
-                in ("running", "working", "active", "in_progress")
+                if entry["status"].lower()
+                in ("running", "review", "working", "active", "in_progress")
             ),
             None,
         )
+        if active is not None:
+            work = "task"
+            task_id = active["id"]
+            release_id = active["release"] or active_release
+        elif releases:
+            work = "release"
+            task_id = ""
+            release_id = active_release
+        else:
+            work = ""
+            task_id = ""
+            release_id = ""
         return {
             "project": key,
             "name": name,
+            "release": release_id,
+            "task": task_id,
+            "stage": stage,
             "work": work,
             "tasks": tasks,
             "releases": releases,
-            "stage": stage,
+            "at": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime()),
         }
 
     def _event_snapshots(
@@ -1814,6 +1883,18 @@ class DaemonServer:
         data = _json_bytes(payload) + b"\n"
         connection.sendall(("%X\r\n" % len(data)).encode("ascii") + data + b"\r\n")
 
+    def push_event(self, event: str, **fields: Any) -> None:
+        """Deliver one work-event frame to every open subscription."""
+        frame = _work_event_frame(self.api_version, event, **fields)
+        with self._lock:
+            connections = list(self._event_connections)
+        with self._event_write_lock:
+            for connection in connections:
+                try:
+                    self._write_event_frame(connection, frame)
+                except OSError:
+                    pass
+
     def _event_stream(self, connection: socket.socket, target: str) -> None:
         query = parse_qs(urlsplit(target).query)
         project_values = query.get("project") or []
@@ -1824,31 +1905,29 @@ class DaemonServer:
         try:
             connection.settimeout(None)
             connection.sendall(_http_headers(200, "application/x-ndjson", None))
-            self._write_event_frame(
-                connection,
-                {
-                    "api_version": self.api_version,
-                    "type": "subscribed",
-                    "ok": True,
-                    "project": project,
-                },
-            )
+            with self._event_write_lock:
+                self._write_event_frame(
+                    connection,
+                    {
+                        "api_version": self.api_version,
+                        "type": "subscribed",
+                        "ok": True,
+                        "project": project,
+                    },
+                )
             previous: Dict[str, Dict[str, Any]] = {}
             snapshots, _names = self._event_snapshots(project)
             for snapshot in snapshots:
-                frame = dict(snapshot)
-                frame.update(
-                    {
-                        "api_version": self.api_version,
-                        "type": "event",
-                        "event": "snapshot",
-                    }
+                frame = _work_event_frame(
+                    self.api_version, "snapshot", **dict(snapshot)
                 )
-                self._write_event_frame(connection, frame)
+                with self._event_write_lock:
+                    self._write_event_frame(connection, frame)
                 previous[snapshot["project"]] = {
                     "tasks": snapshot.get("tasks") or [],
                     "stage": snapshot.get("stage") or "",
                     "releases": snapshot.get("releases") or [],
+                    "release": snapshot.get("release") or "",
                 }
             while not self._stop.is_set():
                 time.sleep(0.05)
@@ -1856,88 +1935,110 @@ class DaemonServer:
                 for snapshot in current:
                     key = snapshot["project"]
                     if key not in previous:
-                        frame = dict(snapshot)
-                        frame.update(
-                            {
-                                "api_version": self.api_version,
-                                "type": "event",
-                                "event": "snapshot",
-                            }
+                        frame = _work_event_frame(
+                            self.api_version, "snapshot", **dict(snapshot)
                         )
-                        self._write_event_frame(connection, frame)
+                        with self._event_write_lock:
+                            self._write_event_frame(connection, frame)
                         previous[key] = {
                             "tasks": snapshot.get("tasks") or [],
                             "stage": snapshot.get("stage") or "",
                             "releases": snapshot.get("releases") or [],
+                            "release": snapshot.get("release") or "",
                         }
                         continue
                     old = previous[key]
                     tasks = snapshot.get("tasks") or []
                     stage = snapshot.get("stage") or ""
                     releases = snapshot.get("releases") or []
-                    if tasks != old.get("tasks"):
-                        before: Dict[str, Any] = {}
-                        for entry in old.get("tasks") or []:
-                            if isinstance(entry, dict):
-                                identity = (
-                                    entry.get("id")
-                                    or entry.get("task_id")
-                                    or entry.get("title")
-                                    or entry.get("name")
-                                    or ""
-                                )
-                                before[str(identity)] = entry
-                        after: Dict[str, Any] = {}
-                        for entry in tasks:
-                            if not isinstance(entry, dict):
-                                continue
-                            identity = (
+                    before: Dict[str, Any] = {}
+                    for entry in old.get("tasks") or []:
+                        if isinstance(entry, dict):
+                            identity = str(
                                 entry.get("id")
                                 or entry.get("task_id")
                                 or entry.get("title")
                                 or entry.get("name")
                                 or ""
                             )
-                            after[str(identity)] = entry
-                            if before.get(str(identity)) != entry:
-                                self._write_event_frame(
-                                    connection,
-                                    {
-                                        "api_version": self.api_version,
-                                        "type": "event",
-                                        "event": "task_changed",
-                                        "project": key,
-                                        "task": entry,
-                                    },
-                                )
-                        if set(before) - set(after):
+                            before[identity] = entry
+                    for entry in tasks:
+                        if not isinstance(entry, dict):
+                            continue
+                        identity = str(
+                            entry.get("id")
+                            or entry.get("task_id")
+                            or entry.get("title")
+                            or entry.get("name")
+                            or ""
+                        )
+                        if before.get(identity) == entry:
+                            continue
+                        status = str(
+                            entry.get("status") or entry.get("state") or ""
+                        )
+                        title = str(entry.get("title") or "")
+                        with self._event_write_lock:
                             self._write_event_frame(
                                 connection,
-                                {
-                                    "api_version": self.api_version,
-                                    "type": "event",
-                                    "event": "tasks_updated",
-                                    "project": key,
-                                    "tasks": tasks,
-                                },
+                                _work_event_frame(
+                                    self.api_version,
+                                    "progress",
+                                    project=key,
+                                    release=str(
+                                        snapshot.get("release")
+                                        or entry.get("release")
+                                        or old.get("release")
+                                        or ""
+                                    ),
+                                    task=identity,
+                                    stage=status,
+                                    work="task",
+                                    id=identity,
+                                    title=title,
+                                    activity="task %s" % status,
+                                    final=status.lower()
+                                    in ("done", "failed", "cancelled"),
+                                    text="%s: %s" % (title or identity, status),
+                                ),
                             )
                     if stage != old.get("stage"):
                         release = releases[0] if releases else {}
-                        self._write_event_frame(
-                            connection,
-                            {
-                                "api_version": self.api_version,
-                                "type": "event",
-                                "event": "release_stage_changed",
-                                "project": key,
-                                "stage": stage,
-                                "release": release,
-                            },
+                        release_id = str(
+                            snapshot.get("release")
+                            or old.get("release")
+                            or (release.get("id") if isinstance(release, dict) else "")
+                            or ""
                         )
+                        with self._event_write_lock:
+                            self._write_event_frame(
+                                connection,
+                                _work_event_frame(
+                                    self.api_version,
+                                    "progress",
+                                    project=key,
+                                    release=release_id,
+                                    task="",
+                                    stage=stage,
+                                    work="release",
+                                    id=release_id,
+                                    title=str(
+                                        release.get("title")
+                                        if isinstance(release, dict)
+                                        else ""
+                                    ),
+                                    activity=(
+                                        "release stage %s" % stage if stage else ""
+                                    ),
+                                    final=False,
+                                    text=str(stage),
+                                ),
+                            )
                     previous[key] = {
                         "tasks": tasks,
                         "stage": stage,
                         "releases": releases,
+                        "release": snapshot.get("release") or "",
                     }
         except (OSError, socket.timeout):
             pass

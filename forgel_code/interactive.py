@@ -3362,6 +3362,11 @@ def question_input(question: Optional[Dict[str, Any]]) -> Dict[str, Any]:
 
 # -- live work state -------------------------------------------------------
 
+# Work-event kinds that report one action of the work or a quiet moment. Their
+# ``state`` and ``stage`` fields describe that action, never the work state, so
+# they never move a task's status or the release stage.
+ACTIVITY_EVENT_KINDS = frozenset(["activity", "activity_progress", "idle"])
+
 
 def _feed_release_stage(value: Any) -> Tuple[bool, Optional[str]]:
     """The stage one release object names, if it carries one."""
@@ -3378,6 +3383,19 @@ def feed_stage(payload: Any) -> Tuple[bool, Optional[str]]:
     """The release stage a snapshot or event names, and whether it names one."""
     if not isinstance(payload, dict):
         return False, None
+    event = str(payload.get("event") or "")
+    if event in ACTIVITY_EVENT_KINDS:
+        return False, None
+    if event == "progress":
+        # A progress event carries the new status of the work it names: a
+        # task's status is not the release stage.
+        if str(payload.get("work") or "") != "release":
+            return False, None
+        raw = payload.get("stage")
+        text = str(raw).strip() if raw not in (None, "") else ""
+        return True, text or None
+    if event and event != "snapshot":
+        return False, None
     for name in RELEASE_STAGE_KEYS:
         if name in payload:
             raw = payload.get(name)
@@ -3389,7 +3407,18 @@ def feed_stage(payload: Any) -> Tuple[bool, Optional[str]]:
         if found:
             return True, stage
         if isinstance(value, str):
-            return True, value.strip() or None
+            # The snapshot names its release by identifier; its stage is the
+            # one the release list carries, when it carries one.
+            releases = payload.get("releases")
+            if isinstance(releases, list):
+                for item in releases:
+                    if (
+                        isinstance(item, dict)
+                        and str(item.get("id") or "").strip() == value.strip()
+                    ):
+                        found, stage = _feed_release_stage(item)
+                        if found:
+                            return True, stage
         return True, None
     if "releases" in payload:
         value = payload.get("releases")
@@ -3406,16 +3435,11 @@ def feed_stage(payload: Any) -> Tuple[bool, Optional[str]]:
                     stage = item.strip()
             return True, stage
         return True, None
-    work = payload.get("work")
-    if isinstance(work, dict):
-        found, stage = feed_stage(work)
-        if found:
-            return True, stage
     return False, None
 
 
 def feed_task_entries(payload: Any) -> Optional[List[Dict[str, Any]]]:
-    """The tasks a snapshot or event carries, or ``None`` when it carries none."""
+    """The tasks a snapshot carries, or ``None`` when it carries none."""
     if not isinstance(payload, dict):
         return None
     if "tasks" in payload:
@@ -3426,20 +3450,6 @@ def feed_task_entries(payload: Any) -> Optional[List[Dict[str, Any]]]:
     entries = task_entries(payload)
     if entries:
         return entries
-    work = payload.get("work")
-    if isinstance(work, list):
-        return task_entries({"tasks": work})
-    if isinstance(work, dict):
-        nested = task_entries(work)
-        if nested:
-            return nested
-        candidate: Any = work
-        if isinstance(work.get("task"), dict):
-            candidate = work["task"]
-        if isinstance(candidate, dict) and any(
-            name in candidate for name in ("id", "task_id", "state", "status", "title", "name")
-        ):
-            return [dict(candidate)]
     raw = payload.get("task")
     if isinstance(raw, dict):
         return [dict(raw)]
@@ -3462,51 +3472,10 @@ def feed_project_name(payload: Any, key: str) -> str:
     return key
 
 
-def feed_active_task(payload: Any) -> Optional[Dict[str, Any]]:
-    """The active work a snapshot carries as a task-like object, if it carries one."""
-    if not isinstance(payload, dict):
-        return None
-    work = payload.get("work")
-    if isinstance(work, str) and work.strip():
-        return {"id": work.strip()}
-    if not isinstance(work, dict):
-        return None
-    candidate = work.get("task") if isinstance(work.get("task"), dict) else work
-    if not isinstance(candidate, dict):
-        return None
-    if any(
-        candidate.get(name) for name in ("id", "task_id", "title", "name")
-    ) or any(name in candidate for name in ("state", "status")):
-        return dict(candidate)
-    return None
-
-
 def feed_task_update(
-    current: Sequence[Dict[str, Any]], payload: Dict[str, Any]
+    current: Sequence[Dict[str, Any]], entry: Dict[str, Any]
 ) -> List[Dict[str, Any]]:
-    """One task report applied to the tasks a project already has."""
-    raw = payload.get("task")
-    if isinstance(raw, dict):
-        entry = dict(raw)
-    elif isinstance(raw, str):
-        entry = {"id": raw}
-    else:
-        entry = {}
-        for name in (
-            "id",
-            "task_id",
-            "title",
-            "name",
-            "summary",
-            "state",
-            "status",
-            "phase",
-        ):
-            if payload.get(name) is not None:
-                entry[name] = payload[name]
-    for name in ("state", "status", "phase"):
-        if name not in entry and payload.get(name) is not None:
-            entry[name] = payload[name]
+    """One task object applied to the tasks a project already has."""
     entry = {name: value for name, value in entry.items() if value is not None}
     if not any(entry.get(name) for name in ("id", "task_id", "title", "name")):
         return list(current)
@@ -3522,6 +3491,27 @@ def feed_task_update(
     return updated
 
 
+def feed_progress_task(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The task one progress event moves, or ``None`` when it moves no task."""
+    if str(payload.get("work") or "") != "task":
+        return None
+    entry: Dict[str, Any] = {}
+    identifier = payload.get("id") or payload.get("task")
+    if isinstance(identifier, str) and identifier.strip():
+        entry["id"] = identifier.strip()
+    elif identifier not in (None, ""):
+        entry["id"] = str(identifier)
+    status = payload.get("stage")
+    if isinstance(status, str) and status.strip():
+        entry["status"] = status.strip()
+    title = payload.get("title")
+    if isinstance(title, str) and title.strip():
+        entry["title"] = title.strip()
+    if not entry.get("id") and not entry.get("title"):
+        return None
+    return entry
+
+
 def feed_event_tasks(
     current: Sequence[Dict[str, Any]], payload: Dict[str, Any]
 ) -> List[Dict[str, Any]]:
@@ -3529,25 +3519,15 @@ def feed_event_tasks(
     if "tasks" in payload:
         value = payload.get("tasks")
         return task_entries({"tasks": value}) if value is not None else []
-    if "task" in payload:
-        return feed_task_update(current, payload)
-    if any(name in payload for name in ("id", "task_id")) and any(
-        name in payload for name in ("state", "status", "phase", "title", "name")
-    ):
-        return feed_task_update(current, payload)
-    work = payload.get("work")
-    if work is not None:
-        if isinstance(work, list):
-            return task_entries({"tasks": work})
-        if isinstance(work, dict):
-            nested = task_entries(work)
-            if nested:
-                return nested
-            if any(
-                name in work
-                for name in ("id", "task_id", "state", "status", "title", "name")
-            ):
-                return feed_task_update(current, {"task": work})
+    event = str(payload.get("event") or "")
+    if event in ACTIVITY_EVENT_KINDS:
+        return list(current)
+    if event == "progress":
+        entry = feed_progress_task(payload)
+        return feed_task_update(current, entry) if entry is not None else list(current)
+    raw = payload.get("task")
+    if isinstance(raw, dict):
+        return feed_task_update(current, dict(raw))
     return list(current)
 
 
@@ -5705,9 +5685,6 @@ class InteractiveSession:
         tasks = feed_task_entries(payload)
         if tasks is None:
             tasks = []
-        active = feed_active_task(payload)
-        if active is not None:
-            tasks = feed_task_update(tasks, {"task": active})
         _present, stage = feed_stage(payload)
         name = feed_project_name(payload, "")
         if not name:
@@ -5728,6 +5705,10 @@ class InteractiveSession:
 
     def apply_feed_event(self, payload: Dict[str, Any]) -> bool:
         """Apply one work event to the state of the project it belongs to."""
+        if str(payload.get("event") or "") in ACTIVITY_EVENT_KINDS:
+            # Action activity and quiet moments report no change of the work
+            # state the display follows.
+            return False
         key = project_key(payload) or str(payload.get("project") or "")
         if not key:
             if self.project:

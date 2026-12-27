@@ -23,7 +23,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from forgel_code import interactive, screen  # noqa: E402
+import sdk  # noqa: E402
+
+from forgel_code import interactive, screen, stream  # noqa: E402
 from forgel_code.daemon import Daemon  # noqa: E402
 from forgel_code.engine import Engine  # noqa: E402
 from forgel_code.keys import Key  # noqa: E402
@@ -518,6 +520,363 @@ class ProtocolFailureTest(FeedCase):
         session.submit("try again")
         self.assertTrue(session.wait_for_idle(20), out.getvalue())
         self.assertIn("answered", out.getvalue())
+
+
+class WorkFrameShapeTest(FeedCase):
+    def test_the_snapshot_work_kind_never_becomes_a_task(self) -> None:
+        state = {
+            "project": "acme",
+            "tasks": [
+                {"id": "t-1", "state": "running", "title": "open the entry point"},
+            ],
+            "release": {"version": "0.9.0", "state": "running", "stage": "audit"},
+        }
+        session = self.start(state, project="acme")
+        session.start_work_feed()
+        self.drain_until(
+            session,
+            lambda: any(
+                "in progress: t-1 open the entry point" in row
+                for row in session.section
+            ),
+            "the snapshot's work never reached the section",
+        )
+        keys = [interactive.task_key(entry) for entry in session.work_entries]
+        self.assertEqual(keys, ["t-1"])
+        shown = "\n".join(session.section)
+        self.assertIn("in progress: t-1 open the entry point", shown)
+        self.assertIn("release stage: audit", shown)
+
+    def test_action_activity_never_moves_a_task_status_or_the_release_stage(
+        self,
+    ) -> None:
+        state = {
+            "project": "acme",
+            "tasks": [
+                {"id": "t-1", "state": "running", "title": "open the entry point"},
+            ],
+            "release": {"version": "0.9.0", "state": "running", "stage": "audit"},
+        }
+        session = self.start(state, project="acme")
+        session.start_work_feed()
+        self.drain_until(
+            session,
+            lambda: any(
+                "in progress: t-1 open the entry point" in row
+                and "release stage: audit" in row
+                for row in session.section
+            ),
+            "the snapshot's work never reached the section",
+        )
+        before_dialog = self.dialog(session)
+        before_section = list(session.section)
+        shared = {
+            "project": "acme",
+            "release": "0.9.0",
+            "task": "t-1",
+            "stage": "developer",
+            "work": "task",
+            "work_id": "t-1",
+            "actor": "coder",
+            "action": "edit",
+            "text": "coder: edit [src/app.py] — completed",
+        }
+        self.daemon.push_event("activity", id="a-1", state="running", **shared)
+        self.daemon.push_event(
+            "activity_progress", id="a-1", state="running", elapsed=1.0, **shared
+        )
+        for status in ("completed", "failed"):
+            self.daemon.push_event("activity", id="a-1", state=status, **shared)
+        # The action frames are delivered and applied without moving the work.
+        for _ in range(30):
+            session.drain_work_feed()
+            time.sleep(0.02)
+        self.assertEqual(list(session.section), before_section)
+        self.assertEqual(self.dialog(session), before_dialog)
+        self.assertEqual(session.work_entries[0].get("status"), "running")
+        self.assertEqual(session.release_stage, "audit")
+
+
+class RecordingOutput(io.StringIO):
+    """Output a test can read while the session keeps writing to it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._lock = threading.Lock()
+
+    def write(self, text: str) -> int:
+        with self._lock:
+            return super().write(text)
+
+    def getvalue(self) -> str:
+        with self._lock:
+            return super().getvalue()
+
+
+class ScriptCase(unittest.TestCase):
+    """A session whose requests are driven by a scripted stand-in daemon."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = Path(self.tmp.name)
+        self.script_path = self.home / "script.json"
+        self.say_log = self.home / "say.log"
+        self.daemon = start_daemon(self, self.home / "engine-home")
+        previous = dict(os.environ)
+        self.addCleanup(lambda: (os.environ.clear(), os.environ.update(previous)))
+        os.environ.clear()
+        os.environ.update(previous)
+        os.environ.update(
+            {
+                "NO_COLOR": "1",
+                "FORGEL_HOME": str(self.daemon.home),
+                "FORGEL_CODE_HOME": str(self.home / "session"),
+                "FORGEL_CODE_NO_DAEMON": "1",
+                "STREAM_SCRIPT": str(self.script_path),
+                "STREAM_SAY_LOG": str(self.say_log),
+                "STREAM_ANSWER_LOG": str(self.home / "answers.log"),
+            }
+        )
+        self.daemon.env = dict(os.environ)
+
+    def script(self, steps) -> None:
+        self.script_path.write_text(json.dumps(steps), encoding="utf-8")
+
+    def session(self):
+        self.out = RecordingOutput()
+        session = interactive.InteractiveSession(
+            Engine("forgel"),
+            Session(self.home / "session" / "session.json"),
+            self.out,
+            io.StringIO(""),
+        )
+        self.addCleanup(close_session, session)
+        return session
+
+    def output(self) -> str:
+        return self.out.getvalue()
+
+    def said(self):
+        if not self.say_log.exists():
+            return []
+        return [
+            json.loads(line)["text"]
+            for line in self.say_log.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+
+    def held_text(self, session) -> str:
+        return "\n".join(
+            str(item.data.get("text") or "")
+            for block in session.composition.blocks
+            for item in block.items
+            if isinstance(item.data, dict) and item.data.get("text")
+        )
+
+    def interrupts(self):
+        return [
+            entry
+            for entry in self.daemon.requests
+            if entry["operation"] == "interrupt"
+        ]
+
+
+class InterruptOutcomeTest(ScriptCase):
+    def test_an_interrupted_request_reaches_the_daemon_and_keeps_the_shown_text(
+        self,
+    ) -> None:
+        self.script(
+            [
+                {"text": "the shown part "},
+                {"sleep": 5.0},
+                {"text": "the rest"},
+                {"final": {"ok": True}},
+            ]
+        )
+        session = self.session()
+        session.submit("write it")
+        self.assertTrue(wait_for(lambda: "the shown part" in self.output()))
+        session.interrupt()
+        self.assertTrue(session.wait_for_idle(20), self.output())
+        text = self.output()
+        self.assertIn("the shown part", text)
+        self.assertIn("(interrupted", text)
+        self.assertNotIn("the rest", text)
+        said = [
+            entry for entry in self.daemon.requests if entry["operation"] == "say"
+        ]
+        self.assertEqual(len(said), 1)
+        interrupts = self.interrupts()
+        self.assertEqual(len(interrupts), 1)
+        self.assertEqual(
+            interrupts[0]["params"].get("request_id"), said[0]["request_id"]
+        )
+
+    def test_a_completed_request_is_not_reported_interrupted(self) -> None:
+        self.script([{"text": "the finished answer"}, {"final": {"ok": True}}])
+        session = self.session()
+        session.submit("answer it")
+        self.assertTrue(session.wait_for_idle(20), self.output())
+        self.assertIsNotNone(session.result)
+        self.assertFalse(session.result.interrupted)
+        self.assertFalse(session.result.failed())
+        before = self.output()
+        session.interrupt()
+        self.assertTrue(session.wait_for_idle(5))
+        self.assertEqual(self.output(), before)
+        self.assertNotIn("(interrupted", self.output())
+        self.assertEqual(self.interrupts(), [])
+
+    def test_an_interrupt_with_no_request_running_leaves_the_session_unchanged(
+        self,
+    ) -> None:
+        session = self.session()
+        before_output = self.output()
+        before_blocks = list(session.composition.blocks)
+        before_section = list(session.section)
+        session.interrupt()
+        self.assertEqual(self.output(), before_output)
+        self.assertEqual(list(session.composition.blocks), before_blocks)
+        self.assertEqual(list(session.section), before_section)
+        self.assertFalse(session.active)
+        self.assertIsNone(session.worker)
+        self.assertFalse(session.interrupt_pending)
+        self.assertIsNone(session.work_outcome)
+        self.assertNotIn("(interrupted", self.output())
+        self.assertEqual(self.interrupts(), [])
+
+
+class _CompletedStream:
+    def __init__(self, result) -> None:
+        self.request_id = "req-1"
+        self._items = [result]
+        self.closed = False
+
+    def __iter__(self):
+        return iter(self._items)
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class _CompletedDaemon:
+    def __init__(self, result) -> None:
+        self.result = result
+        self.interrupts = []
+        self.input_ends = []
+
+    def stream(self, operation, params):
+        return _CompletedStream(self.result)
+
+    def interrupt(self, request_id):
+        self.interrupts.append(request_id)
+        return {"ok": True}
+
+    def end_answer_input(self, request_id):
+        self.input_ends.append(request_id)
+        return {"ok": True}
+
+
+class RunnerCompletionTest(unittest.TestCase):
+    def result(self):
+        return sdk.OperationResult(
+            "say",
+            {"ok": True, "kind": "say", "text": "", "error": "", "reply": "done"},
+        )
+
+    def test_interrupt_after_the_outcome_arrived_keeps_the_request_completed(
+        self,
+    ) -> None:
+        daemon = _CompletedDaemon(self.result())
+        finished = []
+        runner = stream.Runner(daemon, "say", {}, lambda event: None, finished.append)
+        runner.start()
+        runner.join(5)
+        self.assertEqual(len(finished), 1)
+        self.assertFalse(finished[0].interrupted)
+        self.assertFalse(finished[0].failed())
+        runner.interrupt()
+        self.assertEqual(daemon.interrupts, [])
+        self.assertEqual(len(finished), 1)
+        self.assertFalse(finished[0].interrupted)
+
+    def test_an_interrupt_during_the_outcome_still_reports_the_completion(self) -> None:
+        daemon = _CompletedDaemon(None)
+        holder = []
+
+        class RacingResult(sdk.OperationResult):
+            def to_dict(self):
+                holder[0].interrupt()
+                return super().to_dict()
+
+        daemon.result = RacingResult(
+            "say",
+            {"ok": True, "kind": "say", "text": "", "error": "", "reply": "done"},
+        )
+        finished = []
+        runner = stream.Runner(daemon, "say", {}, lambda event: None, finished.append)
+        holder.append(runner)
+        runner.start()
+        runner.join(5)
+        self.assertEqual(len(finished), 1)
+        self.assertFalse(finished[0].interrupted)
+        self.assertFalse(finished[0].failed())
+
+
+class StreamFailureTest(ScriptCase):
+    def test_a_failed_stream_after_text_keeps_the_shown_text_and_the_session_continues(
+        self,
+    ) -> None:
+        self.script(
+            [
+                {"text": "the shown part "},
+                {
+                    "exit": 1,
+                    "error": {
+                        "code": "operation_failed",
+                        "message": "the engine fell over",
+                    },
+                    "stderr": "the engine fell over",
+                },
+            ]
+        )
+        session = self.session()
+        session.submit("write it")
+        self.assertTrue(session.wait_for_idle(20), self.output())
+        text = self.output()
+        self.assertIn("the shown part", text)
+        self.assertIn("failed:", text)
+        self.assertIn("the engine fell over", " ".join(text.split()))
+        self.assertIn("the shown part", self.held_text(session))
+
+        self.script([{"text": "the next answer"}, {"final": {"ok": True}}])
+        session.submit("try again")
+        self.assertTrue(session.wait_for_idle(20), self.output())
+        self.assertIn("the next answer", self.output())
+        said = self.said()
+        self.assertEqual(said[0], "write it")
+        self.assertTrue(said[1].startswith("try again"))
+
+    def test_a_stream_that_ends_before_the_outcome_keeps_the_shown_text_and_continues(
+        self,
+    ) -> None:
+        self.script([{"text": "the shown part "}, {"abandon": True}])
+        session = self.session()
+        session.submit("write it")
+        self.assertTrue(session.wait_for_idle(20), self.output())
+        text = self.output()
+        self.assertIn("the shown part", text)
+        self.assertIn("failed:", text)
+        self.assertIn("the shown part", self.held_text(session))
+
+        self.script([{"text": "the next answer"}, {"final": {"ok": True}}])
+        session.submit("try again")
+        self.assertTrue(session.wait_for_idle(20), self.output())
+        self.assertIn("the next answer", self.output())
+        said = self.said()
+        self.assertEqual(said[0], "write it")
+        self.assertTrue(said[1].startswith("try again"))
 
 
 if __name__ == "__main__":

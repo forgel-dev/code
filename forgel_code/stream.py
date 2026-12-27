@@ -624,6 +624,7 @@ class Runner:
         self.awaiting_input = False
         self.stderr: List[str] = []
         self.interrupted = False
+        self.completed = False
         self.timed_out = False
         self.started = False
         self.finished = False
@@ -638,12 +639,17 @@ class Runner:
 
     def start(self) -> None:
         """Start the daemon request and begin reading its stream."""
-        if self.interrupted:
+        with self.lock:
+            if self.finished:
+                return
+            if self.interrupted:
+                interrupted = True
+            else:
+                interrupted = False
+                self.started = True
+        if interrupted:
             self._report(Result(interrupted=True, returncode=1))
             return
-        if self.finished:
-            return
-        self.started = True
         self.thread = threading.Thread(target=self._read, daemon=True)
         self.thread.start()
 
@@ -655,17 +661,22 @@ class Runner:
         return self.started and not self.finished
 
     def interrupt(self) -> None:
-        """Stop the answer that is arriving, keeping what was already shown."""
-        if self.finished:
-            return
-        self.interrupted = True
-        request_id = self.request_id
+        """Stop the answer that is arriving, keeping what was already shown.
+
+        A request whose outcome has already arrived has completed: it is never
+        reported as interrupted, however late the interrupt reaches it.
+        """
+        with self.lock:
+            if self.finished or self.completed:
+                return
+            self.interrupted = True
+            request_id = self.request_id
+            stream = self.stream
         if request_id:
             try:
                 self.daemon.interrupt(request_id)
             except Exception:  # pragma: no cover - the stream still closes
                 pass
-        stream = self.stream
         if stream is not None:
             try:
                 stream.close()
@@ -675,12 +686,13 @@ class Runner:
 
     def end_input(self) -> None:
         """State that no more answer input follows for this request."""
-        if self.input_ended:
-            return
-        request_id = self.request_id
-        if not request_id:
-            return
-        self.input_ended = True
+        with self.lock:
+            if self.input_ended:
+                return
+            request_id = self.request_id
+            if not request_id:
+                return
+            self.input_ended = True
         end = getattr(self.daemon, "end_answer_input", None)
         if not callable(end):
             return
@@ -750,6 +762,8 @@ class Runner:
                             self.request_id = item.request_id
                     elif isinstance(item, sdk.OperationResult):
                         payload = item.to_dict()
+                        with self.lock:
+                            self.completed = True
                         break
                 else:
                     if not self.interrupted:
@@ -799,11 +813,17 @@ class Runner:
                     stream.close()
                 except Exception:  # pragma: no cover - already closed
                     pass
+            with self.lock:
+                completed = self.completed
+                stopped = interrupted or self.interrupted
+            if completed:
+                # The outcome arrived before the interrupt: it completed.
+                stopped = False
             self._settle(
                 payload=payload,
                 error_message=error_message,
                 fields=fields,
-                interrupted=interrupted or self.interrupted,
+                interrupted=stopped,
             )
             if not self.waits_for_answer():
                 self.end_input()
