@@ -166,7 +166,8 @@ class ExtrasCase(unittest.TestCase):
 
 
 class PyprojectExtrasTest(unittest.TestCase):
-    """R1 and R2: one ``test`` extra, a lower bound, no runtime dependency."""
+    """R1 and R2: one ``test`` extra, a lower bound, the daemon client library
+    as the single runtime dependency."""
 
     def setUp(self) -> None:
         self.extras = _declared_extras()
