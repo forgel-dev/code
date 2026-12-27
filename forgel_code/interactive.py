@@ -3810,7 +3810,13 @@ class InteractiveSession:
         written still shows and still takes the next message.
         """
         with self.keep_lock:
-            self.transcript.sync(self.composition.blocks)
+            self.transcript.sync(
+                [
+                    block
+                    for block in self.composition.blocks
+                    if not getattr(block, "waiting", False)
+                ]
+            )
 
     def context_lines(self, block: Block) -> Optional[str]:
         """One turn of the conversation as the agent reads it again.
@@ -6321,6 +6327,16 @@ class InteractiveSession:
         if idle:
             self._use_language(lang, fresh=True)
         with self.queue_lock:
+            if text:
+                # The sent message is on the screen at once and stays there
+                # until the output of its request appears. A session that is
+                # free writes it straight into the conversation; a message
+                # waiting behind an earlier request is shown in full beside
+                # the input window until its own request starts and takes its
+                # place in the journal.
+                intent["owner_block"] = self.composition.add_owner(
+                    redact(text), waiting=not idle
+                )
             self.queued.append(intent)
         self.start_worker()
         self.sync_work()
@@ -6850,13 +6866,27 @@ class InteractiveSession:
         self.running_task = None
         self.work_outcome = None
         self.show_section()
-        owner = str(intent.get("owner") or "")
-        # The turns of the conversation that came before this message, the
-        # restored ones included: the agent reads them with the message.
-        earlier = list(self.composition.blocks)
-        if owner:
-            self.composition.add_owner(redact(owner))
-        self.composition.add_answer(LIVE)
+        owner_block = intent.get("owner_block")
+        if owner_block is not None and owner_block in self.composition.blocks:
+            # The turns of the conversation that came before this message, the
+            # restored ones included: the agent reads them with the message.
+            # Messages still waiting their turn come after this one and are
+            # never carried as its earlier turns.
+            earlier = list(
+                self.composition.blocks[: self.composition.blocks.index(owner_block)]
+            )
+            owner_block.waiting = False
+        else:
+            earlier = [
+                block
+                for block in self.composition.blocks
+                if not getattr(block, "waiting", False)
+            ]
+            owner = str(intent.get("owner") or "")
+            if owner:
+                owner_block = self.composition.add_owner(redact(owner))
+                intent["owner_block"] = owner_block
+        self.composition.add_answer(LIVE, after=owner_block)
         self.sync_work()
         self.paint()
         state = DONE

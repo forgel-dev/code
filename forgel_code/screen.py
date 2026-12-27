@@ -705,7 +705,12 @@ class Item:
 
 
 class Block:
-    """One turn of the dialog: the owner's message or the agent's answer."""
+    """One turn of the dialog: the owner's message or the agent's answer.
+
+    ``waiting`` marks a message the owner has sent whose request has not
+    started yet: it is shown in full on the screen from the moment it was
+    sent, and joins the journal in its place once its request starts.
+    """
 
     def __init__(
         self,
@@ -713,11 +718,13 @@ class Block:
         text: str = "",
         items: Optional[List[Item]] = None,
         state: str = LIVE,
+        waiting: bool = False,
     ) -> None:
         self.role = role
         self.text = text
         self.items: List[Item] = list(items or [])
         self.state = state
+        self.waiting = waiting
 
 
 class Composition:
@@ -778,30 +785,72 @@ class Composition:
         self.journal_revision += 1
         self.revision += 1
 
-    def add_owner(self, text: str) -> Block:
-        block = Block("owner", text=text)
-        self.blocks.append(block)
+    def _insert_before_waiting(self, block: Block) -> None:
+        """Place ``block`` ahead of the sent messages still waiting their turn.
+
+        Waiting messages always stay a suffix of the conversation, so what
+        the journal has already written and the turns kept on disk keep their
+        order while new sent messages stand behind them.
+        """
+        index = len(self.blocks)
+        while index > 0 and getattr(self.blocks[index - 1], "waiting", False):
+            index -= 1
+        self.blocks.insert(index, block)
+
+    def add_owner(self, text: str, waiting: bool = False) -> Block:
+        block = Block("owner", text=text, waiting=waiting)
+        if waiting:
+            self.blocks.append(block)
+        else:
+            self._insert_before_waiting(block)
         self.journal_touch()
         return block
 
-    def add_answer(self, state: str = LIVE) -> Block:
+    def add_answer(
+        self, state: str = LIVE, after: Optional[Block] = None
+    ) -> Block:
         block = Block("agent", state=state)
-        self.blocks.append(block)
+        if after is not None and after in self.blocks:
+            self.blocks.insert(self.blocks.index(after) + 1, block)
+        else:
+            self._insert_before_waiting(block)
         self.journal_touch()
         return block
+
+    def last_block(self) -> Optional[Block]:
+        """The last turn that is not a message still waiting its turn."""
+        for block in reversed(self.blocks):
+            if getattr(block, "waiting", False):
+                continue
+            return block
+        return None
 
     def live(self) -> Optional[Block]:
         """The answer the agent is composing, if one is."""
-        if self.blocks and self.blocks[-1].role == "agent" and self.blocks[-1].state == LIVE:
-            return self.blocks[-1]
+        block = self.last_block()
+        if block is not None and block.role == "agent" and block.state == LIVE:
+            return block
         return None
 
     def answer_before(self) -> Optional[Block]:
         """The current answer: live, or the one that has just been completed."""
-        if not self.blocks:
-            return None
-        block = self.blocks[-1]
-        return block if block.role == "agent" else None
+        block = self.last_block()
+        return block if block is not None and block.role == "agent" else None
+
+    def waiting_blocks(self) -> List[Block]:
+        """The owner's sent messages whose requests have not started yet."""
+        return [
+            block
+            for block in self.blocks
+            if block.role == "owner" and getattr(block, "waiting", False)
+        ]
+
+    def waiting_lines(self, width: int) -> List[str]:
+        """The waiting sent messages in full, in the order they were sent."""
+        lines: List[str] = []
+        for block in self.waiting_blocks():
+            lines.extend(self.owner_lines(block, width))
+        return lines
 
     def add(self, item: Item) -> Item:
         block = self.live()
@@ -823,7 +872,7 @@ class Composition:
             items=[Item(ACTIVITY, {"text": text}) for text in texts],
             state=DONE,
         )
-        self.blocks.append(block)
+        self._insert_before_waiting(block)
         self.journal_touch()
         return block
 
@@ -1247,9 +1296,14 @@ class Composition:
 
     def conversation(self, width: int) -> List[str]:
         """The dialog history and the current answer, in one continuous column."""
-        answer_block = self.answer_before()
+        visible = [
+            block
+            for block in self.blocks
+            if not getattr(block, "waiting", False)
+        ]
+        answer_block = visible[-1] if visible and visible[-1].role == "agent" else None
         history_blocks = (
-            self.blocks[:-1] if answer_block is not None else list(self.blocks)
+            visible[:-1] if answer_block is not None else visible
         )
         history: List[str] = []
         for block in history_blocks:
@@ -1741,26 +1795,37 @@ class Composition:
         head.extend(self.section_lines(width))
         head.extend(self.indicator_lines(width))
         head.extend(self.question_lines(width))
+        waiting = self.waiting_lines(width)
         rows = MAX_INPUT_ROWS + 2
         if height is not None and self.task_view:
             # The task list and the task detail keep their own room above the
             # input window, so the rows of a list or a long document scroll
             # inside the screen instead of pushing the input frame away.
-            room = max(0, height - 1 - len(head) - INPUT_MIN_ROWS)
+            room = max(
+                0, height - 1 - len(head) - len(waiting) - INPUT_MIN_ROWS
+            )
             head.extend(self.task_view_lines(width, room))
         elif self.task_view:
             head.extend(self.task_view_lines(width))
-        head.extend(self.suggestion_lines(width))
+        suggestions = self.suggestion_lines(width)
         if height is not None:
             # The live part never stands outside the display: the input window
             # gives way to its frame first and the state above it keeps what
-            # room the rest leaves.
+            # room the rest leaves. Sent messages still waiting their turn
+            # keep their full rows.
             if self.task_view:
-                rows = min(rows, max(0, height - 1 - len(head)))
+                head.extend(suggestions)
+                rows = min(rows, max(0, height - 1 - len(head) - len(waiting)))
             else:
-                rows = min(rows, max(0, height - 1))
-                keep = max(0, height - 1 - rows)
+                room = max(0, height - 1 - len(head) - len(waiting))
+                suggestions = suggestions[:room]
+                head.extend(suggestions)
+                rows = min(rows, max(0, height - 1 - len(waiting)))
+                keep = max(0, height - 1 - rows - len(waiting) - len(suggestions))
                 head = head[max(0, len(head) - keep):] if keep else []
+        else:
+            head.extend(suggestions)
+        head.extend(waiting)
         input_region, cursor = self.input_lines(width, text, prompt, caret, rows)
         lines = head + input_region
         return lines, (len(head) + cursor[0], cursor[1])
@@ -1877,6 +1942,10 @@ class LogPainter:
     def paint(self, composition: "Composition") -> None:
         while self.block < len(composition.blocks):
             block = composition.blocks[self.block]
+            if getattr(block, "waiting", False):
+                # A sent message waiting its turn is on the screen already and
+                # takes its place in the journal when its request starts.
+                break
             if block.role == "agent" and block.items and not self.titled:
                 self._flush_open()
                 self.titled = True
@@ -2456,19 +2525,22 @@ class ScreenPainter:
         section = composition.section_lines(width)
         indicator = composition.indicator_lines(width)
         question = composition.question_lines(width)
+        waiting = composition.waiting_lines(width)
         suggestions = composition.suggestion_lines(width)
         # The input window is drawn whole; the section, the in-flight
-        # indicator, the question, the task list or detail and the commands
-        # offered after a slash keep the rows the display has left above it, so
-        # the frame around the text is never cut. The question comes before the
-        # indicator and the section: it is what the keyboard is acting on, the
-        # indicator persists for the whole request and the commands offered
-        # stand nearest the input window they belong to. The state of the work
-        # is written into the journal where it changed and never drawn again
-        # beside itself, so a row of it that already says what it says is not
-        # written a second time.
+        # indicator, the question, the tasks and the commands offered after a
+        # slash keep the rows the display has left above it, so the frame
+        # around the text is never cut. The messages the owner sent and whose
+        # requests have not started yet keep their full rows too: they are
+        # never shortened or pushed away while the screen redraws around them.
+        # The question comes before the indicator and the section: it is what
+        # the keyboard is acting on, the indicator persists for the whole
+        # request and the commands offered stand nearest the input window they
+        # belong to. The state of the work is written into the journal where
+        # it changed and never drawn again beside itself, so a row of it that
+        # already says what it says is not written a second time.
         limit = max(0, height - 1)
-        room = max(0, limit - INPUT_MIN_ROWS)
+        room = max(0, limit - INPUT_MIN_ROWS - len(waiting))
         if len(question) > room:
             question = question[:room]
         if len(indicator) > max(0, room - len(question)):
@@ -2488,17 +2560,27 @@ class ScreenPainter:
                 - len(section)
                 - len(indicator)
                 - len(question)
+                - len(waiting)
                 - len(task_view)
                 - len(suggestions),
             ),
         )
         region, place = composition.input_lines(width, text, prompt, caret, rows)
         last = len(section) + len(indicator)
-        region = section + indicator + question + task_view + suggestions + region
+        region = (
+            section
+            + indicator
+            + question
+            + waiting
+            + task_view
+            + suggestions
+            + region
+        )
         place = (
             len(section)
             + len(indicator)
             + len(question)
+            + len(waiting)
             + len(task_view)
             + len(suggestions)
             + place[0],

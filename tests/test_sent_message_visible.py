@@ -1,0 +1,549 @@
+"""A sent message stays on screen from sending until its output appears.
+
+The message the owner sends is visible at once and without any gap — while it
+waits behind an earlier request, while it is handed over and while work on it
+starts — until the output produced for that request appears. Several messages
+keep their order, a failed or interrupted request keeps its message together
+with what happened, a forwarded command keeps its message, and the request the
+engine receives is the typed text once with only the turns that came before it.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shlex
+import stat
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from forgel_code import interactive  # noqa: E402
+from forgel_code.engine import Engine  # noqa: E402
+from forgel_code.keys import Key  # noqa: E402
+from forgel_code.session import Session  # noqa: E402
+from forgel_code.terminal import Terminal  # noqa: E402
+from tests.fake_daemon import close_session, start_daemon  # noqa: E402
+from tests.test_in_flight_indicator import Screen, wait_for  # noqa: E402
+
+
+class VisibilityCase(unittest.TestCase):
+    """A session on a real terminal display driven by scripted daemon answers."""
+
+    size = (100, 32)
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = Path(self.tmp.name)
+        self.engine_path = self._write_engine(self.home / "bin")
+        self.store = Session(self.home / "session" / "session.json")
+        self.said = []
+        self.scripts = []
+        self.scripts_lock = threading.Lock()
+        saved = dict(os.environ)
+        self.addCleanup(self.restore, saved)
+        os.environ.clear()
+        os.environ["NO_COLOR"] = "1"
+        self.daemon = start_daemon(self, self.home / "engine-home", handler=self.handle)
+        os.environ["NO_COLOR"] = "1"
+        os.environ["FORGEL_CODE_HOME"] = str(self.home / "session")
+        os.environ["FORGEL_HOME"] = str(self.daemon.home)
+        self.daemon.env = dict(os.environ)
+
+    def restore(self, saved: dict) -> None:
+        os.environ.clear()
+        os.environ.update(saved)
+
+    @staticmethod
+    def _write_engine(directory: Path) -> Path:
+        directory.mkdir(parents=True, exist_ok=True)
+        script = directory / "visibility_engine.py"
+        script.write_text(
+            "import json, sys\n"
+            "payload = {'ok': True, 'kind': 'version', 'text': '0.5.0', 'version': '0.5.0'}\n"
+            "sys.stdout.write(json.dumps(payload) + chr(10))\n",
+            encoding="utf-8",
+        )
+        launcher = directory / "forgel"
+        launcher.write_text(
+            '#!/bin/sh\nexec %s %s "$@"\n'
+            % (shlex.quote(sys.executable), shlex.quote(str(script))),
+            encoding="utf-8",
+        )
+        launcher.chmod(
+            launcher.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
+        )
+        return launcher
+
+    # -- scripted daemon -------------------------------------------------
+
+    def script(self, *scripts) -> None:
+        with self.scripts_lock:
+            self.scripts = [list(steps) for steps in scripts]
+
+    def handle(self, request) -> bool:
+        name = request.name
+        params = request.params
+        if name == "version":
+            request.result(
+                {"ok": True, "kind": "version", "text": "0.5.0", "version": "0.5.0"}
+            )
+            return True
+        if name == "project-for":
+            request.result(
+                {
+                    "ok": True,
+                    "kind": "project_for",
+                    "text": "folder",
+                    "folder": str(params.get("folder") or ""),
+                    "project": None,
+                }
+            )
+            return True
+        if name == "active":
+            request.result({"ok": True, "text": "active", "project": None})
+            return True
+        if name == "projects":
+            request.result({"ok": True, "kind": "projects", "text": "", "projects": []})
+            return True
+        if name == "session":
+            request.result(
+                {
+                    "ok": True,
+                    "kind": "session",
+                    "text": "session",
+                    "session": "local",
+                    "project": None,
+                    "questions": [],
+                }
+            )
+            return True
+        if name == "tasks":
+            request.result({"ok": True, "tasks": []})
+            return True
+        if name == "status":
+            request.result(
+                {"ok": True, "release": {"version": "0.5.0", "state": "open"}}
+            )
+            return True
+        if name == "use":
+            key = str(params.get("project") or "")
+            request.result(
+                {
+                    "ok": True,
+                    "session": "local",
+                    "project": {"id": key, "name": key},
+                }
+            )
+            return True
+        if name == "say":
+            text = str(params.get("text") or "")
+            with self.scripts_lock:
+                self.said.append(text)
+                index = len(self.said) - 1
+                steps = list(self.scripts[index]) if index < len(self.scripts) else []
+            for step in steps:
+                if "sleep" in step:
+                    deadline = time.monotonic() + float(step["sleep"])
+                    while time.monotonic() < deadline:
+                        if request.interrupted.is_set():
+                            request.error("interrupted", "the request was interrupted")
+                            return True
+                        time.sleep(0.01)
+                elif "text" in step:
+                    request.output({"kind": "text", "text": step["text"]})
+                elif "action" in step:
+                    request.output(dict(step["action"]))
+                elif "question" in step:
+                    request.output(dict(step["question"]))
+                elif "error" in step:
+                    code, message = step["error"]
+                    request.error(str(code), str(message))
+                    return True
+                elif "final" in step:
+                    request.result(dict(step["final"]))
+                    return True
+            request.result({"ok": True, "reply": ""})
+            return True
+        if name == "command":
+            request.send_frame(
+                {
+                    "type": "output",
+                    "stream": "stdout",
+                    "data": json.dumps(
+                        {"ok": True, "text": "the command output"},
+                        ensure_ascii=False,
+                    ),
+                }
+            )
+            request.result({"exit_code": 0})
+            return True
+        request.result({"ok": True})
+        return True
+
+    # -- session helpers -------------------------------------------------
+
+    def open(self) -> None:
+        self.screen = Screen(*self.size)
+        self.session = interactive.InteractiveSession(
+            Engine(str(self.engine_path)),
+            self.store,
+            self.screen,
+            self.screen,
+            terminal=Terminal(self.screen, self.screen, size=self.size),
+            place=str(self.home),
+        )
+        self.addCleanup(close_session, self.session)
+        self.session.resolve_active_project()
+        self.session.refresh()
+        self.session.paint()
+
+    def shown(self) -> str:
+        return self.screen.text()
+
+    def owners(self):
+        return [
+            block.text
+            for block in self.session.composition.blocks
+            if block.role == "owner"
+        ]
+
+    def resize(self, columns: int, lines: int) -> None:
+        self.session.terminal.size_override = (columns, lines)
+        self.screen.display.resize(columns, lines)
+        self.session.paint()
+
+
+class SentMessageVisibilityTest(VisibilityCase):
+    """WP1: the sent message is on screen from sending until its output."""
+
+    def test_a_sent_message_is_visible_from_sending_until_its_output(self) -> None:
+        message = "show this message at once and keep it there"
+        self.script(
+            [
+                {"sleep": 0.8},
+                {"text": "the delayed output"},
+                {"final": {"ok": True}},
+            ]
+        )
+        self.open()
+        self.session.submit(message)
+
+        self.assertEqual(self.session.composer.text(), "")
+        self.assertIn(message, self.shown())
+        self.assertNotIn("the delayed output", self.shown())
+
+        saw_output = False
+        deadline = time.monotonic() + 20.0
+        while time.monotonic() < deadline:
+            shown = self.shown()
+            self.assertIn(message, shown, shown)
+            if "the delayed output" in shown:
+                saw_output = True
+                break
+            time.sleep(0.01)
+        self.assertTrue(saw_output, self.shown())
+        self.assertTrue(self.session.wait_for_idle(20))
+        self.assertIn(message, self.shown())
+
+    def test_a_waiting_message_stays_visible_through_every_screen_activity(
+        self,
+    ) -> None:
+        first = "the first request"
+        second = "the message waiting behind it"
+        self.script(
+            [
+                {"sleep": 0.6},
+                {
+                    "action": {
+                        "kind": "action",
+                        "id": "call-1",
+                        "tool": "read_file",
+                        "target": "src/app.py",
+                        "state": "started",
+                    }
+                },
+                {"sleep": 0.8},
+                {"text": "the first answer"},
+                {"final": {"ok": True}},
+            ],
+            [
+                {"sleep": 0.4},
+                {"text": "the second output"},
+                {"final": {"ok": True}},
+            ],
+        )
+        self.open()
+        self.session.submit(first)
+        self.assertTrue(wait_for(lambda: self.session.active))
+        self.session.submit(second)
+
+        self.assertIn(second, self.shown())
+        self.assertNotIn("the second output", self.shown())
+
+        # A redraw of the working state.
+        self.session.sync_work()
+        self.session.paint()
+        self.assertIn(second, self.shown())
+
+        # A periodic state read.
+        self.session.refresh()
+        self.assertIn(second, self.shown())
+
+        # An update of the current-action indicator.
+        self.assertTrue(
+            wait_for(lambda: "read_file src/app.py" in self.shown()),
+            self.shown(),
+        )
+        self.assertIn(second, self.shown())
+
+        # A question arriving and leaving.
+        self.session.keep_question(
+            {
+                "kind": "question",
+                "id": "q-1",
+                "text": "which database should the service use?",
+                "options": [{"id": "sqlite", "label": "SQLite"}],
+            },
+            owner=None,
+        )
+        self.session.paint()
+        self.assertIn(second, self.shown())
+        self.assertIn("which database", self.shown())
+
+        # Opening and closing the task list.
+        self.session.composition.set_task_view(
+            {
+                "mode": "list",
+                "entries": [],
+                "index": 0,
+                "empty": "task_list_empty",
+                "detail_scroll": 0,
+            }
+        )
+        self.session.paint()
+        self.assertIn(second, self.shown())
+        self.session.composition.set_task_view(None)
+        self.session.clear_questions()
+        self.session.paint()
+        self.assertIn(second, self.shown())
+
+        # Resizing the window and back.
+        self.resize(70, 26)
+        self.assertIn(second, self.shown())
+        self.resize(*self.size)
+        self.assertIn(second, self.shown())
+
+        # Typing the next message into the input window.
+        for character in "next":
+            self.session.dispatch(Key("char", character))
+        self.assertEqual(self.session.composer.text(), "next")
+        self.assertIn(second, self.shown())
+
+        saw_first = False
+        saw_second = False
+        deadline = time.monotonic() + 20.0
+        while time.monotonic() < deadline:
+            shown = self.shown()
+            self.assertIn(second, shown, shown)
+            if "the first answer" in shown:
+                saw_first = True
+            if "the second output" in shown:
+                saw_second = True
+                break
+            time.sleep(0.01)
+        self.assertTrue(saw_first, self.shown())
+        self.assertTrue(saw_second, self.shown())
+        self.assertTrue(self.session.wait_for_idle(20))
+        self.assertIn(second, self.shown())
+        self.assertEqual(self.owners(), [first, second])
+
+
+class QueuedFailureAndCommandTest(VisibilityCase):
+    """WP2: ordering, bad endings and forwarded commands keep the message."""
+
+    def test_two_messages_sent_before_the_first_answer_are_visible_in_order(
+        self,
+    ) -> None:
+        first = "the first message of the pair"
+        second = "the second message of the pair"
+        self.script(
+            [
+                {"sleep": 1.0},
+                {"text": "answer one"},
+                {"final": {"ok": True}},
+            ],
+            [
+                {"sleep": 0.4},
+                {"text": "answer two"},
+                {"final": {"ok": True}},
+            ],
+        )
+        self.open()
+        self.session.submit(first)
+        self.assertTrue(wait_for(lambda: self.session.active))
+        self.session.submit(second)
+
+        shown = self.shown()
+        self.assertIn(first, shown)
+        self.assertIn(second, shown)
+        self.assertLess(shown.index(first), shown.index(second))
+
+        saw_one = False
+        saw_two = False
+        deadline = time.monotonic() + 20.0
+        while time.monotonic() < deadline:
+            shown = self.shown()
+            self.assertIn(first, shown, shown)
+            self.assertIn(second, shown, shown)
+            if "answer one" in shown:
+                saw_one = True
+            if "answer two" in shown:
+                saw_two = True
+                break
+            time.sleep(0.01)
+        self.assertTrue(saw_one, self.shown())
+        self.assertTrue(saw_two, self.shown())
+        self.assertTrue(self.session.wait_for_idle(20))
+
+        self.assertEqual(self.owners(), [first, second])
+        text = self.shown()
+        self.assertEqual(text.count("you " + first), 1, text)
+        self.assertEqual(text.count("you " + second), 1, text)
+
+        self.assertEqual(len(self.said), 2)
+        self.assertEqual(self.said[0], first)
+        self.assertEqual(self.said[1].split("\n\n", 1)[0], second)
+        self.assertIn("you: " + first, self.said[1])
+        self.assertNotIn("you: " + second, self.said[1])
+
+    def test_a_failed_request_keeps_its_message_with_the_failure(self) -> None:
+        message = "a message the model cannot answer"
+        self.script(
+            [
+                {
+                    "error": (
+                        "operation_failed",
+                        "the model is unavailable",
+                    )
+                }
+            ]
+        )
+        self.open()
+        self.session.submit(message)
+        self.assertTrue(self.session.wait_for_idle(20))
+        shown = self.shown()
+        self.assertIn(message, shown)
+        self.assertIn("failed:", shown)
+        self.assertIn("the model is unavailable", shown)
+        self.assertEqual(self.owners(), [message])
+
+    def test_a_refused_request_keeps_its_message_with_the_refusal(self) -> None:
+        message = "a message the engine refuses"
+        self.script([{"error": ("unknown_project", "no such project")}])
+        self.open()
+        self.session.submit(message)
+        self.assertTrue(self.session.wait_for_idle(20))
+        shown = self.shown()
+        self.assertIn(message, shown)
+        self.assertIn("failed:", shown)
+        self.assertIn("no such project", shown)
+        self.assertEqual(self.owners(), [message])
+
+    def test_an_interrupted_request_keeps_its_message_with_the_interruption(
+        self,
+    ) -> None:
+        message = "a message interrupted before any output"
+        self.script(
+            [
+                {"sleep": 5.0},
+                {"text": "never shown"},
+                {"final": {"ok": True}},
+            ]
+        )
+        self.open()
+        self.session.submit(message)
+        self.assertTrue(wait_for(lambda: self.session.active))
+        self.assertIn(message, self.shown())
+        self.session.interrupt()
+        self.assertTrue(self.session.wait_for_idle(20))
+        shown = self.shown()
+        self.assertIn(message, shown)
+        self.assertIn("(interrupted", shown)
+        self.assertNotIn("never shown", shown)
+        self.assertEqual(self.owners(), [message])
+
+    def test_a_forwarded_command_stays_visible_until_its_output_appears(self) -> None:
+        first = "the earlier request"
+        self.script(
+            [
+                {"sleep": 1.0},
+                {"text": "the first answer"},
+                {"final": {"ok": True}},
+            ]
+        )
+        self.open()
+        self.session.submit(first)
+        self.assertTrue(wait_for(lambda: self.session.active))
+        for character in "/pause":
+            self.session.dispatch(Key("char", character))
+        self.session.dispatch(Key("enter"))
+        self.assertEqual(self.session.composer.text(), "")
+        self.assertIn("/pause", self.shown())
+
+        saw_command_output = False
+        deadline = time.monotonic() + 20.0
+        while time.monotonic() < deadline:
+            shown = self.shown()
+            self.assertIn("/pause", shown, shown)
+            if "the command output" in shown:
+                saw_command_output = True
+                break
+            time.sleep(0.01)
+        self.assertTrue(saw_command_output, self.shown())
+        self.assertTrue(self.session.wait_for_idle(20))
+        shown = self.shown()
+        self.assertIn("you /pause", shown)
+        self.assertIn("the command output", shown)
+        self.assertEqual(shown.count("you /pause"), 1, shown)
+        self.assertEqual(self.owners(), [first, "/pause"])
+
+
+class OneMessagePerSendTest(VisibilityCase):
+    """WP3: one owner message per send and an unchanged request."""
+
+    def test_one_sent_message_appears_once_and_remains_after_the_output(
+        self,
+    ) -> None:
+        message = "exactly this text, unchanged  two spaces"
+        self.script(
+            [
+                {"sleep": 0.4},
+                {"text": "the answer"},
+                {"final": {"ok": True}},
+            ]
+        )
+        self.open()
+        self.session.submit(message)
+        self.assertEqual(self.session.composer.text(), "")
+        self.assertEqual(self.owners(), [message])
+        self.assertEqual(self.shown().count(message), 1, self.shown())
+
+        self.assertTrue(self.session.wait_for_idle(20))
+        self.assertEqual(self.said, [message])
+        self.assertEqual(self.owners(), [message])
+        shown = self.shown()
+        self.assertIn(message, shown)
+        self.assertIn("the answer", shown)
+        self.assertEqual(shown.count(message), 1, shown)
+
+
+if __name__ == "__main__":
+    unittest.main()

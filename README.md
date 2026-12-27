@@ -370,9 +370,18 @@ input window for your next message.
 
 The answer appears in the scrollback
 area while it is being written, so the prompt stays live: you can keep reading,
-scroll, type the next message or interrupt the run from the keyboard. A message
-submitted while an answer runs is shown as pending and delivered in order once
-that answer ends.
+scroll, type the next message or interrupt the run from the keyboard. Pressing
+Enter clears the input window and the message appears in full in the session at
+once; it stays visible without interruption from the moment it is sent until the
+output produced for it appears, including while it waits behind an earlier
+answer, while it is handed to the engine and while work on it starts. Messages
+sent before earlier answers end stay visible in the order you sent them, each
+until its own output appears. A request that fails, is refused or is interrupted
+before any output keeps its message on the screen together with what happened,
+and a message the session handles as a command stays visible on the same terms.
+Each sent message appears once as your message in the conversation, stays there
+after its output, and the request that reaches the engine carries exactly what
+you typed with only the turns that came before it.
 Everything the session has shown stays on the terminal as it was written, so
 scrolling back reads every line once and selecting text over an earlier answer
 survives until you copy it. The work state shows whether the session is ready,
