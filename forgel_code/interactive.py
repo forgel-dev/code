@@ -6886,7 +6886,7 @@ class InteractiveSession:
             if owner:
                 owner_block = self.composition.add_owner(redact(owner))
                 intent["owner_block"] = owner_block
-        self.composition.add_answer(LIVE, after=owner_block)
+        self.composition.add_answer(LIVE)
         self.sync_work()
         self.paint()
         state = DONE

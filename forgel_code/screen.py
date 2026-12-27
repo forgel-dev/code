@@ -806,14 +806,9 @@ class Composition:
         self.journal_touch()
         return block
 
-    def add_answer(
-        self, state: str = LIVE, after: Optional[Block] = None
-    ) -> Block:
+    def add_answer(self, state: str = LIVE) -> Block:
         block = Block("agent", state=state)
-        if after is not None and after in self.blocks:
-            self.blocks.insert(self.blocks.index(after) + 1, block)
-        else:
-            self._insert_before_waiting(block)
+        self._insert_before_waiting(block)
         self.journal_touch()
         return block
 

@@ -545,5 +545,70 @@ class OneMessagePerSendTest(VisibilityCase):
         self.assertEqual(shown.count(message), 1, shown)
 
 
+class InterleavedEntryTest(VisibilityCase):
+    """Entries written between sending and starting never strand the answer."""
+
+    def test_the_placed_answer_survives_an_entry_written_after_the_message(
+        self,
+    ) -> None:
+        self.open()
+        composition = self.session.composition
+        composition.add_owner("the sent message")
+        composition.add_activity(["reported before the answer started"])
+        answer = composition.add_answer(interactive.LIVE)
+        composition.append_text("the answer text")
+        composition.finish(interactive.DONE)
+        agents = [block for block in composition.blocks if block.role == "agent"]
+        self.assertEqual(agents, [answer])
+        self.assertEqual(answer.state, interactive.DONE)
+        self.assertIs(composition.last_block(), answer)
+        self.assertIsNone(composition.live())
+
+    def test_a_waiting_message_keeps_its_answer_after_interleaved_entries(
+        self,
+    ) -> None:
+        self.open()
+        composition = self.session.composition
+        waiting = composition.add_owner("the waiting message", waiting=True)
+        composition.add_activity(["reported while the message waited"])
+        waiting.waiting = False
+        answer = composition.add_answer(interactive.LIVE)
+        composition.append_text("the queued answer")
+        composition.finish(interactive.DONE)
+        self.assertEqual(
+            [block.role for block in composition.blocks],
+            ["activity", "owner", "agent"],
+        )
+        self.assertEqual(answer.state, interactive.DONE)
+        self.assertIs(composition.last_block(), answer)
+
+    def test_an_entry_written_before_the_request_starts_keeps_the_session_live(
+        self,
+    ) -> None:
+        message = "the message while an entry arrives"
+        self.script(
+            [
+                {"sleep": 0.3},
+                {"text": "the answer after the entry"},
+                {"final": {"ok": True}},
+            ]
+        )
+        self.open()
+        with self.session.state_lock:
+            self.session.submit(message)
+            self.session.composition.add_activity(["an entry before work starts"])
+        self.assertTrue(self.session.wait_for_idle(20))
+        agents = [
+            block for block in self.session.composition.blocks if block.role == "agent"
+        ]
+        self.assertEqual(len(agents), 1)
+        self.assertEqual(agents[0].state, interactive.DONE)
+        self.assertIsNone(self.session.composition.live())
+        shown = self.shown()
+        self.assertIn(message, shown)
+        self.assertIn("the answer after the entry", shown)
+        self.assertEqual(shown.count(message), 1, shown)
+
+
 if __name__ == "__main__":
     unittest.main()
