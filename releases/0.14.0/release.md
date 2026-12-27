@@ -6,7 +6,7 @@
 - Release train: `20261226213425843299_forgel-code-in-its-existing-repository-code-stop`
 - Preset: python
 - Version files: none
-- GitHub release: pending
+- GitHub release: https://github.com/forgel-dev/code/releases/tag/v0.14.0
 
 ## Tasks
 
