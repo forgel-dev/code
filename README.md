@@ -427,14 +427,25 @@ are finished. When the work moves — while your request runs and while you are
 only watching — those same rows are updated in place: the task now in progress,
 the newly last completed task and the new next task with their counts. The
 section keeps its two rows even when a part has nothing to say, that row staying
-empty, so the area never changes size or place as the work moves. Every task
-status the daemon reports changing and every release stage the daemon reports
-moving to is also written into the dialog as its own activity entry, in the
-order the daemon reports them, marked so it stays apart from the ordinary
-dialogue text and from an action entry. Each entry keeps its place in the
-scrollback as later activity and the answer arrive, so you can scroll back to
-it, and a report that says what it already says adds no entry. A section that
-would say what it already says is not shown again. The same applies to the
+empty, so the area never changes size or place as the work moves. The
+history of the work on the release is written into the main area: the stages
+the release passes through, the stages its tasks pass through and the concrete
+actions taken on it — model steps, tool and command calls and runtime
+operations — in the order they happen. Each entry names the release or task it
+belongs to, and with no project selected it also names the project it belongs
+to; with a project selected no entry of another project appears. A concrete
+action appears with what was done, what it acted on, the role or runtime that
+did it, the stage it belongs to, whether it is running, finished or failed, its
+result or the reason it failed, and the progress reported while it runs; a
+running action changes in place when it finishes or fails and a retry appears as
+its own entry naming the action it repeats. A quiet report that nothing is
+running adds no entry. When the session starts following work already under way
+the recent history reported for it and its current stage are shown first as the
+starting point, and every later stage and action appears on its own without
+asking. The entries stay in the terminal's own scrollback and are written once,
+so scrolling, selection and copying work over them and a report that says what
+it already says adds nothing. A section that would say what it already says is
+not shown again. The same applies to the
 state of the work above it: the project, the release and what the session is
 doing are written once where they changed, a state that says what it already
 says is not written again, so an idle session adds nothing.
@@ -545,10 +556,13 @@ their own turns.
 The session's own words for the state of an action follow your language, while
 the action, its target and its result are shown exactly as the run reported
 them. A long target is shortened in the entry so the action and its outcome
-stay legible beside it; Ctrl+O shows the whole target and result of every
-entry, and Ctrl+O again returns to the compact form. Entries arriving during a
-request never overwrite the dialog, the current answer or the line you are
-typing, and never move a dialog you have scrolled back to.
+stay legible beside it; Ctrl+O shows the whole target and result of the entries
+of the current turn. Entries arriving during a request never overwrite the
+dialog, the current answer or the line you are typing, and never move a dialog
+you have scrolled back to. Actions the work of the session's project reports
+outside your own request appear in the same main area in the same form, with no
+request of your own needed, and an action your own request already showed is not
+shown a second time.
 
 When the agent intends to change files, the conversation stops at the change
 before any of it is written. Every affected file appears as its own diff,
@@ -556,11 +570,13 @@ naming the file and showing the lines it adds and the lines it removes; each
 added line starts with `+` and each removed line with `-`, so the two stay
 distinguishable in a terminal that shows no colour at all. The proposal states
 how many files it touches and, for every file, how many lines it adds and
-removes, together with the total for the whole proposal. A diff longer than the
-preview is never shortened silently: the session says how many lines it is not
-showing, Ctrl+O reveals them, and Ctrl+O again returns to the preview. A part
-of a proposal that cannot be displayed is named instead of being presented as
-complete.
+removes, together with the total for the whole proposal. A diff longer than one visible page of the main area is never shortened
+silently: it is shown within one page, the session clearly says that it is
+shortened and how many lines it is not showing, and Ctrl+O shows the rest in
+full without the change being worked out or made again. The page follows the
+height of the window, so a taller window shows more of the same change, and no
+window height shows more than one page of a diff at once. A part of a proposal
+that cannot be displayed is named instead of being presented as complete.
 
 You decide the whole proposal from the keyboard, without leaving the session:
 `a` accepts it and `r` rejects it, as the hint shown with the proposal says.

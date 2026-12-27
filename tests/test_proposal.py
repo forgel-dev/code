@@ -200,12 +200,23 @@ class ProposalDrawingTest(unittest.TestCase):
     def test_a_taller_diff_states_the_lines_it_does_not_show(self) -> None:
         comp = composition()
         rows = [["+", "line %d" % index] for index in range(40)]
-        compact = comp.item_lines(self.proposal([{"name": "big.py", "rows": rows}]), 80)
+        height = 24
+        page = screen.diff_page_rows(height)
+        compact = comp.item_lines(
+            self.proposal([{"name": "big.py", "rows": rows}]), 80, height
+        )
 
         self.assertNotIn("+ line 39", "\n".join(compact))
+        shown = [line for line in compact if line.startswith("+ line")]
         hidden = [line for line in compact if "not shown" in line]
         self.assertEqual(len(hidden), 1, compact)
-        self.assertIn("%d" % (40 - screen.PROPOSAL_PREVIEW_ROWS), hidden[0])
+        self.assertIn("%d" % (40 - len(shown)), hidden[0])
+        # The file's own diff — its header, its lines and its marker — fits
+        # within one visible page of the main area.
+        start = compact.index("big.py  +40 / -0")
+        end = compact.index(hidden[0])
+        self.assertLessEqual(end - start + 1, page, compact)
+        self.assertLessEqual(len(shown), page, compact)
 
         whole = comp.proposal_file_lines(
             {"name": "big.py", "rows": rows}, 80, whole=True

@@ -173,8 +173,9 @@ class SnapshotAndEventsTest(FeedCase):
             lambda: any("in progress: t-1 open the entry point" in row and "release stage: audit" in row for row in session.section),
             "the subscription's snapshot never reached the section",
         )
-        # A snapshot is the current state, never a reported transition.
-        self.assertNotIn(screen.ACTIVITY_MARKER, self.dialog(session))
+        # Joining work already under way shows its current stage as the
+        # starting point of the history in the main area.
+        self.assertIn("release stage: audit", self.dialog(session))
 
         state["tasks"] = [
             {"id": "t-1", "state": "done", "title": "open the entry point"},
@@ -568,7 +569,6 @@ class WorkFrameShapeTest(FeedCase):
             ),
             "the snapshot's work never reached the section",
         )
-        before_dialog = self.dialog(session)
         before_section = list(session.section)
         shared = {
             "project": "acme",
@@ -587,12 +587,19 @@ class WorkFrameShapeTest(FeedCase):
         )
         for status in ("completed", "failed"):
             self.daemon.push_event("activity", id="a-1", state=status, **shared)
-        # The action frames are delivered and applied without moving the work.
+        # The action frames are delivered and shown as one concrete action
+        # entry without moving the task status or the release stage.
         for _ in range(30):
             session.drain_work_feed()
             time.sleep(0.02)
         self.assertEqual(list(session.section), before_section)
-        self.assertEqual(self.dialog(session), before_dialog)
+        dialog = self.dialog(session)
+        actions = [
+            line for line in dialog.splitlines() if line.startswith(screen.ACTION_MARKER)
+        ]
+        self.assertEqual(len(actions), 1, dialog)
+        for fragment in ("coder", "edit", "src/app.py", "failed", "stage developer"):
+            self.assertIn(fragment, actions[0])
         self.assertEqual(session.work_entries[0].get("status"), "running")
         self.assertEqual(session.release_stage, "audit")
 

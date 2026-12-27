@@ -1,0 +1,501 @@
+"""Concrete work actions, release history and page-sized diffs in the main area.
+
+The live work feed reports each concrete action with its target, role, stage,
+state and result; a running action changes in place, progress updates it, a
+retry names the action it repeats and a quiet report adds nothing.  The recent
+history reported for work already under way is shown in order together with its
+current stage, scoped to the session's project.  A code change is drawn as a
+diff bounded by one visible page of the main area, marked when shortened, and
+the rest is reachable on request without the work being run again.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+import sys  # noqa: E402
+
+sys.path.insert(0, str(ROOT))
+
+from forgel_code import interactive, screen  # noqa: E402
+from forgel_code.engine import Engine  # noqa: E402
+from forgel_code.keys import Key  # noqa: E402
+from forgel_code.session import Session  # noqa: E402
+from tests.fake_daemon import close_session, start_daemon  # noqa: E402
+
+
+def wait_for(predicate, timeout: float = 15.0, interval: float = 0.02) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(interval)
+    return predicate()
+
+
+def state_handler(state):
+    def handler(request) -> bool:
+        name = request.name
+        params = request.params
+        if name == "project-for":
+            request.result({"ok": True, "project": state.get("project")})
+            return True
+        if name == "projects":
+            request.result(
+                {
+                    "ok": True,
+                    "projects": state.get("projects") or [],
+                    "text": state.get("projects_text") or "",
+                }
+            )
+            return True
+        if name == "tasks":
+            work = state.get("work") or {}
+            key = str(params.get("project") or state.get("project") or "")
+            tasks = work.get(key, []) if work else state.get("tasks") or []
+            request.result({"ok": True, "tasks": list(tasks)})
+            return True
+        if name == "status":
+            request.result(
+                {
+                    "ok": True,
+                    "release": state.get("release")
+                    or {"version": "0.9.0", "state": "running"},
+                }
+            )
+            return True
+        if name == "session":
+            request.result(
+                {
+                    "ok": True,
+                    "project": state.get("project"),
+                    "questions": [],
+                }
+            )
+            return True
+        request.result({"ok": True})
+        return True
+
+    return handler
+
+
+class FeedCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = Path(self.tmp.name)
+        self.previous = dict(os.environ)
+        self.addCleanup(self.restore)
+
+    def restore(self) -> None:
+        os.environ.clear()
+        os.environ.update(self.previous)
+
+    def start(self, state, project=None):
+        self.daemon = start_daemon(
+            self, self.home / "engine-home", handler=state_handler(state)
+        )
+        os.environ.clear()
+        os.environ.update(self.previous)
+        os.environ.update(
+            {
+                "NO_COLOR": "1",
+                "FORGEL_HOME": str(self.daemon.home),
+                "FORGEL_CODE_HOME": str(self.home / "session"),
+                "FORGEL_CODE_NO_DAEMON": "1",
+            }
+        )
+        self.out = io.StringIO()
+        session = interactive.InteractiveSession(
+            Engine("forgel"),
+            Session(self.home / "session" / "session.json"),
+            self.out,
+            io.StringIO(""),
+        )
+        self.addCleanup(close_session, session)
+        if project is not None:
+            session.project = project
+            session.origin = interactive.SELECTION
+        return session
+
+    def dialog(self, session) -> str:
+        return "\n".join(session.composition.conversation(160))
+
+    def actions(self, session) -> list:
+        return [
+            line
+            for line in self.dialog(session).splitlines()
+            if line.startswith(screen.ACTION_MARKER)
+        ]
+
+    def drain_until(self, session, predicate, description: str) -> None:
+        deadline = time.monotonic() + 15.0
+        while time.monotonic() < deadline:
+            session.drain_work_feed()
+            if predicate():
+                return
+            time.sleep(0.02)
+        self.fail(
+            "%s\nThe dialog said:\n%s" % (description, self.dialog(session))
+        )
+
+
+class ConcreteActionTest(FeedCase):
+    def test_a_running_action_updates_in_place_with_progress_and_a_retry(
+        self,
+    ) -> None:
+        state = {
+            "project": "acme",
+            "tasks": [
+                {"id": "t-1", "state": "running", "title": "open the entry point"}
+            ],
+            "release": {"version": "0.9.0", "state": "running", "stage": "audit"},
+        }
+        session = self.start(state, project="acme")
+        session.start_work_feed()
+        self.drain_until(
+            session,
+            lambda: any("in progress: t-1" in row for row in session.section),
+            "the opening snapshot never arrived",
+        )
+        shared = {
+            "project": "acme",
+            "release": "0.9.0",
+            "task": "t-1",
+            "stage": "developer",
+            "work": "task",
+            "actor": "coder",
+            "action": "edit",
+            "target": "src/app.py",
+        }
+        self.daemon.push_event("activity", id="a-1", state="running", **shared)
+        self.drain_until(
+            session,
+            lambda: any("src/app.py" in line for line in self.actions(session)),
+            "the running action never appeared",
+        )
+        running = self.actions(session)
+        self.assertEqual(len(running), 1, running)
+        for fragment in ("coder", "edit", "src/app.py", "developer", "0.9.0", "t-1", "running"):
+            self.assertIn(fragment, running[0])
+
+        # On-going progress updates the same running entry, never a new one.
+        self.daemon.push_event(
+            "activity_progress", id="a-1", state="running", elapsed=2.0, **shared
+        )
+        self.drain_until(
+            session,
+            lambda: "2.0s" in self.actions(session)[0],
+            "the progress never reached the running entry",
+        )
+        self.assertEqual(len(self.actions(session)), 1)
+
+        # The final report settles the same entry in place.
+        self.daemon.push_event("activity", id="a-1", state="completed", **shared)
+        self.drain_until(
+            session,
+            lambda: "done" in self.actions(session)[0]
+            and "running" not in self.actions(session)[0],
+            "the action never settled",
+        )
+        settled = self.actions(session)
+        self.assertEqual(len(settled), 1, settled)
+        self.assertIn("src/app.py", settled[0])
+
+        # A retried action is its own entry naming the action it repeats.
+        self.daemon.push_event(
+            "activity",
+            id="a-2",
+            state="running",
+            retry_of="a-1",
+            **shared,
+        )
+        self.drain_until(
+            session,
+            lambda: any("retry of" in line for line in self.actions(session)),
+            "the retry never appeared",
+        )
+        retry = [
+            line for line in self.actions(session) if "retry of" in line
+        ][0]
+        self.assertIn("coder edit src/app.py", retry)
+        self.daemon.push_event(
+            "activity",
+            id="a-2",
+            state="failed",
+            reason="the file is locked",
+            **shared,
+        )
+        self.drain_until(
+            session,
+            lambda: "failed" in self.actions(session)[-1]
+            and "the file is locked" in self.actions(session)[-1],
+            "the failed retry never settled",
+        )
+        self.assertEqual(len(self.actions(session)), 2)
+        self.assertIn("failed", self.actions(session)[-1])
+
+    def test_quiet_reports_add_nothing_and_project_scope_holds(self) -> None:
+        state = {
+            "project": "acme",
+            "projects": [
+                {"id": "acme", "name": "acme"},
+                {"id": "beta", "name": "beta"},
+            ],
+            "tasks": [
+                {"id": "t-1", "state": "running", "title": "open the entry point"}
+            ],
+            "release": {"version": "0.9.0", "state": "running", "stage": "audit"},
+        }
+        session = self.start(state, project="acme")
+        session.start_work_feed()
+        self.drain_until(
+            session,
+            lambda: any("in progress: t-1" in row for row in session.section),
+            "the opening snapshot never arrived",
+        )
+        before = self.dialog(session)
+        self.daemon.push_event("idle", project="acme")
+        self.daemon.push_event(
+            "activity",
+            id="o-1",
+            state="completed",
+            project="beta",
+            actor="coder",
+            action="edit",
+            target="beta.py",
+        )
+        for _ in range(20):
+            session.drain_work_feed()
+            time.sleep(0.02)
+        self.assertEqual(self.actions(session), [])
+        self.assertEqual(self.dialog(session), before)
+
+    def test_with_no_project_each_action_names_its_project(self) -> None:
+        state = {
+            "project": None,
+            "projects": [
+                {"id": "acme", "name": "acme"},
+                {"id": "beta", "name": "beta"},
+            ],
+            "work": {
+                "acme": [
+                    {"id": "a-1", "state": "running", "title": "acme work"}
+                ],
+                "beta": [
+                    {"id": "b-1", "state": "running", "title": "beta work"}
+                ],
+            },
+            "release": {"version": "0.9.0", "state": "running", "stage": "audit"},
+        }
+        session = self.start(state, project=None)
+        session.start_work_feed()
+        self.drain_until(
+            session,
+            lambda: any("in progress: a-1 acme work" in row for row in session.section),
+            "the unfiltered work never arrived",
+        )
+        self.daemon.push_event(
+            "activity",
+            id="a-1",
+            state="completed",
+            project="acme",
+            actor="coder",
+            action="edit",
+            target="acme.py",
+        )
+        self.daemon.push_event(
+            "activity",
+            id="b-1",
+            state="completed",
+            project="beta",
+            actor="coder",
+            action="edit",
+            target="beta.py",
+        )
+        self.drain_until(
+            session,
+            lambda: len(self.actions(session)) == 2,
+            "both projects' actions never appeared",
+        )
+        rows = "\n".join(self.actions(session))
+        self.assertIn("[acme]", rows)
+        self.assertIn("acme.py", rows)
+        self.assertIn("[beta]", rows)
+        self.assertIn("beta.py", rows)
+
+
+class ReportedHistoryTest(FeedCase):
+    def test_recent_history_and_current_stage_are_shown_once_in_order(self) -> None:
+        state = {
+            "project": "acme",
+            "tasks": [
+                {"id": "t-1", "state": "running", "title": "open the entry point"}
+            ],
+            "release": {"version": "0.9.0", "state": "running", "stage": "finalize"},
+        }
+        session = self.start(state, project="acme")
+        snapshot = {
+            "project": "acme",
+            "tasks": [
+                {"id": "t-1", "state": "running", "title": "open the entry point"}
+            ],
+            "release": {"version": "0.9.0", "state": "running"},
+            "stage": "finalize",
+            "history": [
+                {
+                    "event": "progress",
+                    "work": "release",
+                    "release": "0.9.0",
+                    "stage": "audit",
+                    "text": "release stage: audit",
+                },
+                {
+                    "event": "progress",
+                    "work": "task",
+                    "release": "0.9.0",
+                    "task": "t-1",
+                    "title": "open the entry point",
+                    "stage": "done",
+                    "text": "task t-1 open the entry point: running → done",
+                },
+                {
+                    "event": "activity",
+                    "id": "h-1",
+                    "actor": "coder",
+                    "action": "read_file",
+                    "target": "src/app.py",
+                    "state": "completed",
+                    "stage": "developer",
+                    "release": "0.9.0",
+                    "task": "t-1",
+                },
+            ],
+        }
+        self.assertTrue(session.apply_feed_snapshot(snapshot))
+        dialog = self.dialog(session)
+        ordered = [
+            "release stage: audit",
+            "task t-1 open the entry point: running → done",
+            "read_file",
+            "release stage: finalize",
+        ]
+        positions = [dialog.index(item) for item in ordered]
+        self.assertEqual(positions, sorted(positions), dialog)
+        self.assertIn("0.9.0", dialog)
+        self.assertIn("coder", dialog)
+
+        # The same snapshot again writes none of it a second time.
+        before = self.dialog(session)
+        session.apply_feed_snapshot(snapshot)
+        self.assertEqual(self.dialog(session), before)
+
+
+class DiffPageTest(unittest.TestCase):
+    def composition(self):
+        labels = interactive._screen_labels("en")
+        comp = screen.Composition(labels)
+        comp.set_work(["state: ready"])
+        return comp
+
+    def proposal(self, rows):
+        return screen.Item(
+            screen.PROPOSAL,
+            {
+                "id": "p-1",
+                "files": [{"name": "big.py", "rows": rows}],
+            },
+        )
+
+    def test_the_page_follows_window_height_and_marks_a_shortened_diff(self) -> None:
+        comp = self.composition()
+        rows = [["+", "line %d" % index] for index in range(80)]
+        short = comp.item_lines(self.proposal(rows), 80, 20)
+        tall = comp.item_lines(self.proposal(rows), 80, 44)
+        short_lines = [line for line in short if line.startswith("+ line")]
+        tall_lines = [line for line in tall if line.startswith("+ line")]
+        self.assertGreater(len(tall_lines), len(short_lines))
+        self.assertLess(len(tall_lines), len(rows))
+        self.assertTrue(any("not shown" in line for line in short))
+        self.assertTrue(any("not shown" in line for line in tall))
+        self.assertLessEqual(
+            len(short_lines) + 2, screen.diff_page_rows(20), short
+        )
+        self.assertLessEqual(
+            len(tall_lines) + 2, screen.diff_page_rows(44), tall
+        )
+        # At no height does the diff show more than one page of the main area.
+        for height in (14, 20, 30, 50):
+            drawn = comp.item_lines(self.proposal(rows), 80, height)
+            shown = [
+                line
+                for line in drawn
+                if line.startswith(("+ ", "- ")) or "not shown" in line
+            ]
+            self.assertLessEqual(
+                len(shown), screen.diff_page_rows(height) + 1, (height, drawn)
+            )
+
+    def test_the_rest_of_a_shortened_change_is_reachable_without_running_work(
+        self,
+    ) -> None:
+        comp = self.composition()
+        rows = [["+", "line %d" % index] for index in range(80)]
+        comp.add_activity_item(self.proposal(rows))
+        compact = "\n".join(comp.conversation(80, 24))
+        self.assertIn("not shown", compact)
+        self.assertNotIn("line 79", compact)
+        details = comp.details_item()
+        self.assertIsNotNone(details)
+        whole = "\n".join(comp.item_lines(details, 80, 24))
+        self.assertIn("line 79", whole)
+        # Asking for the same turn again shows nothing twice.
+        self.assertIsNone(comp.details_item())
+
+class ReportedChangeTest(FeedCase):
+    def test_a_reported_code_change_is_shown_as_a_diff_with_the_rest_on_request(
+        self,
+    ) -> None:
+        state = {
+            "project": "acme",
+            "tasks": [
+                {"id": "t-1", "state": "running", "title": "open the entry point"}
+            ],
+            "release": {"version": "0.9.0", "state": "running", "stage": "audit"},
+        }
+        session = self.start(state, project="acme")
+        files = [
+            {
+                "file": "src/big.py",
+                "added": ["added %d" % index for index in range(80)],
+                "removed": [],
+            }
+        ]
+        self.assertTrue(
+            session.apply_feed_event(
+                {"event": "diff", "project": "acme", "files": files}
+            )
+        )
+        compact = "\n".join(session.composition.conversation(80, 24))
+        self.assertIn("src/big.py", compact)
+        self.assertIn("+ added 0", compact)
+        self.assertNotIn("+ added 79", compact)
+        self.assertIn("not shown", compact)
+        session.dispatch(Key("action-details"))
+        shown = "\n".join(session.composition.conversation(80, 24))
+        self.assertIn("+ added 79", shown)
+        self.assertEqual(
+            [entry for entry in self.daemon.requests if entry["operation"] == "say"],
+            [],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -110,8 +110,21 @@ DIFF_REMOVED = markup.REMOVED
 DIFF_CONTEXT = markup.CONTEXT
 DIFF_FILE = "▸ "
 
-# How many rows of one file's diff are shown before the rest is stated.
-PROPOSAL_PREVIEW_ROWS = 8
+# The rows the live part keeps for itself — the working state, the
+# working-state section, the in-flight indicator, the framed input window and
+# the block under it — so a diff never takes more than one visible page of the
+# main area above the input window.
+MAIN_AREA_CHROME_ROWS = (
+    MAX_STATE_ROWS + MAX_SECTION_ROWS + 1 + INPUT_MIN_ROWS + BLOCK_ROWS
+)
+# The window height a surface that states no height of its own is laid out for.
+DEFAULT_WINDOW_ROWS = 24
+
+
+def diff_page_rows(height: Optional[int] = None) -> int:
+    """The rows one visible page of the main area gives a diff at ``height``."""
+    rows = DEFAULT_WINDOW_ROWS if height is None else max(1, int(height))
+    return max(1, rows - MAIN_AREA_CHROME_ROWS)
 
 # What an agent's question is drawn with: the line that opens it, the mark of
 # the question the owner is answering, the mark of one still waiting, and the
@@ -1088,11 +1101,13 @@ class Composition:
 
         A request that ends without a final outcome for an action leaves its
         entry marked as started for ever otherwise; the entry keeps its place
-        and states that it never completed.
+        and states that it never completed. Work reported by the live feed is
+        not part of the request and keeps its own outcome.
         """
         pending = [
             item
             for block in self.blocks
+            if block.role == "agent"
             for item in block.items
             if item.kind == ACTION
             and item.data.get("outcome") == ACTION_STARTED
@@ -1103,6 +1118,13 @@ class Composition:
             self.journal_touch()
         return bool(pending)
 
+    def add_activity_item(self, item: Item) -> Block:
+        """Add one reported item as its own complete activity entry."""
+        block = Block("activity", items=[item], state=DONE)
+        self._insert_before_waiting(block)
+        self.journal_touch()
+        return block
+
     def details_item(self) -> Optional[Item]:
         """The whole of what the current turn shortened, as one entry, once.
 
@@ -1111,18 +1133,22 @@ class Composition:
         is written once and never rewritten, the whole content is offered as an
         entry of its own, and the same turn is never shown whole twice.
         """
-        block = self.answer_before()
-        if block is None:
-            return None
-        actions = [item.data for item in block.items if item.kind == ACTION]
-        proposals = [item.data for item in block.items if item.kind == PROPOSAL]
-        if not actions and not proposals:
-            return None
-        marker = (id(block), len([item for item in block.items if item.kind != DETAIL]))
-        if self.detailed == marker:
-            return None
-        self.detailed = marker
-        return Item(DETAIL, {"actions": actions, "proposals": proposals})
+        for block in reversed(self.blocks):
+            if getattr(block, "waiting", False) or block.role == "owner":
+                continue
+            actions = [item.data for item in block.items if item.kind == ACTION]
+            proposals = [item.data for item in block.items if item.kind == PROPOSAL]
+            if not actions and not proposals:
+                continue
+            marker = (
+                id(block),
+                len([item for item in block.items if item.kind != DETAIL]),
+            )
+            if self.detailed == marker:
+                return None
+            self.detailed = marker
+            return Item(DETAIL, {"actions": actions, "proposals": proposals})
+        return None
 
     # -- proposals ------------------------------------------------------
 
@@ -1141,7 +1167,9 @@ class Composition:
 
     # -- drawing --------------------------------------------------------
 
-    def item_lines(self, item: Item, width: int) -> List[str]:
+    def item_lines(
+        self, item: Item, width: int, height: Optional[int] = None
+    ) -> List[str]:
         """The drawn form of one piece of an answer.
 
         The agent's text is read as the constructs it is written with unless the
@@ -1155,7 +1183,7 @@ class Composition:
                 ACTIVITY_MARKER + " " + str(item.data.get("text") or ""), width
             )
         if item.kind == PROPOSAL:
-            return self.proposal_lines(item, width)
+            return self.proposal_lines(item, width, height)
         if item.kind == DETAIL:
             return self.detail_lines(item, width)
         if item.kind == TEXT:
@@ -1177,6 +1205,13 @@ class Composition:
                     str(data.get("reason") or ""),
                     self.action_outcome(data),
                     width,
+                    actor=str(data.get("actor") or ""),
+                    stage=str(data.get("stage") or ""),
+                    release=str(data.get("release") or ""),
+                    task=str(data.get("task") or ""),
+                    retry_of=str(data.get("retry_of") or ""),
+                    progress=str(data.get("progress") or ""),
+                    project=str(data.get("project") or ""),
                 )
             )
         for data in item.data.get("proposals") or []:
@@ -1202,9 +1237,34 @@ class Composition:
         name = str(data.get("name") or "") or self.labels.get("action_unknown", "?")
         target = str(data.get("target") or "")
         reason = str(data.get("reason") or "")
+        actor = str(data.get("actor") or "")
+        stage = str(data.get("stage") or "")
+        release = str(data.get("release") or "")
+        task = str(data.get("task") or "")
+        retry_of = str(data.get("retry_of") or "")
+        progress = str(data.get("progress") or "")
+        project = str(data.get("project") or "")
         outcome = self.action_outcome(data)
-        head = ACTION_MARKER + " " + name
+        head = ACTION_MARKER
+        if project:
+            head += " [" + project + "]"
+        if actor:
+            head += " " + actor
+        head += " " + name
         tail = "  " + outcome
+        extra: List[str] = []
+        if stage:
+            extra.append(self.labels.get("action_stage", "stage %s") % stage)
+        if release:
+            extra.append(self.labels.get("action_release", "release %s") % release)
+        if task and task not in head and task not in target:
+            extra.append(self.labels.get("action_task", "task %s") % task)
+        if retry_of:
+            extra.append(self.labels.get("action_retry", "retry of %s") % retry_of)
+        if extra:
+            tail += " [" + "; ".join(extra) + "]"
+        if progress and data.get("outcome") == ACTION_STARTED:
+            tail += " — " + shorten(progress, max(8, width // 3))
         if reason and data.get("outcome") in (ACTION_FAILED, ACTION_NOT_COMPLETED):
             # A failed action states why, in as few words as fit the entry.
             tail += " " + shorten(reason, max(8, width // 3))
@@ -1215,10 +1275,41 @@ class Composition:
         return plain_lines(head + (" " + shown if shown else "") + tail, width)
 
     def action_detail_lines(
-        self, name: str, target: str, reason: str, outcome: str, width: int
+        self,
+        name: str,
+        target: str,
+        reason: str,
+        outcome: str,
+        width: int,
+        actor: str = "",
+        stage: str = "",
+        release: str = "",
+        task: str = "",
+        retry_of: str = "",
+        progress: str = "",
+        project: str = "",
     ) -> List[str]:
-        """One action entry with its whole target and result."""
-        lines = plain_lines(ACTION_MARKER + " " + name + "  " + outcome, width)
+        """One action entry with its whole target, result and attribution."""
+        head = ACTION_MARKER
+        if project:
+            head += " [" + project + "]"
+        if actor:
+            head += " " + actor
+        head += " " + name + "  " + outcome
+        lines = plain_lines(head, width)
+        extra: List[str] = []
+        if stage:
+            extra.append(self.labels.get("action_stage", "stage %s") % stage)
+        if release:
+            extra.append(self.labels.get("action_release", "release %s") % release)
+        if task:
+            extra.append(self.labels.get("action_task", "task %s") % task)
+        if retry_of:
+            extra.append(self.labels.get("action_retry", "retry of %s") % retry_of)
+        if extra:
+            lines.extend(plain_lines("    " + "; ".join(extra), width))
+        if progress:
+            lines.extend(self.field_lines("action_progress", progress, width))
         if target:
             lines.extend(self.field_lines("action_target", target, width))
         if reason:
@@ -1237,12 +1328,16 @@ class Composition:
 
     # -- proposals ------------------------------------------------------
 
-    def proposal_lines(self, item: Item, width: int) -> List[str]:
+    def proposal_lines(
+        self, item: Item, width: int, height: Optional[int] = None
+    ) -> List[str]:
         """One proposal of file changes, as the owner reads it before deciding.
 
         Each affected file is shown with what it adds and what it removes, in
         the order the agent presented them, and the proposal states how many
         files it touches and how many lines it changes, per file and in total.
+        A change taller than one visible page of the main area is shown within
+        that page and followed by a marker that it is shortened.
         """
         files = list(item.data.get("files") or [])
         added, removed = self.proposal_totals(files)
@@ -1250,60 +1345,105 @@ class Composition:
         lines = plain_lines(self.labels["proposal_title"], width)
         lines.extend(plain_lines(self.labels["proposal_summary"] % counts, width))
         for entry in files:
-            lines.extend(self.proposal_file_lines(entry, width))
+            lines.extend(
+                self.proposal_file_lines(entry, width, height=height)
+            )
         lines.extend(plain_lines(self.labels["proposal_total"] % counts, width))
         return lines
 
-    def proposal_file_lines(
-        self, entry: Dict[str, Any], width: int, whole: bool = False
-    ) -> List[str]:
-        """One file of a proposal: its name, its counts and its own diff.
-
-        A diff taller than the preview is never shortened silently: the rows it
-        does not show are counted and the whole diff stays one key away, in the
-        entry of details. A part of a proposal that cannot be displayed is named
-        instead of being shown as complete.
-        """
+    def proposal_file_units(
+        self, entry: Dict[str, Any], width: int
+    ) -> List[Tuple[List[str], int]]:
+        """One file of a proposal as its header and its diff row units."""
         rows = list(entry.get("rows") or [])
         added = sum(1 for row in rows if row[0] == DIFF_ADDED)
         removed = sum(1 for row in rows if row[0] == DIFF_REMOVED)
         name = str(entry.get("name") or "") or self.labels["proposal_unnamed"]
         head = name + "  " + self.labels["proposal_file_counts"] % (added, removed)
-        lines = plain_lines(head, width)
+        units: List[Tuple[List[str], int]] = [
+            (plain_lines(head, width), 0)
+        ]
         if entry.get("missing") is not None:
             reason = str(entry.get("missing") or "") or self.labels[
                 "proposal_missing_generic"
             ]
-            lines.extend(plain_lines(self.labels["proposal_missing"] % reason, width))
-            return lines
-        drawn: List[str] = []
+            units.append((plain_lines(self.labels["proposal_missing"] % reason, width), 0))
+            return units
         for row in rows:
-            drawn.extend(plain_lines(row[0] + " " + row[1], width))
+            units.append((plain_lines(row[0] + " " + row[1], width), 1))
+        return units
+
+    def limit_diff_units(
+        self, units: Sequence[Tuple[List[str], int]], width: int, page: int
+    ) -> List[str]:
+        """Fit ``units`` into one page, marking clearly what was left out."""
+        total_diff = sum(count for _lines, count in units)
+        full = [line for lines, _count in units for line in lines]
+        if len(full) <= page:
+            return full
+        probe = plain_lines(
+            self.labels["proposal_hidden"] % max(1, total_diff), width
+        )
+        limit = max(0, page - len(probe))
+        shown: List[str] = []
+        shown_diff = 0
+        for lines, count in units:
+            if len(shown) + len(lines) > limit:
+                break
+            shown.extend(lines)
+            shown_diff += count
+        hidden = max(1, total_diff - shown_diff)
+        if total_diff <= shown_diff:
+            hidden = max(1, len(full) - len(shown))
+        marker = plain_lines(self.labels["proposal_hidden"] % hidden, width)
+        while len(shown) + len(marker) > page and shown:
+            shown.pop()
+        return shown + marker
+
+    def proposal_file_lines(
+        self,
+        entry: Dict[str, Any],
+        width: int,
+        whole: bool = False,
+        height: Optional[int] = None,
+    ) -> List[str]:
+        """One file of a proposal: its name, its counts and its own diff.
+
+        A diff taller than one page of the main area is never shortened
+        silently: the rows it does not show are counted and the whole diff stays
+        one key away, in the entry of details. A part of a proposal that cannot
+        be displayed is named instead of being shown as complete.
+        """
+        rows = list(entry.get("rows") or [])
+        name = str(entry.get("name") or "") or self.labels["proposal_unnamed"]
+        if entry.get("missing") is not None:
+            return [line for lines, _count in self.proposal_file_units(entry, width) for line in lines]
         if whole:
+            added = sum(1 for row in rows if row[0] == DIFF_ADDED)
+            removed = sum(1 for row in rows if row[0] == DIFF_REMOVED)
+            lines = plain_lines(
+                name + "  " + self.labels["proposal_file_counts"] % (added, removed),
+                width,
+            )
+            drawn: List[str] = []
+            for row in rows:
+                drawn.extend(plain_lines(row[0] + " " + row[1], width))
             lines.extend(drawn)
-            if len(drawn) > PROPOSAL_PREVIEW_ROWS:
+            if len(drawn) > diff_page_rows(height):
                 lines.extend(
                     plain_lines(self.labels["proposal_all_shown"] % len(drawn), width)
                 )
             return lines
-        if len(drawn) <= PROPOSAL_PREVIEW_ROWS:
-            lines.extend(drawn)
-            return lines
-        lines.extend(drawn[:PROPOSAL_PREVIEW_ROWS])
-        lines.extend(
-            plain_lines(
-                self.labels["proposal_hidden"]
-                % (len(drawn) - PROPOSAL_PREVIEW_ROWS),
-                width,
-            )
-        )
-        return lines
+        units = self.proposal_file_units(entry, width)
+        return self.limit_diff_units(units, width, diff_page_rows(height))
 
-    def answer_lines(self, width: int) -> List[str]:
+    def answer_lines(
+        self, width: int, height: Optional[int] = None
+    ) -> List[str]:
         block = self.answer_before()
         if block is None:
             return []
-        return self.answer_lines_of(block, width)
+        return self.answer_lines_of(block, width, height)
 
     def owner_lines(self, block: Block, width: int) -> List[str]:
         prefix = self.labels["you"] + " "
@@ -1314,7 +1454,9 @@ class Composition:
             out.append(" " * len(prefix) + line)
         return out
 
-    def conversation(self, width: int) -> List[str]:
+    def conversation(
+        self, width: int, height: Optional[int] = None
+    ) -> List[str]:
         """The dialog history and the current answer, in one continuous column."""
         visible = [
             block
@@ -1330,9 +1472,9 @@ class Composition:
             if block.role == "owner":
                 history.extend(self.owner_lines(block, width))
             else:
-                history.extend(self.answer_lines_of(block, width))
+                history.extend(self.answer_lines_of(block, width, height))
         answer = (
-            self.answer_lines_of(answer_block, width)
+            self.answer_lines_of(answer_block, width, height)
             if answer_block is not None
             else []
         )
@@ -1345,10 +1487,12 @@ class Composition:
             out.extend(answer)
         return out
 
-    def answer_lines_of(self, block: Block, width: int) -> List[str]:
+    def answer_lines_of(
+        self, block: Block, width: int, height: Optional[int] = None
+    ) -> List[str]:
         lines: List[str] = []
         for item in block.items:
-            lines.extend(self.item_lines(item, width))
+            lines.extend(self.item_lines(item, width, height))
         if block.state == INTERRUPTED and not any(
             item.kind == NOTICE for item in block.items
         ):
@@ -1901,7 +2045,7 @@ class Composition:
         """
         live, cursor = self.live_lines(width, text, prompt, caret, height)
         room = max(0, height - len(live))
-        conversation = self.conversation(width)
+        conversation = self.conversation(width, height)
         kept = conversation[-room:] if room else []
         lines = list(kept) + live
         return lines, (len(kept) + cursor[0], cursor[1])
@@ -1993,8 +2137,14 @@ class LogPainter:
         self.text = ""
         self.style = markup.RAW
         self.rendered: List[str] = []
+        # The height of the window the live part is laid out for, so a diff
+        # takes at most one visible page of the main area.
+        self.height: Optional[int] = None
 
-    def paint(self, composition: "Composition") -> None:
+    def paint(
+        self, composition: "Composition", height: Optional[int] = None
+    ) -> None:
+        self.height = height
         while self.block < len(composition.blocks):
             block = composition.blocks[self.block]
             if getattr(block, "waiting", False):
@@ -2199,7 +2349,7 @@ class LogPainter:
                 and item.data.get("outcome") == ACTION_STARTED
             ):
                 break
-            for line in composition.item_lines(item, self.width):
+            for line in composition.item_lines(item, self.width, self.height):
                 self.write(line + "\n")
             written += 1
         if written:
@@ -2245,7 +2395,7 @@ class LogPainter:
                     self.write("\n")
                     self.tail = ""
                 self._flush_open()
-                for line in composition.item_lines(item, self.width):
+                for line in composition.item_lines(item, self.width, self.height):
                     self.write(line + "\n")
             self.item += 1
             self.lines = 0
@@ -2427,7 +2577,11 @@ class ScreenPainter:
         self._staged.append(text)
 
     def _history_lines(
-        self, composition: "Composition", count: int, width: int
+        self,
+        composition: "Composition",
+        count: int,
+        width: int,
+        height: Optional[int] = None,
     ) -> Tuple[List[str], bool]:
         """The restored history as the journal would write it, and whether it
         opened the dialog."""
@@ -2435,7 +2589,7 @@ class ScreenPainter:
         historical.blocks = list(composition.blocks[:count])
         chunks: List[str] = []
         painter = LogPainter(chunks.append, width, drawn=True)
-        painter.paint(historical)
+        painter.paint(historical, height)
         return "".join(chunks).splitlines(), painter.dialog_shown
 
     @staticmethod
@@ -2447,7 +2601,12 @@ class ScreenPainter:
         ]
 
     def _follow_rows(
-        self, composition: "Composition", count: int, width: int, dialog: bool
+        self,
+        composition: "Composition",
+        count: int,
+        width: int,
+        dialog: bool,
+        height: Optional[int] = None,
     ) -> int:
         """How many rows the journal writes here after the restored history."""
         tail = Composition(composition.labels, composition.style)
@@ -2457,7 +2616,7 @@ class ScreenPainter:
         chunks: List[str] = []
         painter = LogPainter(chunks.append, width, drawn=True)
         painter.dialog_shown = dialog
-        painter.paint(tail)
+        painter.paint(tail, height)
         lines = "".join(chunks).splitlines()
         return sum(self._display_rows(lines, width))
 
@@ -2487,10 +2646,10 @@ class ScreenPainter:
         count = min(self.history or 0, len(composition.blocks))
         if count <= 0:
             return identity
-        history, dialog = self._history_lines(composition, count, width)
+        history, dialog = self._history_lines(composition, count, width, height)
         if not history:
             return identity
-        follow = self._follow_rows(composition, count, width, dialog)
+        follow = self._follow_rows(composition, count, width, dialog, height)
         room = height - len(self.identity) - follow - len(region)
         rows = self._display_rows(history, width)
         if sum(rows) <= room:
@@ -2713,7 +2872,7 @@ class ScreenPainter:
                 # bounded here against the window the session opened on.
                 preface = self._begin(composition, width, height, region0)
             if dirty:
-                self.journal.paint(composition)
+                self.journal.paint(composition, height)
                 self.journal_revision = revision
             pending = preface + "".join(staged)
             with self.paint_lock:
