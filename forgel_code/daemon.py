@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 import sdk
@@ -35,6 +36,7 @@ class Daemon:
         self.engine = engine
         self._connection: Optional[Any] = None
         self._client: Optional[Any] = None
+        self._connect_lock = threading.RLock()
 
     def label(self) -> str:
         """How the daemon is named in a failure."""
@@ -67,32 +69,34 @@ class Daemon:
         )
 
     def _connect(self) -> Any:
-        if self._client is not None:
-            return self._client
-        last: Optional[BaseException] = None
-        for attempt in range(CONNECT_ATTEMPTS):
-            try:
-                connection = sdk.connect()
-            except sdk.ConnectionFailure as exc:
-                last = exc
-                if attempt + 1 < CONNECT_ATTEMPTS and not _truthy(
-                    os.environ.get("FORGEL_CODE_NO_DAEMON")
-                ):
-                    # A local daemon that is not running is brought up through
-                    # the engine's own life-cycle operation and tried once more.
-                    self.engine.ensure_daemon()
-                    continue
-                raise self._unavailable(exc) from None
-            self._connection = connection
-            self._client = sdk.Client(connection)
-            return self._client
-        assert last is not None
-        raise self._unavailable(last)  # pragma: no cover - loop always raises
+        with self._connect_lock:
+            if self._client is not None:
+                return self._client
+            last: Optional[BaseException] = None
+            for attempt in range(CONNECT_ATTEMPTS):
+                try:
+                    connection = sdk.connect()
+                except sdk.ConnectionFailure as exc:
+                    last = exc
+                    if attempt + 1 < CONNECT_ATTEMPTS and not _truthy(
+                        os.environ.get("FORGEL_CODE_NO_DAEMON")
+                    ):
+                        # A local daemon that is not running is brought up through
+                        # the engine's own life-cycle operation and tried once more.
+                        self.engine.ensure_daemon()
+                        continue
+                    raise self._unavailable(exc) from None
+                self._connection = connection
+                self._client = sdk.Client(connection)
+                return self._client
+            assert last is not None
+            raise self._unavailable(last)  # pragma: no cover - loop always raises
 
     def _reset(self) -> None:
-        connection = self._connection
-        self._connection = None
-        self._client = None
+        with self._connect_lock:
+            connection = self._connection
+            self._connection = None
+            self._client = None
         if connection is not None:
             close = getattr(connection, "close", None)
             if callable(close):
@@ -102,8 +106,9 @@ class Daemon:
                     pass
 
     def _reconnect(self) -> Any:
-        self._reset()
-        return self._connect()
+        with self._connect_lock:
+            self._reset()
+            return self._connect()
 
     # -- failures -------------------------------------------------------
 
@@ -200,6 +205,11 @@ class Daemon:
                 raise self.connection_error(exc) from None
         assert last is not None
         raise self.connection_error(last)  # pragma: no cover
+
+    def work_events(self, project: Optional[str] = None) -> "sdk.WorkEventStream":
+        """Open the daemon's live work-event feed for one project or all."""
+        client = self._connect()
+        return client.work_events(project=project)
 
     def answer_input(self, request_id: str, data: str) -> Dict[str, Any]:
         """Deliver one piece of answer input to a running request."""

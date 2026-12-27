@@ -59,6 +59,7 @@ from .screen import (
 from .session import Session
 from .terminal import READ_TIMEOUT, Terminal
 from .transcript import Transcript
+from .work_feed import EVENT, FAILURE, RESET, SNAPSHOT, WorkFeed
 
 # What the session prints while it waits for the owner.
 PROMPT = "forgel> "
@@ -3359,6 +3360,197 @@ def question_input(question: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     return {"choice": 0 if options else -1, "checked": [], "text": "", "required": False}
 
 
+# -- live work state -------------------------------------------------------
+
+
+def _feed_release_stage(value: Any) -> Tuple[bool, Optional[str]]:
+    """The stage one release object names, if it carries one."""
+    if isinstance(value, dict):
+        for name in RELEASE_STAGE_KEYS:
+            if name in value:
+                raw = value.get(name)
+                text = str(raw).strip() if raw not in (None, "") else ""
+                return True, text or None
+    return False, None
+
+
+def feed_stage(payload: Any) -> Tuple[bool, Optional[str]]:
+    """The release stage a snapshot or event names, and whether it names one."""
+    if not isinstance(payload, dict):
+        return False, None
+    for name in RELEASE_STAGE_KEYS:
+        if name in payload:
+            raw = payload.get(name)
+            text = str(raw).strip() if raw not in (None, "") else ""
+            return True, text or None
+    if "release" in payload:
+        value = payload.get("release")
+        found, stage = _feed_release_stage(value)
+        if found:
+            return True, stage
+        if isinstance(value, str):
+            return True, value.strip() or None
+        return True, None
+    if "releases" in payload:
+        value = payload.get("releases")
+        if isinstance(value, dict):
+            found, stage = _feed_release_stage(value)
+            return True, stage if found else None
+        if isinstance(value, list):
+            stage: Optional[str] = None
+            for item in value:
+                found, named = _feed_release_stage(item)
+                if found and named:
+                    stage = named
+                elif isinstance(item, str) and item.strip():
+                    stage = item.strip()
+            return True, stage
+        return True, None
+    work = payload.get("work")
+    if isinstance(work, dict):
+        found, stage = feed_stage(work)
+        if found:
+            return True, stage
+    return False, None
+
+
+def feed_task_entries(payload: Any) -> Optional[List[Dict[str, Any]]]:
+    """The tasks a snapshot or event carries, or ``None`` when it carries none."""
+    if not isinstance(payload, dict):
+        return None
+    if "tasks" in payload:
+        value = payload.get("tasks")
+        if value is None:
+            return []
+        return task_entries({"tasks": value})
+    entries = task_entries(payload)
+    if entries:
+        return entries
+    work = payload.get("work")
+    if isinstance(work, list):
+        return task_entries({"tasks": work})
+    if isinstance(work, dict):
+        nested = task_entries(work)
+        if nested:
+            return nested
+        candidate: Any = work
+        if isinstance(work.get("task"), dict):
+            candidate = work["task"]
+        if isinstance(candidate, dict) and any(
+            name in candidate for name in ("id", "task_id", "state", "status", "title", "name")
+        ):
+            return [dict(candidate)]
+    raw = payload.get("task")
+    if isinstance(raw, dict):
+        return [dict(raw)]
+    return None
+
+
+def feed_project_name(payload: Any, key: str) -> str:
+    """The readable name of the project a snapshot or event concerns."""
+    if isinstance(payload, dict):
+        project = payload.get("project")
+        if isinstance(project, dict):
+            for name in ("name", "title", "id", "key"):
+                value = project.get(name)
+                if isinstance(value, str) and value.strip():
+                    return value.strip()
+        for name in ("name", "title"):
+            value = payload.get(name)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    return key
+
+
+def feed_active_task(payload: Any) -> Optional[Dict[str, Any]]:
+    """The active work a snapshot carries as a task-like object, if it carries one."""
+    if not isinstance(payload, dict):
+        return None
+    work = payload.get("work")
+    if isinstance(work, str) and work.strip():
+        return {"id": work.strip()}
+    if not isinstance(work, dict):
+        return None
+    candidate = work.get("task") if isinstance(work.get("task"), dict) else work
+    if not isinstance(candidate, dict):
+        return None
+    if any(
+        candidate.get(name) for name in ("id", "task_id", "title", "name")
+    ) or any(name in candidate for name in ("state", "status")):
+        return dict(candidate)
+    return None
+
+
+def feed_task_update(
+    current: Sequence[Dict[str, Any]], payload: Dict[str, Any]
+) -> List[Dict[str, Any]]:
+    """One task report applied to the tasks a project already has."""
+    raw = payload.get("task")
+    if isinstance(raw, dict):
+        entry = dict(raw)
+    elif isinstance(raw, str):
+        entry = {"id": raw}
+    else:
+        entry = {}
+        for name in (
+            "id",
+            "task_id",
+            "title",
+            "name",
+            "summary",
+            "state",
+            "status",
+            "phase",
+        ):
+            if payload.get(name) is not None:
+                entry[name] = payload[name]
+    for name in ("state", "status", "phase"):
+        if name not in entry and payload.get(name) is not None:
+            entry[name] = payload[name]
+    entry = {name: value for name, value in entry.items() if value is not None}
+    if not any(entry.get(name) for name in ("id", "task_id", "title", "name")):
+        return list(current)
+    updated = [dict(item) for item in current]
+    key = task_key(entry)
+    for index, existing in enumerate(updated):
+        if task_key(existing) == key:
+            merged = dict(existing)
+            merged.update(entry)
+            updated[index] = merged
+            return updated
+    updated.append(entry)
+    return updated
+
+
+def feed_event_tasks(
+    current: Sequence[Dict[str, Any]], payload: Dict[str, Any]
+) -> List[Dict[str, Any]]:
+    """The tasks an event leaves a project with, from what it names."""
+    if "tasks" in payload:
+        value = payload.get("tasks")
+        return task_entries({"tasks": value}) if value is not None else []
+    if "task" in payload:
+        return feed_task_update(current, payload)
+    if any(name in payload for name in ("id", "task_id")) and any(
+        name in payload for name in ("state", "status", "phase", "title", "name")
+    ):
+        return feed_task_update(current, payload)
+    work = payload.get("work")
+    if work is not None:
+        if isinstance(work, list):
+            return task_entries({"tasks": work})
+        if isinstance(work, dict):
+            nested = task_entries(work)
+            if nested:
+                return nested
+            if any(
+                name in work
+                for name in ("id", "task_id", "state", "status", "title", "name")
+            ):
+                return feed_task_update(current, {"task": work})
+    return list(current)
+
+
 # The owner a question reported to the session takes when the caller names none:
 # the request running at that moment, which is the one that asked it.
 _OWNER = object()
@@ -3444,6 +3636,11 @@ class InteractiveSession:
         # when the work ends, and they are cleared when the next work starts.
         self.running_task: Optional[str] = None
         self.work_outcome: Optional[str] = None
+        # The live work-event subscription and the state it last reported, per
+        # project, as a snapshot established it and later events moved it.
+        self.work_feed: Optional[WorkFeed] = None
+        self.feed_projects: Dict[str, Dict[str, Any]] = {}
+        self.feed_failure: Optional[str] = None
         # Whether a request is in flight and the concrete action the engine
         # reported for it last. While a request runs the indicator stays on the
         # screen; it is removed as soon as the turn ends.
@@ -3899,6 +4096,13 @@ class InteractiveSession:
             )
             return
         self.decided = True
+        if (
+            runner is not None
+            and runner.finished
+            and not self.runner_waits(runner)
+            and self.pending_proposal() is None
+        ):
+            runner.end_input()
         self.mark_decision(pending, "accept" if accepted else "reject")
         self.notice(
             _message(
@@ -4407,6 +4611,13 @@ class InteractiveSession:
             self.notice(_message("question_undelivered", self.lang), masked=False)
             return
         self.drop_question(question)
+        if (
+            runner is not None
+            and runner.finished
+            and not self.runner_waits(runner)
+            and self.pending_proposal() is None
+        ):
+            runner.end_input()
         with self.question_lock:
             # The question is never asked again, even when the engine reports it
             # once more: the key names it by its own words and answers as well.
@@ -5416,6 +5627,197 @@ class InteractiveSession:
         self.show_section()
         self.paint()
 
+    # -- live work-event feed -------------------------------------------
+
+    def start_work_feed(self, restart: bool = False) -> None:
+        """Open the daemon's live work-event subscription for this session."""
+        if self.stopped or not self.engine_ready:
+            return
+        feed = self.work_feed
+        if (
+            not restart
+            and feed is not None
+            and feed.running()
+            and feed.project == self.project
+        ):
+            return
+        self.stop_work_feed()
+        self.feed_projects = {}
+        self.feed_failure = None
+        feed = WorkFeed(self.daemon, self.project)
+        self.work_feed = feed
+        feed.start()
+
+    def stop_work_feed(self) -> None:
+        """End the feed subscription and release it."""
+        feed = self.work_feed
+        self.work_feed = None
+        if feed is None:
+            return
+        feed.stop()
+        feed.join(1.0)
+
+    def drain_work_feed(self) -> bool:
+        """Apply the live work items the daemon delivered since the last drain."""
+        feed = self.work_feed
+        if feed is None:
+            return False
+        items = feed.drain()
+        if not items:
+            return False
+        changed = False
+        failure: Optional[EngineError] = None
+        with self.state_lock:
+            for kind, payload in items:
+                if kind == RESET:
+                    # A fresh subscription starts from its own snapshot.
+                    self.feed_projects = {}
+                elif kind == SNAPSHOT and isinstance(payload, dict):
+                    if self.apply_feed_snapshot(payload):
+                        changed = True
+                elif kind == EVENT and isinstance(payload, dict):
+                    if self.apply_feed_event(payload):
+                        changed = True
+                elif kind == FAILURE and isinstance(payload, EngineError):
+                    failure = payload
+            if failure is not None:
+                self.report_feed_failure(failure)
+            if changed:
+                self.sync_work()
+                self.paint()
+        return changed
+
+    def report_feed_failure(self, exc: EngineError) -> None:
+        """State a work-event feed failure once per distinct failure."""
+        message = redact(exc.message)
+        if message == self.feed_failure:
+            return
+        self.feed_failure = message
+        self.show_failure(exc)
+
+    def apply_feed_snapshot(self, payload: Dict[str, Any]) -> bool:
+        """Take one project's snapshot as its current state, without an activity."""
+        key = project_key(payload) or str(payload.get("project") or "")
+        if not key:
+            key = self.project or ""
+        if self.project and key and key.lower() != self.project.lower():
+            return False
+        tasks = feed_task_entries(payload)
+        if tasks is None:
+            tasks = []
+        active = feed_active_task(payload)
+        if active is not None:
+            tasks = feed_task_update(tasks, {"task": active})
+        _present, stage = feed_stage(payload)
+        name = feed_project_name(payload, "")
+        if not name:
+            existing = self.feed_projects.get(key)
+            if existing and existing.get("name"):
+                name = str(existing["name"])
+        if not name:
+            for project_name, label, _entries, _stage in self.project_work:
+                if project_name == key:
+                    name = label
+                    break
+        self.feed_projects[key] = {
+            "tasks": tasks,
+            "stage": stage,
+            "name": name or key,
+        }
+        return self.apply_feed_display(key, snapshot=True)
+
+    def apply_feed_event(self, payload: Dict[str, Any]) -> bool:
+        """Apply one work event to the state of the project it belongs to."""
+        key = project_key(payload) or str(payload.get("project") or "")
+        if not key:
+            if self.project:
+                key = self.project
+            elif len(self.feed_projects) == 1:
+                key = next(iter(self.feed_projects))
+            else:
+                key = ""
+        if self.project and key and key.lower() != self.project.lower():
+            return False
+        state = self.feed_projects.get(key)
+        if state is None:
+            state = {"tasks": [], "stage": None, "name": key}
+            self.feed_projects[key] = state
+        tasks = feed_event_tasks(state.get("tasks") or [], payload)
+        state["tasks"] = tasks
+        present, stage = feed_stage(payload)
+        if present:
+            state["stage"] = stage
+        name = feed_project_name(payload, "")
+        if name:
+            state["name"] = name
+        return self.apply_feed_display(key, snapshot=False)
+
+    def apply_feed_display(self, key: str, snapshot: bool = False) -> bool:
+        """Show the work state the feed last reported."""
+        if self.project:
+            state = self.feed_projects.get(self.project)
+            if state is None:
+                for name, candidate in self.feed_projects.items():
+                    if name.lower() == self.project.lower():
+                        state = candidate
+                        break
+            if state is None:
+                return False
+            tasks = list(state.get("tasks") or [])
+            stage = state.get("stage")
+            self.work_entries = tasks
+            self.release_stage = stage
+            self.project_stages[self.project] = stage
+            if snapshot:
+                # A snapshot is the current state, never a reported transition.
+                self.observe_tasks(tasks, self.project)
+                self.observe_stage(stage, self.project)
+            else:
+                activity = self.observe_tasks(tasks, self.project)
+                stage_entry = self.observe_stage(stage, self.project)
+                if stage_entry:
+                    activity.append(stage_entry)
+                self.report_activity(activity)
+            working = next(
+                (
+                    entry
+                    for entry in tasks
+                    if task_state(entry) in TASK_WORKING_STATES
+                ),
+                None,
+            )
+            if working is not None:
+                self.running_task = task_name(working)
+                self.work_outcome = None
+            elif self.work_outcome is None:
+                self.running_task = None
+            return self.update_section()
+        projects: List[Tuple[str, str, List[Dict[str, Any]], Optional[str]]] = []
+        work: List[Dict[str, Any]] = []
+        for name, state in self.feed_projects.items():
+            tasks = list(state.get("tasks") or [])
+            projects.append(
+                (name, state.get("name") or name, tasks, state.get("stage"))
+            )
+            work.extend(tasks)
+        self.project_work = projects
+        self.work_entries = work
+        self.release_stage = None
+        state = self.feed_projects.get(key)
+        if state is not None:
+            tasks = list(state.get("tasks") or [])
+            stage = state.get("stage")
+            if snapshot:
+                self.observe_tasks(tasks, key)
+                self.observe_stage(stage, key)
+            else:
+                activity = self.observe_tasks(tasks, key)
+                stage_entry = self.observe_stage(stage, key)
+                if stage_entry:
+                    activity.append(stage_entry)
+                self.report_activity(activity)
+        return self.update_section()
+
     def state_snapshot(
         self, quiet: bool = False
     ) -> Optional[Tuple[List[str], List[str], List[str]]]:
@@ -5599,12 +6001,14 @@ class InteractiveSession:
         self.show_daemon_messages()
         self.paint()
 
-    def read_reported_beside_input(self) -> None:
+    def read_reported_beside_input(self, force: bool = False) -> None:
         """Read what the engine reports while the owner waits, beside the input.
 
         The read happens in the background and at most once per interval, so no
         keystroke is held back by it and a read still running is never
-        overlapped. A request of the owner's own carries its own state.
+        overlapped. A request of the owner's own carries its own state. A work
+        change the live feed delivered asks for the daemon's own report at once,
+        so the report beside the work rows never lags behind them.
         """
         if self.stopped or not self.engine_ready:
             return
@@ -5614,7 +6018,7 @@ class InteractiveSession:
         if thread is not None and thread.is_alive():
             return
         now = time.monotonic()
-        if now - self.state_read_at < IDLE_STATE_INTERVAL:
+        if not force and now - self.state_read_at < IDLE_STATE_INTERVAL:
             return
         self.state_read_at = now
         thread = threading.Thread(target=self._read_reported_once, daemon=True)
@@ -5900,6 +6304,7 @@ class InteractiveSession:
         sent, so the change is never applied, and the request waiting for that
         answer is stopped instead of holding the session open.
         """
+        self.stop_work_feed()
         deadline = time.monotonic() + timeout
         while True:
             if self.pending_questions():
@@ -5942,6 +6347,7 @@ class InteractiveSession:
         """Read one agent answer event by event, until it ends."""
         if not self.confirm_engine():
             return None
+        self.start_work_feed()
         operation, params = commands.request("say", self.project, text=text)
         runner = stream.Runner(
             self.daemon,
@@ -5954,24 +6360,24 @@ class InteractiveSession:
         self.worker = runner
         # A question this request asked keeps it alive: the engine may have
         # printed its answer and still be listening for the owner's decision.
-        runner.waiting_for_answer = lambda: self.runner_waits(runner)
+        runner.waiting_for_answer = (
+            lambda: self.runner_waits(runner)
+            or self.pending_proposal() is not None
+        )
         if self.interrupt_pending:
             self.interrupt_pending = False
             runner.interrupt()
         self.sync_work()
         self.paint()
         runner.start()
-        # The work is followed while it runs, so the section names what is
-        # being worked on and the stage the release reached as they move. The
-        # read happens in this thread, between waiting for what the engine
-        # reports, so no second reader ever races the request. The first read
-        # waits a slice so the request's own command reaches the engine before
-        # any read made for its progress.
+        # The live work-event feed is applied while the answer runs, so the
+        # section names the task being worked on and the stage the release
+        # reached as the daemon reports them, and the typed input is never held
+        # back by a second read of the work.
         while runner.running():
             runner.join(LIVE_STATE_INTERVAL)
-            if not runner.running():
-                break
-            self.follow_work()
+            self.drain_work_feed()
+        self.drain_work_feed()
         runner.join()
         return self.result
 
@@ -6107,6 +6513,8 @@ class InteractiveSession:
         self.composition.set_task_view(None)
         self.forget_daemon_messages()
         self.sync_work()
+        if self.work_feed is not None:
+            self.start_work_feed(restart=True)
         self.notice(self.project_line())
 
     def clear_project(self) -> None:
@@ -6135,6 +6543,8 @@ class InteractiveSession:
         self.composition.set_task_view(None)
         self.forget_daemon_messages()
         self.sync_work()
+        if self.work_feed is not None:
+            self.start_work_feed(restart=True)
         self.notice(self.project_line())
 
     def forward_command(self, name: str) -> bool:
@@ -6453,6 +6863,7 @@ class InteractiveSession:
         # state is not read while it is unconfirmed.
         if self.engine_ready:
             self.engine.ensure_daemon()
+            self.start_work_feed()
         if not self.terminal.is_tty():
             self._log_write(PROMPT)
         # The one read that opens the session happens beside the input and is
@@ -6475,10 +6886,17 @@ class InteractiveSession:
                     # what it was already given. Nothing is written twice.
                     last_size = size
                     self.paint()
-                # Nothing was typed: read what the engine reports with no
-                # request of the owner's own, so a question and a daemon
-                # message reach the screen as they arrive.
-                self.read_reported_beside_input()
+                # Nothing was typed: apply the live work the daemon delivered
+                # and read what the engine reports with no request of the
+                # owner's own, so a question and a daemon message reach the
+                # screen as they arrive. A running request applies the feed
+                # on its own thread, so the owner's keys are never held back.
+                changed = False
+                if not self.active and (
+                    self.worker is None or not self.worker.running()
+                ):
+                    changed = self.drain_work_feed()
+                self.read_reported_beside_input(force=changed)
         except KeyboardInterrupt:  # pragma: no cover - interactive convenience
             pass
         finally:

@@ -23,7 +23,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import unquote
+from urllib.parse import parse_qs, unquote, urlsplit
 
 API_VERSION = 1
 LOCAL_CREDENTIAL = "local-daemon-test-credential"
@@ -108,11 +108,13 @@ class _Request:
         *,
         answerable: bool = False,
         env: Optional[Dict[str, str]] = None,
+        api_version: int = API_VERSION,
     ) -> None:
         self.name = name
         self.request_id = request_id
         self.params = params
         self.answerable = answerable
+        self.api_version = api_version
         # The fixture environment of the daemon instance serving this request,
         # never the process environment another test may have changed.
         self.env: Dict[str, str] = env if env is not None else {}
@@ -123,7 +125,7 @@ class _Request:
 
     def send_frame(self, payload: Dict[str, Any]) -> None:
         payload = dict(payload)
-        payload.setdefault("api_version", API_VERSION)
+        payload.setdefault("api_version", self.api_version)
         assert self.reply is not None
         self.reply.send(payload)
 
@@ -168,6 +170,49 @@ class _Request:
                 return self.inputs.get(timeout=0.05)
             except queue.Empty:
                 continue
+
+
+class _CaptureRequest:
+    """Collect the result a fixture handler gives without touching the network."""
+
+    def __init__(self, name: str, params: Dict[str, Any], env: Dict[str, str]) -> None:
+        self.name = name
+        self.params = dict(params)
+        self.env = dict(env)
+        self.result_payload: Optional[Dict[str, Any]] = None
+        self.error_payload: Optional[Dict[str, Any]] = None
+        self.interrupted = threading.Event()
+
+    def result(self, result: Dict[str, Any]) -> None:
+        payload = dict(result)
+        self.result_payload = payload
+
+    def error(self, code: str, message: str, **details: Any) -> None:
+        error: Dict[str, Any] = {"code": code, "message": message}
+        error.update(details)
+        self.error_payload = error
+
+    def send_frame(self, payload: Dict[str, Any]) -> None:
+        return
+
+
+def _event_env(env: Dict[str, str]) -> Dict[str, str]:
+    """The fixture environment without side-effect markers and request logs."""
+    markers = (
+        "LOG",
+        "_OPEN",
+        "_BUSY",
+        "_SLOW",
+        "_STALL",
+        "_REFUSE",
+        "_RELEASE",
+        "_FAIL",
+    )
+    return {
+        key: value
+        for key, value in env.items()
+        if not any(marker in key.upper() for marker in markers)
+    }
 
 
 def _record(path: Optional[str], payload: Any) -> None:
@@ -1604,6 +1649,10 @@ class DaemonServer:
         self.requests: List[Dict[str, Any]] = []
         self._active: Dict[str, _Request] = {}
         self._lock = threading.Lock()
+        self._event_connections: set = set()
+        self.input_ends: List[str] = []
+        self.api_version = API_VERSION
+        self.event_subscriptions: List[Optional[str]] = []
         self._stop = threading.Event()
         self._listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -1638,7 +1687,263 @@ class DaemonServer:
             self._listener.close()
         except OSError:
             pass
+        self.drop_event_connections()
         self._thread.join(2.0)
+
+    def drop_event_connections(self) -> None:
+        """Close the open work-event subscriptions, as a lost connection does."""
+        with self._lock:
+            connections = list(self._event_connections)
+        for connection in connections:
+            try:
+                connection.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
+                connection.close()
+            except OSError:
+                pass
+
+    # -- work-event feed -------------------------------------------------
+
+    def _capture_operation(
+        self, name: str, params: Dict[str, Any]
+    ) -> Optional[Dict[str, Any]]:
+        """Ask the fixture for one operation's answer without any side effect."""
+        request = _CaptureRequest(name, params, _event_env(self.env))
+        handled = False
+        try:
+            if self.handler is not None:
+                handled = bool(self.handler(request))
+            if not handled:
+                handled = bool(_env_handler(request))
+            if not handled:
+                _stub_handler(request)
+        except Exception:
+            return None
+        if request.result_payload is not None:
+            return request.result_payload
+        return None
+
+    def _event_projects(self) -> Dict[str, str]:
+        """The keys and readable names of every project the daemon holds."""
+        payload = self._capture_operation("projects", {})
+        found: Dict[str, str] = {}
+        if not isinstance(payload, dict):
+            return found
+        entries = payload.get("projects")
+        if not isinstance(entries, list):
+            return found
+        for entry in entries:
+            if isinstance(entry, dict):
+                key = entry.get("id") or entry.get("key") or entry.get("name")
+                name = entry.get("name") or entry.get("title") or key
+            elif isinstance(entry, str):
+                key = entry.strip()
+                name = key
+            else:
+                continue
+            if isinstance(key, str) and key.strip():
+                found[key.strip()] = str(name or key).strip() or key.strip()
+        return found
+
+    def _event_snapshot(
+        self, key: str, params_key: str, name: str
+    ) -> Optional[Dict[str, Any]]:
+        """One project's snapshot from the fixture state it answers with."""
+        params = {"project": params_key} if params_key else {}
+        tasks_payload = self._capture_operation("tasks", params)
+        status_payload = self._capture_operation("status", params)
+        if tasks_payload is None or status_payload is None:
+            return None
+        raw_tasks = tasks_payload.get("tasks")
+        tasks = list(raw_tasks) if isinstance(raw_tasks, list) else []
+        release = status_payload.get("release")
+        releases: List[Any] = []
+        if isinstance(release, dict):
+            releases = [release]
+        elif isinstance(release, list):
+            releases = [item for item in release if isinstance(item, dict)]
+        stage = ""
+        for item in releases:
+            value = item.get("stage") or item.get("step")
+            if value:
+                stage = str(value)
+        work = next(
+            (
+                entry
+                for entry in tasks
+                if isinstance(entry, dict)
+                and str(entry.get("state") or entry.get("status") or "").lower()
+                in ("running", "working", "active", "in_progress")
+            ),
+            None,
+        )
+        return {
+            "project": key,
+            "name": name,
+            "work": work,
+            "tasks": tasks,
+            "releases": releases,
+            "stage": stage,
+        }
+
+    def _event_snapshots(
+        self, project: Optional[str]
+    ) -> Tuple[List[Dict[str, Any]], Dict[str, str]]:
+        names = self._event_projects()
+        if project is not None:
+            keys = [project]
+            names.setdefault(project, project)
+        elif names:
+            keys = list(names.keys())
+        else:
+            keys = ["local"]
+            names["local"] = "local"
+        snapshots: List[Dict[str, Any]] = []
+        for key in keys:
+            params_key = key if project is not None or names.keys() - {"local"} else ""
+            snapshot = self._event_snapshot(key, params_key, names.get(key, key))
+            if snapshot is not None:
+                snapshots.append(snapshot)
+        return snapshots, names
+
+    def _write_event_frame(
+        self, connection: socket.socket, payload: Dict[str, Any]
+    ) -> None:
+        data = _json_bytes(payload) + b"\n"
+        connection.sendall(("%X\r\n" % len(data)).encode("ascii") + data + b"\r\n")
+
+    def _event_stream(self, connection: socket.socket, target: str) -> None:
+        query = parse_qs(urlsplit(target).query)
+        project_values = query.get("project") or []
+        project = project_values[0] if project_values and project_values[0] else None
+        with self._lock:
+            self._event_connections.add(connection)
+            self.event_subscriptions.append(project)
+        try:
+            connection.settimeout(None)
+            connection.sendall(_http_headers(200, "application/x-ndjson", None))
+            self._write_event_frame(
+                connection,
+                {
+                    "api_version": self.api_version,
+                    "type": "subscribed",
+                    "ok": True,
+                    "project": project,
+                },
+            )
+            previous: Dict[str, Dict[str, Any]] = {}
+            snapshots, _names = self._event_snapshots(project)
+            for snapshot in snapshots:
+                frame = dict(snapshot)
+                frame.update(
+                    {
+                        "api_version": self.api_version,
+                        "type": "event",
+                        "event": "snapshot",
+                    }
+                )
+                self._write_event_frame(connection, frame)
+                previous[snapshot["project"]] = {
+                    "tasks": snapshot.get("tasks") or [],
+                    "stage": snapshot.get("stage") or "",
+                    "releases": snapshot.get("releases") or [],
+                }
+            while not self._stop.is_set():
+                time.sleep(0.05)
+                current, _names = self._event_snapshots(project)
+                for snapshot in current:
+                    key = snapshot["project"]
+                    if key not in previous:
+                        frame = dict(snapshot)
+                        frame.update(
+                            {
+                                "api_version": self.api_version,
+                                "type": "event",
+                                "event": "snapshot",
+                            }
+                        )
+                        self._write_event_frame(connection, frame)
+                        previous[key] = {
+                            "tasks": snapshot.get("tasks") or [],
+                            "stage": snapshot.get("stage") or "",
+                            "releases": snapshot.get("releases") or [],
+                        }
+                        continue
+                    old = previous[key]
+                    tasks = snapshot.get("tasks") or []
+                    stage = snapshot.get("stage") or ""
+                    releases = snapshot.get("releases") or []
+                    if tasks != old.get("tasks"):
+                        before: Dict[str, Any] = {}
+                        for entry in old.get("tasks") or []:
+                            if isinstance(entry, dict):
+                                identity = (
+                                    entry.get("id")
+                                    or entry.get("task_id")
+                                    or entry.get("title")
+                                    or entry.get("name")
+                                    or ""
+                                )
+                                before[str(identity)] = entry
+                        after: Dict[str, Any] = {}
+                        for entry in tasks:
+                            if not isinstance(entry, dict):
+                                continue
+                            identity = (
+                                entry.get("id")
+                                or entry.get("task_id")
+                                or entry.get("title")
+                                or entry.get("name")
+                                or ""
+                            )
+                            after[str(identity)] = entry
+                            if before.get(str(identity)) != entry:
+                                self._write_event_frame(
+                                    connection,
+                                    {
+                                        "api_version": self.api_version,
+                                        "type": "event",
+                                        "event": "task_changed",
+                                        "project": key,
+                                        "task": entry,
+                                    },
+                                )
+                        if set(before) - set(after):
+                            self._write_event_frame(
+                                connection,
+                                {
+                                    "api_version": self.api_version,
+                                    "type": "event",
+                                    "event": "tasks_updated",
+                                    "project": key,
+                                    "tasks": tasks,
+                                },
+                            )
+                    if stage != old.get("stage"):
+                        release = releases[0] if releases else {}
+                        self._write_event_frame(
+                            connection,
+                            {
+                                "api_version": self.api_version,
+                                "type": "event",
+                                "event": "release_stage_changed",
+                                "project": key,
+                                "stage": stage,
+                                "release": release,
+                            },
+                        )
+                    previous[key] = {
+                        "tasks": tasks,
+                        "stage": stage,
+                        "releases": releases,
+                    }
+        except (OSError, socket.timeout):
+            pass
+        finally:
+            with self._lock:
+                self._event_connections.discard(connection)
 
     def _serve(self) -> None:
         while not self._stop.is_set():
@@ -1701,12 +2006,15 @@ class DaemonServer:
         payload: Dict[str, Any],
     ) -> None:
         path = target.split("?", 1)[0]
+        if path == "/v1/events":
+            self._event_stream(connection, target)
+            return
         if path == "/v1/handshake":
             _send_json(
                 connection,
                 200,
                 {
-                    "api_version": API_VERSION,
+                    "api_version": self.api_version,
                     "type": "daemon",
                     "ok": True,
                     "instance": _home_instance(self.home),
@@ -1736,6 +2044,7 @@ class DaemonServer:
                 params,
                 answerable=answerable or isinstance(context, dict),
                 env=self.env,
+                api_version=self.api_version,
             )
             streamed = isinstance(context, dict)
             request.reply = _Reply(connection, streamed=streamed)
@@ -1774,7 +2083,7 @@ class DaemonServer:
             connection,
             404,
             {
-                "api_version": API_VERSION,
+                "api_version": self.api_version,
                 "type": "error",
                 "ok": False,
                 "error": {"code": "unsupported_operation", "message": "not found"},
@@ -1784,6 +2093,10 @@ class DaemonServer:
     def _deliver_input(
         self, connection: socket.socket, request_id: str, payload: Dict[str, Any]
     ) -> None:
+        kind = payload.get("type")
+        if kind == "stdin_eof":
+            with self._lock:
+                self.input_ends.append(request_id)
         with self._lock:
             request = self._active.get(request_id)
         if request is None:
@@ -1791,7 +2104,7 @@ class DaemonServer:
                 connection,
                 200,
                 {
-                    "api_version": API_VERSION,
+                    "api_version": self.api_version,
                     "type": "error",
                     "ok": False,
                     "error": {
@@ -1811,7 +2124,7 @@ class DaemonServer:
                 connection,
                 200,
                 {
-                    "api_version": API_VERSION,
+                    "api_version": self.api_version,
                     "type": "error",
                     "ok": False,
                     "error": {
@@ -1825,7 +2138,7 @@ class DaemonServer:
             connection,
             200,
             {
-                "api_version": API_VERSION,
+                "api_version": self.api_version,
                 "type": "input",
                 "ok": True,
                 "text": "input accepted",

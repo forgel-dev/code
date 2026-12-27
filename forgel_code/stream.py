@@ -627,6 +627,7 @@ class Runner:
         self.timed_out = False
         self.started = False
         self.finished = False
+        self.input_ended = False
         self.streamed_text = False
         self.payload: Optional[Dict[str, Any]] = None
         self.lock = threading.Lock()
@@ -670,6 +671,23 @@ class Runner:
                 stream.close()
             except Exception:  # pragma: no cover - already closed
                 pass
+        self.end_input()
+
+    def end_input(self) -> None:
+        """State that no more answer input follows for this request."""
+        if self.input_ended:
+            return
+        request_id = self.request_id
+        if not request_id:
+            return
+        self.input_ended = True
+        end = getattr(self.daemon, "end_answer_input", None)
+        if not callable(end):
+            return
+        try:
+            end(request_id)
+        except Exception:  # pragma: no cover - the request may already be over
+            pass
 
     def waits_for_answer(self) -> bool:
         """Whether a question this request asked still waits for the owner."""
@@ -690,6 +708,8 @@ class Runner:
             self.daemon.answer_input(request_id, line)
         except Exception:  # a refusal leaves the decision undelivered
             return False
+        if self.finished and not self.waits_for_answer():
+            self.end_input()
         return True
 
     # -- reading --------------------------------------------------------
@@ -785,6 +805,8 @@ class Runner:
                 fields=fields,
                 interrupted=interrupted or self.interrupted,
             )
+            if not self.waits_for_answer():
+                self.end_input()
 
     # -- ending ---------------------------------------------------------
 
