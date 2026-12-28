@@ -1279,10 +1279,16 @@ MESSAGES = {
         "es": "proyecto: %s",
     },
     "block_no_project": {
-        "en": "no project selected",
-        "ru": "проект не выбран",
-        "fr": "aucun projet sélectionné",
-        "es": "ningún proyecto seleccionado",
+        "en": "none (no project is set)",
+        "ru": "нет (проект не задан)",
+        "fr": "aucun (aucun projet n'est défini)",
+        "es": "ninguno (no hay ningún proyecto definido)",
+    },
+    "block_no_project_note": {
+        "en": "no project is set",
+        "ru": "проект не задан",
+        "fr": "aucun projet n'est défini",
+        "es": "no hay ningún proyecto definido",
     },
     "block_project_unknown": {
         "en": "the active project could not be determined",
@@ -3401,12 +3407,24 @@ def work_block(
     session with no project says so instead of naming another project's work.
     """
     if not project:
+        # Both lines open with their own label — the project on the first line,
+        # the task on the second — so the block reads the same way whether a
+        # project is set or not, and each line states plainly that no project
+        # is set.
         wording = _message(
             "block_project_unknown" if unknown else "block_no_project", lang
         )
+        note = _message(
+            "block_project_unknown" if unknown else "block_no_project_note", lang
+        )
         return [
-            SECTION_SEPARATOR.join([wording, _message("block_no_release", lang)]),
-            SECTION_SEPARATOR.join([wording, _message("block_no_task", lang)]),
+            SECTION_SEPARATOR.join(
+                [
+                    _message("block_project", lang) % wording,
+                    _message("block_no_release", lang),
+                ]
+            ),
+            SECTION_SEPARATOR.join([_message("block_no_task", lang), note]),
         ]
     parts: List[str] = []
     if release:

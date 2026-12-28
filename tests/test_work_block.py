@@ -154,8 +154,13 @@ class BlockShapeTest(unittest.TestCase):
             task={"id": "t-1", "state": "running", "title": "another task"},
         )
         self.assertEqual(len(rows), 2, rows)
+        # Both rows keep their own label, so the block reads the same way with
+        # no project set as with one, and each row states plainly that no
+        # project is set.
+        self.assertTrue(rows[0].startswith("project: "), rows[0])
+        self.assertTrue(rows[1].startswith("no task"), rows[1])
         for row in rows:
-            self.assertIn("no project selected", row)
+            self.assertIn("no project is set", row)
             self.assertNotIn("acme", row)
             self.assertNotIn("0.16.0", row)
             self.assertNotIn("coding", row)
@@ -163,6 +168,9 @@ class BlockShapeTest(unittest.TestCase):
 
     def test_a_project_that_could_not_be_determined_is_stated_as_such(self) -> None:
         rows = interactive.work_block("", "en", unknown=True)
+        self.assertEqual(len(rows), 2, rows)
+        self.assertTrue(rows[0].startswith("project: "), rows[0])
+        self.assertTrue(rows[1].startswith("no task"), rows[1])
         for row in rows:
             self.assertIn("the active project could not be determined", row)
 
@@ -485,8 +493,10 @@ class LiveBlockTest(SectionCase):
         )
         rows = self.block_rows()
         self.assertEqual(len(rows), screen.BLOCK_ROWS, rows)
+        self.assertTrue(rows[0].startswith("project: "), rows[0])
+        self.assertTrue(rows[1].startswith("no task"), rows[1])
         for row in rows:
-            self.assertIn("no project selected", row)
+            self.assertIn("no project is set", row)
             self.assertNotIn("acme", row)
             self.assertNotIn("coding", row)
             self.assertNotIn("t-1", row)
