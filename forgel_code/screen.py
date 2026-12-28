@@ -2253,7 +2253,7 @@ class LogPainter:
             ):
                 # A held entry from an earlier block stands ahead of this one,
                 # so it is written first, in the order it happened.
-                self._flush_pending(composition)
+                self._flush_pending(composition, when_blocked=True)
             if block.role == "agent" and block.items and not self.titled:
                 self._flush_open()
                 self.titled = True
@@ -2443,47 +2443,66 @@ class LogPainter:
             for line in composition.item_lines(item, self.width, self.height):
                 self.write(line + "\n")
 
-    def _flush_pending(self, composition: "Composition") -> None:
-        """Write every held entry before a later one takes its place behind it.
+    def _pending_settled(self, block: Block, item: Item) -> bool:
+        """Whether a held entry is written as it stands on its own turn.
 
-        A started action whose outcome is not known yet holds its place only
-        while nothing follows it: an entry reported after it is written in its
-        order, so a slow or never-finished action never holds back the entries
-        that came after it.
+        A started action of an answer still being written waits for the report
+        that settles it. A started action whose own answer has ended is written
+        as it stands, so it is never lost; every entry that is not a started
+        action is written once its turn comes.
+        """
+        if item.kind != ACTION or item.data.get("outcome") != ACTION_STARTED:
+            return True
+        return block.role == "agent" and block.state != LIVE
+
+    def _pending_movable(self, block: Block, item: Item) -> bool:
+        """Whether a held entry may be written before a later entry behind it.
+
+        An action of a block that has ended is written as it stands, so a slow
+        or never-finished action does not hold later entries back. An action of
+        an answer still being written keeps its place until its outcome is
+        known, and the entries reported later keep their order behind it.
+        """
+        if self._pending_settled(block, item):
+            return True
+        return block.state != LIVE
+
+    def _flush_pending(
+        self, composition: "Composition", when_blocked: bool = False
+    ) -> None:
+        """Write the held entries whose turn came, in the order they happened.
+
+        A settled entry is written once its turn comes, and a started action
+        of an ended block is written as it stands when a later entry waits
+        behind it. A started action of an answer still being written is never
+        written before its outcome is known, and what was reported after it
+        waits behind it in the order it happened.
         """
         if not self.pending:
             return
-        items, self.pending = self.pending, []
-        self._write_pending(composition, items)
+        allowed = self._pending_movable if when_blocked else self._pending_settled
+        released: list = []
+        for block, item in self.pending:
+            if not allowed(block, item):
+                break
+            released.append((block, item))
+        if not released:
+            return
+        self.pending = self.pending[len(released):]
+        self._write_pending(composition, released)
 
     def _settle_pending(self, composition: "Composition") -> None:
-        """Write the entries held while an earlier action was being carried out.
+        """Write the held entries once no row is still growing.
 
-        A started action is written once its outcome is known, and a later
-        status entry waits behind it so the journal keeps the order in which
-        the entries happened. Entries are written in that order as soon as
-        everything ahead of them has settled. A started action whose live
-        entry has ended is written as it stands, so it is never lost.
+        A started action is written once its outcome is known, and the entries
+        reported after it wait behind it so the journal keeps the order in
+        which they happened. A line still growing keeps its row open; the held
+        entries join the journal after it.
         """
         if self.tail or self.open_text or self.row_text:
             # A line is still growing; the entry joins the journal after it.
             return
-        written = 0
-        for block, item in self.pending:
-            if (
-                item.kind == ACTION
-                and item.data.get("outcome") == ACTION_STARTED
-                and not (block.role == "agent" and block.state != LIVE)
-            ):
-                # A started action is written once its outcome is known, in
-                # whichever entry it was reported, so an action observed while
-                # the owner waits is shown with its final state and result.
-                break
-            for line in composition.item_lines(item, self.width, self.height):
-                self.write(line + "\n")
-            written += 1
-        if written:
-            self.pending = self.pending[written:]
+        self._flush_pending(composition)
 
     def _block(self, block: Block, composition: "Composition") -> None:
         if block.role == "owner":
@@ -2497,18 +2516,22 @@ class LogPainter:
             item = block.items[self.item]
             if item.kind == ACTION and item.data.get("outcome") == ACTION_STARTED:
                 # The entry is written once its outcome is known; what comes
-                # after it is shown as it arrives, so the answer never waits
-                # for an action that has not reported an outcome yet. A later
-                # entry releases an earlier started action so nothing behind
-                # it is ever held back.
-                if self.pending:
-                    self._flush_pending(composition)
+                # after it keeps its order behind it.
                 if (block, item) not in self.pending:
                     self.pending.append((block, item))
                 self.item += 1
                 continue
             if self.pending and item.kind != TEXT:
-                self._flush_pending(composition)
+                # A held entry stands ahead of this one. What can be written is
+                # written first; this entry waits behind an action whose
+                # outcome is not known yet instead of forcing it out early.
+                if not self.row_text and not self.open_text and not self.tail:
+                    self._flush_pending(composition, when_blocked=True)
+                if self.pending:
+                    if (block, item) not in self.pending:
+                        self.pending.append((block, item))
+                    self.item += 1
+                    continue
             live = (
                 block.state == LIVE
                 and self.item == len(block.items) - 1

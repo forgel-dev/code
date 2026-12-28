@@ -25,7 +25,7 @@ import sys  # noqa: E402
 
 sys.path.insert(0, str(ROOT))
 
-from forgel_code import interactive, screen  # noqa: E402
+from forgel_code import interactive, screen, stream  # noqa: E402
 from forgel_code.engine import Engine  # noqa: E402
 from forgel_code.keys import Key  # noqa: E402
 from forgel_code.session import Session  # noqa: E402
@@ -1077,7 +1077,7 @@ class DrawnLiveOrderTest(FeedCase):
         )
         self.assertIn("src/long.py", self.drawn())
 
-    def test_a_feed_action_that_stays_running_keeps_later_entries_moving(
+    def test_a_running_action_holds_later_entries_in_order_until_its_block_ends(
         self,
     ) -> None:
         state = {
@@ -1135,20 +1135,31 @@ class DrawnLiveOrderTest(FeedCase):
         )
         self.assertTrue(
             wait_for(
-                lambda: "release stage: finalization" in self.drawn(),
+                lambda: session.release_stage == "finalization",
                 timeout=5.0,
             ),
-            "the release stage transition never reached the drawn screen:\n%s"
+            "the release stage transition never reached the session:\n%s"
             % self.drawn(),
         )
-        shown = self.drawn()
-        self.assertIn("src/live.py", shown)
-        self.assertLess(
-            shown.index("src/live.py"), shown.index("release stage: finalization")
+        # The stage entry reported after the running action keeps its order
+        # behind it: nothing is written to the journal before the action's
+        # outcome is known or its own block has ended.
+        self.assertNotIn("src/live.py", self.drawn())
+        self.assertNotIn(
+            screen.ACTIVITY_MARKER + " release stage: finalization",
+            self.drawn(),
         )
         self.assertTrue(
             session.wait_for_idle(20.0),
             "the request never ended:\n%s" % self.drawn(),
+        )
+        shown = self.drawn()
+        self.assertIn("src/live.py", shown)
+        self.assertLess(
+            shown.index("src/live.py"),
+            shown.index(
+                screen.ACTIVITY_MARKER + " release stage: finalization"
+            ),
         )
         # The request's end never freezes what the work reports next.
         self.daemon.push_event(
@@ -1241,6 +1252,84 @@ class DrawnLiveOrderTest(FeedCase):
             shown.index("src/held.py"), shown.index("release stage: finalization")
         )
         self.assertEqual(shown.count("src/held.py"), 1, shown)
+
+    def test_a_started_request_action_is_drawn_once_with_its_outcome_behind_it(
+        self,
+    ) -> None:
+        state = {
+            "project": "acme",
+            "tasks": [
+                {"id": "t-1", "state": "running", "title": "open the entry point"}
+            ],
+            "release": {"version": "0.9.0", "state": "running", "stage": "audit"},
+        }
+        session = self.start(state, project="acme", drawn=True, size=(96, 34))
+        # One running request, its answer still open.
+        session.composition.add_answer(screen.LIVE)
+        session.on_event(
+            stream.Event(
+                stream.ACTION,
+                {
+                    "id": "say.1",
+                    "name": "task_qa",
+                    "target": "t-1",
+                    "outcome": screen.ACTION_STARTED,
+                },
+            )
+        )
+        # While the request's action is still running, the work feed reports
+        # the action the same request produces.
+        session.apply_feed_activity(
+            {
+                "id": "feed-1",
+                "state": "completed",
+                "detail": "checks passed",
+                "project": "acme",
+                "release": "0.9.0",
+                "task": "t-1",
+                "stage": "qa",
+                "work": "task",
+                "actor": "qa",
+                "action": "run the verification checks",
+                "target": "t-1",
+            },
+            "activity",
+            "acme",
+            "acme",
+        )
+        session.paint()
+        # Neither entry is written before the request action's outcome is
+        # known, and the later action does not force it out early.
+        self.assertEqual(self.drawn_actions(), [], self.drawn())
+        # The request action completes with its outcome.
+        session.on_event(
+            stream.Event(
+                stream.ACTION,
+                {
+                    "id": "say.1",
+                    "name": "task_qa",
+                    "target": "t-1",
+                    "outcome": screen.ACTION_DONE,
+                },
+            )
+        )
+        shown = self.drawn()
+        entries = self.drawn_actions()
+        self.assertEqual(len(entries), 2, shown)
+        rows = [entry for entry in entries if "task_qa" in entry]
+        self.assertEqual(len(rows), 1, shown)
+        head = rows[0].splitlines()[0]
+        self.assertIn("t-1", head)
+        self.assertTrue(head.rstrip().endswith("done"), shown)
+        self.assertNotIn("running", head)
+        self.assertLess(
+            shown.index("task_qa"), shown.index("run the verification checks")
+        )
+        feed_entry = [
+            entry for entry in entries if "run the verification checks" in entry
+        ]
+        self.assertEqual(len(feed_entry), 1, shown)
+        self.assertIn("checks passed", feed_entry[0])
 
 
 class FeedMaskingTest(FeedCase):
