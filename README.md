@@ -563,8 +563,8 @@ their own turns.
 The session's own words for the state of an action follow your language, while
 the action, its target and its result are shown exactly as the run reported
 them. A long target is shortened in the entry so the action and its outcome
-stay legible beside it; Ctrl+O shows the whole target and result of the entries
-of the current turn. Entries arriving during a request never overwrite the
+stay legible beside it; Ctrl+O shows the whole target and result of a shortened
+entry, the newest shortened entry first, from any entry the session still holds. Entries arriving during a request never overwrite the
 dialog, the current answer or the line you are typing, and never move a dialog
 you have scrolled back to. Actions the work of the session's project reports
 outside your own request appear in the same main area in the same form, with no

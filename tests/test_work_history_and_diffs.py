@@ -313,7 +313,7 @@ class ConcreteActionTest(FeedCase):
             "activity",
             id="a-2",
             state="failed",
-            reason="the file is locked",
+            detail="the file is locked",
             **shared,
         )
         self.drain_until(
@@ -844,7 +844,7 @@ class DrawnScreenTest(FeedCase):
             "activity",
             id="a-1",
             state="completed",
-            result="edited 12 lines",
+            detail="edited 12 lines",
             **shared,
         )
         self.drain_until(
@@ -889,7 +889,7 @@ class DrawnScreenTest(FeedCase):
             "activity",
             id="a-2",
             state="failed",
-            reason="the file is locked",
+            detail="the file is locked",
             **failed,
         )
         self.drain_until(
@@ -1267,7 +1267,7 @@ class FeedMaskingTest(FeedCase):
             actor="coder",
             action="read_file",
             target="token: abc123",
-            result="token=def456",
+            detail="token=def456",
         )
         self.drain_until(
             session,
@@ -1305,6 +1305,36 @@ class FeedMaskingTest(FeedCase):
         dialog = self.dialog(session)
         self.assertNotIn("ghi789", dialog)
         self.assertNotIn("hunter2", dialog)
+
+
+class FeedDetailTest(unittest.TestCase):
+    def test_the_reported_detail_is_the_result_or_the_failure_cause(self) -> None:
+        shared = {
+            "id": "a-1",
+            "actor": "coder",
+            "action": "edit",
+            "target": "src/app.py",
+            "stage": "developer",
+        }
+        done = interactive.feed_activity_action(
+            dict(shared, state="completed", detail="edited 12 lines"), "activity"
+        )
+        self.assertEqual(done.get("result"), "edited 12 lines")
+        self.assertNotIn("reason", done)
+
+        failed = interactive.feed_activity_action(
+            dict(shared, state="failed", detail="the file is locked"), "activity"
+        )
+        self.assertEqual(failed.get("reason"), "the file is locked")
+        self.assertNotIn("result", failed)
+
+        progress = interactive.feed_activity_action(
+            dict(shared, state="running", detail="reading the next chunk"),
+            "activity_progress",
+        )
+        self.assertEqual(progress.get("progress"), "reading the next chunk")
+        self.assertNotIn("result", progress)
+        self.assertNotIn("reason", progress)
 
 
 if __name__ == "__main__":

@@ -4133,9 +4133,17 @@ def feed_activity_action(
     if target:
         data["target"] = target
     reason = _feed_text(_feed_first(payload, FEED_REASON_FIELDS))
+    result = _feed_text(_feed_first(payload, FEED_RESULT_FIELDS))
+    # The work-event contract carries an action's result or failure cause in
+    # ``detail``: the cause on a failed action, the result otherwise.
+    detail = _feed_text(payload.get("detail"))
+    if detail and event != "activity_progress":
+        if outcome in (ACTION_FAILED, ACTION_NOT_COMPLETED):
+            reason = reason or detail
+        else:
+            result = result or detail
     if reason and outcome in (ACTION_FAILED, ACTION_NOT_COMPLETED):
         data["reason"] = reason
-    result = _feed_text(_feed_first(payload, FEED_RESULT_FIELDS))
     if result:
         data["result"] = result
     stage = _feed_text(_feed_first(payload, ("stage", "task_stage", "work_stage")))
