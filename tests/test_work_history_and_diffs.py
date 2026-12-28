@@ -511,6 +511,95 @@ class ReportedHistoryTest(FeedCase):
         session.apply_feed_snapshot(snapshot)
         self.assertEqual(self.dialog(session), before)
 
+    def test_recent_history_and_current_stage_are_shown_once_in_order(self) -> None:
+        state = {
+            "project": "acme",
+            "tasks": [
+                {"id": "t-1", "state": "running", "title": "open the entry point"}
+            ],
+            "release": {"version": "0.9.0", "state": "running", "stage": "audit"},
+        }
+        session = self.start(state, project="acme")
+        snapshot = {
+            "project": "acme",
+            "tasks": state["tasks"],
+            "release": {"version": "0.9.0", "state": "running"},
+            "stage": "running",
+            "release_stage": "audit",
+            "history": [
+                {
+                    "event": "progress",
+                    "work": "release",
+                    "release": "0.9.0",
+                    "stage": "planning",
+                    "text": "release stage: planning",
+                },
+                {
+                    "event": "progress",
+                    "work": "task",
+                    "release": "0.9.0",
+                    "task": "t-1",
+                    "title": "open the entry point",
+                    "stage": "coding",
+                    "text": "task t-1 open the entry point: coding",
+                },
+            ],
+        }
+        # Joining work already under way starts from its reported history.
+        self.assertTrue(session.apply_feed_snapshot(snapshot))
+        dialog = self.dialog(session)
+        ordered = [
+            "release stage: planning",
+            "task t-1 open the entry point: coding",
+        ]
+        positions = [dialog.index(item) for item in ordered]
+        self.assertEqual(positions, sorted(positions), dialog)
+        # The current stage is the starting point stated once in the
+        # working-state section, never replayed as a history entry.
+        self.assertIn("release stage: audit", "\n".join(session.section))
+        self.assertNotIn(
+            "%s release stage: audit" % screen.ACTIVITY_MARKER, dialog
+        )
+        # Another project's work stays out of this session's history.
+        self.assertFalse(
+            session.apply_feed_event(
+                {
+                    "event": "progress",
+                    "project": "other",
+                    "work": "release",
+                    "release": "1.0.0",
+                    "release_stage": "audit",
+                    "stage": "audit",
+                    "text": "release stage: audit",
+                }
+            )
+        )
+        # Every later stage appears after the starting history, as it happens.
+        self.assertTrue(
+            session.apply_feed_event(
+                {
+                    "event": "progress",
+                    "project": "acme",
+                    "work": "release",
+                    "release": "0.9.0",
+                    "release_stage": "finalize",
+                    "stage": "finalize",
+                    "text": "release stage: finalize",
+                }
+            )
+        )
+        later = self.dialog(session)
+        self.assertNotIn("1.0.0", later)
+        self.assertGreater(
+            later.index("release stage: finalize"),
+            later.index("task t-1 open the entry point: coding"),
+            later,
+        )
+        # Delivering the starting snapshot again writes none of it twice.
+        before = self.dialog(session)
+        session.apply_feed_snapshot(snapshot)
+        self.assertEqual(self.dialog(session), before)
+
     def test_a_long_reported_history_is_bounded_to_one_page(self) -> None:
         state = {
             "project": "acme",
