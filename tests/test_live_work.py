@@ -416,6 +416,16 @@ class LiveCase(unittest.TestCase):
             "the section never showed: %s" % ", ".join(fragments),
         )
 
+    def wait_for_painted_section(self, *fragments: str) -> None:
+        """Wait until the painted screen itself carries a section row."""
+        self.wait_for(
+            lambda: any(
+                all(fragment in row for fragment in fragments)
+                for row in self.layout()[1]
+            ),
+            "the screen never showed: %s" % ", ".join(fragments),
+        )
+
     def wait_for_idle(self) -> None:
         self.assertTrue(
             self.session.wait_for_idle(30.0),
@@ -468,7 +478,7 @@ class RunningWorkTest(LiveCase):
     def test_the_section_names_the_running_task_before_the_answer_arrives(self) -> None:
         self.open()
         self.send("watch the work")
-        self.wait_for_section("in progress: t-1 open the entry point")
+        self.wait_for_painted_section("in progress: t-1 open the entry point")
         self.assertTrue(
             self.open_marker.exists(),
             "the running work was only shown once the request had ended",
@@ -481,8 +491,8 @@ class RunningWorkTest(LiveCase):
     def test_the_section_follows_the_work_as_it_moves(self) -> None:
         self.open()
         self.send("watch the work")
-        self.wait_for_section("in progress: t-1 open the entry point")
-        self.wait_for_section("in progress: t-2 record the decision")
+        self.wait_for_painted_section("in progress: t-1 open the entry point")
+        self.wait_for_painted_section("in progress: t-2 record the decision")
         _journal, rows, _input = self.layout()
         self.assertLessEqual(len(rows), 2, rows)
         self.assertEqual(rows[0], "in progress: t-2 record the decision")
@@ -506,7 +516,7 @@ class RunningWorkTest(LiveCase):
     def test_the_section_names_the_stage_a_release_reached_and_follows_it(self) -> None:
         self.open()
         self.send("run the release")
-        self.wait_for_section("release stage: audit")
+        self.wait_for_painted_section("release stage: audit")
         # The release the stage belongs to is stated in its own area; the
         # reported stage is also an activity entry of the session.
         before = self.screen.text()
@@ -515,7 +525,7 @@ class RunningWorkTest(LiveCase):
         self.assertEqual(before.count("release: 0.4.0 open"), 1, before)
         self.assertEqual(before.count("release:"), 2, before)
         self.assertIn("▸ release stage: audit", before)
-        self.wait_for_section("release stage: finalize")
+        self.wait_for_painted_section("release stage: finalize")
         shown = self.screen.text()
         # The section names the current stage only; the stage the release left
         # stays in the scrollback as the activity entry it was reported as.
@@ -540,7 +550,7 @@ class RunningWorkTest(LiveCase):
     def test_a_quiet_period_keeps_the_running_work_and_writes_nothing(self) -> None:
         self.open()
         self.send("quiet work")
-        self.wait_for_section("in progress: t-5 wait for the check")
+        self.wait_for_painted_section("in progress: t-5 wait for the check")
         before = self.screen.text()
         self.screen.display.erased.clear()
         # Several reads report the same work: it stays named, and the screen is
@@ -561,7 +571,7 @@ class RunningWorkTest(LiveCase):
             lambda: self.open_marker.exists(),
             "the request never started",
         )
-        self.wait_for_section("in progress: t-1 open the entry point")
+        self.wait_for_painted_section("in progress: t-1 open the entry point")
         rows = self.section()
         self.assertLessEqual(len(rows), 2, rows)
         # The work the daemon reports is shown unfiltered and attributed to no
@@ -576,7 +586,7 @@ class RunningWorkTest(LiveCase):
     def test_the_running_work_is_masked_before_it_is_shown(self) -> None:
         self.open()
         self.send("watch the locked task")
-        self.wait_for_section("in progress: t-6")
+        self.wait_for_painted_section("in progress: t-6")
         self.assertIn("[redacted]", self.screen.text())
         self.assertNotIn("hunter2", self.screen.text())
         self.assertNotIn("hunter2", "\n".join(self.section()))
@@ -657,7 +667,7 @@ class TerminalStaysUsableTest(LiveCase):
     def test_progress_leaves_the_journal_and_the_typed_text_as_they_are(self) -> None:
         self.open()
         self.send("watch the work")
-        self.wait_for_section("in progress: t-1 open the entry point")
+        self.wait_for_painted_section("in progress: t-1 open the entry point")
         for character in "abc":
             self.session.dispatch(Key("char", character))
         journal_before, _section, input_before = self.layout()
@@ -665,7 +675,7 @@ class TerminalStaysUsableTest(LiveCase):
         self.screen.display.erased.clear()
         self.screen.display.written.clear()
 
-        self.wait_for_section("in progress: t-2 record the decision")
+        self.wait_for_painted_section("in progress: t-2 record the decision")
 
         journal_after, _section_after, input_after = self.layout()
         self.assertEqual(input_after, input_before)
@@ -684,7 +694,7 @@ class TerminalStaysUsableTest(LiveCase):
     def test_scrolling_and_a_window_that_kept_its_size_write_nothing(self) -> None:
         self.open()
         self.send("quiet work")
-        self.wait_for_section("in progress: t-5 wait for the check")
+        self.wait_for_painted_section("in progress: t-5 wait for the check")
         before = self.screen.getvalue()
         for name in ("page-up", "page-down", "dialog-top", "dialog-bottom", "redraw"):
             self.session.dispatch(Key(name))
