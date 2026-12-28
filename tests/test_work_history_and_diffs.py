@@ -439,7 +439,7 @@ class ReleaseRowTest(FeedCase):
 
 
 class ReportedHistoryTest(FeedCase):
-    def test_reported_history_is_shown_in_order_without_a_replayed_stage(self) -> None:
+    def test_recent_history_and_current_stage_are_shown_once_in_order(self) -> None:
         state = {
             "project": "acme",
             "tasks": [
@@ -495,10 +495,12 @@ class ReportedHistoryTest(FeedCase):
         ]
         positions = [dialog.index(item) for item in ordered]
         self.assertEqual(positions, sorted(positions), dialog)
+        self.assertIn("0.9.0", dialog)
         self.assertIn("coder", dialog)
         self.assertIn("stage developer", dialog)
-        # The current stage follows from the state itself, never replayed as
-        # a transition entry, and is named in the working-state section.
+        # The current stage is the starting point of the work already under
+        # way: it is stated once, in the working-state section, and never
+        # replayed as a transition entry of the history.
         self.assertIn("release stage: finalize", "\n".join(session.section))
         self.assertNotIn(
             "%s release stage: finalize" % screen.ACTIVITY_MARKER, dialog
