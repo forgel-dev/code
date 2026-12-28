@@ -264,7 +264,22 @@ class ConcreteActionTest(FeedCase):
             "the failed retry never settled",
         )
         self.assertEqual(len(self.actions(session)), 2)
-        self.assertIn("failed", self.actions(session)[-1])
+        failed_entry = self.actions(session)[-1]
+        self.assertIn("failed", failed_entry)
+        # The failed entry keeps the same compact row: the reason never follows
+        # the outcome, which stays the final word of the row.
+        failed_head = failed_entry.splitlines()[0]
+        match = re.match(
+            r"^\s*•\s*(?P<tool>\S+)\s+(?P<target>.*?)\s{2,}"
+            r"(?P<state>running|completed|done|failed)\s*$",
+            failed_head,
+        )
+        self.assertIsNotNone(match, failed_entry)
+        self.assertEqual(match.group("tool"), "edit")
+        self.assertEqual(match.group("state"), "failed")
+        self.assertIn("src/app.py", match.group("target"))
+        self.assertIn("the file is locked", failed_head)
+        self.assertTrue(failed_head.endswith("failed"))
 
     def test_quiet_reports_add_nothing_and_project_scope_holds(self) -> None:
         state = {

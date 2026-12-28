@@ -1244,14 +1244,23 @@ class Composition:
         outcome = self.action_outcome(data)
         head = ACTION_MARKER + " " + name
         tail = "  " + outcome
+        reason_part = ""
         if reason and data.get("outcome") in (ACTION_FAILED, ACTION_NOT_COMPLETED):
-            # A failed action states why, in as few words as fit the entry.
-            tail += " " + shorten(reason, max(8, width // 3))
-        room = width - cell_width(head) - cell_width(tail) - 1
+            # A failed action states why before its outcome, so the outcome
+            # stays the last word of the row and the compact shape holds.
+            reason_part = "  " + shorten(reason, max(8, width // 3))
+        room = (
+            width
+            - cell_width(head)
+            - cell_width(tail)
+            - cell_width(reason_part)
+            - 1
+        )
         # The target is never dropped from the entry: a line that does not fit
         # beside a long action name wraps instead.
         shown = shorten(target, max(8, room)) if target else ""
-        lines = plain_lines(head + (" " + shown if shown else "") + tail, width)
+        row = head + (" " + shown if shown else "") + reason_part + tail
+        lines = plain_lines(row, width)
         lines.extend(self.action_attribution_lines(data, width))
         return lines
 
@@ -1315,14 +1324,13 @@ class Composition:
         project: str = "",
     ) -> List[str]:
         """One action entry with its whole target, result and attribution."""
-        head = ACTION_MARKER
-        if project:
-            head += " [" + project + "]"
-        if actor:
-            head += " " + actor
-        head += " " + name + "  " + outcome
+        head = ACTION_MARKER + " " + name + "  " + outcome
         lines = plain_lines(head, width)
         extra: List[str] = []
+        if project:
+            extra.append("[" + project + "]")
+        if actor:
+            extra.append(actor)
         if stage:
             extra.append(self.labels.get("action_stage", "stage %s") % stage)
         if release:
