@@ -374,7 +374,7 @@ class LiveActivityTest(ActivityCase):
             "%s task t-2 record the decision: ready → running" % ACTIVITY_MARKER,
             "%s task t-2 record the decision: running → done" % ACTIVITY_MARKER,
             "%s task t-3 publish the release: ready → running" % ACTIVITY_MARKER,
-            "%s release stage: finalize" % ACTIVITY_MARKER,
+            "%s release stage: finalize · release 0.10.0" % ACTIVITY_MARKER,
         ]
         positions = [rows.index(line) for line in transitions]
         self.assertEqual(positions, sorted(positions), "\n".join(rows))
@@ -497,7 +497,7 @@ class IdleActivityTest(ActivityCase):
         self.session.read_reported_state()
         shown = self.screen.text()
         entry = "%s task t-1 open the entry point: running → done" % ACTIVITY_MARKER
-        stage = "%s release stage: finalize" % ACTIVITY_MARKER
+        stage = "%s release stage: finalize · release 0.10.0" % ACTIVITY_MARKER
         self.assertEqual(shown.count(entry), 1, shown)
         self.assertEqual(shown.count(stage), 1, shown)
 

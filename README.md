@@ -438,17 +438,29 @@ action appears with what was done, what it acted on, the role or runtime that
 did it, the stage it belongs to, whether it is running, finished or failed, its
 result or the reason it failed, and the progress reported while it runs; the
 action, its target and its state stand on the entry's own row and that
-attribution follows on the rows beneath it. A running action changes in place
-when it finishes or fails and a retry appears as its own entry naming the
-action it repeats. A quiet report that nothing is running adds no entry. When
+attribution follows on the rows beneath it. While an action runs its entry
+stands in the main area reading as running with the latest progress reported
+for it, and each progress report changes that same entry instead of adding
+another; entries reported after it appear at once, in the order the work
+reported them, and the running entry stays visible for as long as it runs. When
+the action finishes or fails, one settled entry for it reads as finished with
+its result or as failed with its reason and no row keeps reading as running for
+it; an action whose work ends without a final report reads as not completed,
+with the reason the work gave when there is one. A retry appears as its own
+entry naming the earlier action by the action and target already shown, not by
+an identifier. A release-stage entry names the release it belongs to and shows
+the stage that release actually passed through, and a task entry names the task
+as the owner already saw it and shows the stage or state it moved from and the
+one it entered. A quiet report that nothing is running adds no entry. When
 the session starts following work already under way the recent history reported
 for it is shown first as the starting point, bounded to the rows the screen has
 free so joining work never fills the terminal or pushes the dialogue already on
 the screen away, and the current stage the work reports is read from that state
 rather than replayed as a transition; every later stage and action appears on
-its own without asking. The entries stay in the terminal's own scrollback and
-are written once, so scrolling, selection and copying work over them and a
-report that says what it already says adds nothing. A section that would say what it already says is
+its own without asking. Settled entries and the history already shown above the
+input window stay exactly as they were written — later entries, typing and a
+resize never change them — so scrolling, selection and copying work over them
+and a report that says what it already says adds nothing. A section that would say what it already says is
 not shown again. The same applies to the
 state of the work above it: the project, the release and what the session is
 doing are written once where they changed, a state that says what it already

@@ -6700,6 +6700,11 @@ class InteractiveSession:
         if not stage:
             return None
         base = _message("section_stage", self.lang) % stage
+        named = str(release or "").strip()
+        if named:
+            # The stage entry names the release it belongs to, so the history
+            # says which release passed through the stage it reports.
+            base += " · " + (_message("action_release", self.lang) % named)
         label = project_label or self.project_label(scope)
         return base + self.activity_attribution(label, base)
 
@@ -6960,7 +6965,10 @@ class InteractiveSession:
         with self.state_lock:
             for kind, payload in items:
                 if kind == RESET:
-                    # A fresh subscription starts from its own snapshot.
+                    # A fresh subscription starts from its own snapshot; the
+                    # actions of the subscription before it report nothing more.
+                    if self.abandon_feed_actions():
+                        changed = True
                     self.feed_projects = {}
                 elif kind == SNAPSHOT and isinstance(payload, dict):
                     if self.apply_feed_snapshot(payload):
@@ -7045,7 +7053,9 @@ class InteractiveSession:
         label = self.project_label(key, feed_project_name(payload, ""))
         if event in ACTIVITY_EVENT_KINDS:
             if event == "idle":
-                return False
+                # A quiet report says nothing of that project is running any
+                # more: an action that never reported a final state ended.
+                return self.abandon_feed_actions(label)
             return self.apply_feed_activity(payload, event, key, label)
         if event in WORK_CHANGE_KINDS:
             change = feed_change_data(payload, event, "")
@@ -7106,12 +7116,70 @@ class InteractiveSession:
                 state["task"] = identifier
         return self.apply_feed_display(key, snapshot=False)
 
+    def abandon_feed_actions(self, project: Optional[str] = None) -> bool:
+        """Show the actions still running as not completed once their work ends.
+
+        The work an action belongs to ends without that action reporting a
+        final state — the session stops following the project, the work reports
+        that nothing is running anymore, or a fresh subscription replaces the
+        old one — so the action is shown as not completed instead of staying on
+        the screen reading as running. ``project`` limits the actions taken to
+        one project's own when the session follows every project; ``None``
+        takes every running action.
+        """
+        changed = False
+        seen: set = set()
+        for item in list(self.feed_action_items.values()):
+            if id(item) in seen:
+                continue
+            seen.add(id(item))
+            if item.kind != ACTION or item.data.get("outcome") != ACTION_STARTED:
+                continue
+            if project is not None:
+                named = str(item.data.get("project") or "").strip()
+                if named != project.strip():
+                    continue
+            item.data["outcome"] = ACTION_NOT_COMPLETED
+            changed = True
+        if changed:
+            self.composition.journal_touch()
+        return changed
+
     def action_reference(self, data: Dict[str, Any], fallback: str = "") -> str:
         """How one earlier action is named when a retry repeats it."""
         name = str(data.get("name") or "").strip()
         target = str(data.get("target") or "").strip()
         label = " ".join(part for part in (name, target) if part).strip()
         return label or str(data.get("id") or "").strip() or fallback or "?"
+
+    def earlier_action(self, identifier: str) -> Optional[Item]:
+        """The action entry an identifier names, when the session showed it."""
+        if not identifier:
+            return None
+        for mapping in (self.feed_action_items, self.stream_action_items):
+            item = mapping.get(identifier)
+            if item is not None:
+                return item
+        for mapping in (self.feed_action_items, self.stream_action_items):
+            for candidate in reversed(list(mapping.values())):
+                if str(candidate.data.get("id") or "") == identifier:
+                    return candidate
+        return None
+
+    def retry_reference(
+        self, retry_ref: str, earlier: Optional[Item], fallback: str
+    ) -> str:
+        """The action a retry repeats, named by what the owner has seen.
+
+        The work reports a retry by the identifier of the action it repeats,
+        which the owner never sees on the entry; the retry names the repeated
+        action by its action and its target instead.
+        """
+        repeated = self.earlier_action(retry_ref)
+        source = repeated or earlier
+        if source is None:
+            return ""
+        return self.action_reference(source.data, fallback)
 
     def action_key(self, data: Dict[str, Any], scope: str = "") -> tuple:
         """What makes two reports the same action when neither names its id."""
@@ -7202,11 +7270,7 @@ class InteractiveSession:
                 and data.get("outcome") == ACTION_STARTED
             )
             if retried:
-                reference = (
-                    self.action_reference(item.data, identifier)
-                    if retry_ref in ("", "?")
-                    else retry_ref
-                )
+                reference = self.retry_reference(retry_ref, item, identifier)
                 fresh = dict(data)
                 fresh["retry_of"] = reference
                 self.feed_sequence += 1
@@ -7223,16 +7287,7 @@ class InteractiveSession:
                 self.keep()
             return changed
         if retry_ref:
-            earlier = (
-                None
-                if retry_ref == "?"
-                else self.feed_action_items.get(retry_ref)
-            )
-            if earlier is None and retry_ref != "?":
-                for candidate in reversed(list(self.feed_action_items.values())):
-                    if str(candidate.data.get("id") or "") == retry_ref:
-                        earlier = candidate
-                        break
+            earlier = self.earlier_action(retry_ref)
             if earlier is None:
                 for candidate in reversed(list(self.feed_action_items.values())):
                     if (
@@ -7242,10 +7297,11 @@ class InteractiveSession:
                     ):
                         earlier = candidate
                         break
-            if earlier is not None:
-                data["retry_of"] = self.action_reference(
-                    earlier.data, retry_ref
-                )
+            reference = self.retry_reference(retry_ref, earlier, retry_ref)
+            if reference:
+                data["retry_of"] = reference
+            else:
+                data.pop("retry_of", None)
         if not identifier:
             self.feed_sequence += 1
             identifier = "activity-%d" % self.feed_sequence
@@ -7315,7 +7371,6 @@ class InteractiveSession:
             if not isinstance(raw, dict):
                 continue
             event = str(raw.get("event") or raw.get("kind") or "").strip().lower()
-            stage_text = _feed_text(raw.get("stage"))
             target = _feed_text(_feed_first(raw, FEED_ACTION_TARGET_FIELDS))
             change = feed_change_data(raw, event or "proposal", target)
             if change is not None:
@@ -7372,10 +7427,24 @@ class InteractiveSession:
                 )
                 entries.append({"kind": ACTION, "token": token, "data": action})
                 continue
+            release = self.history_release_name(raw)
+            work = str(raw.get("work") or "").strip().lower()
+            task = "" if work == "release" else _feed_text(
+                _feed_first(raw, ("task", "task_id", "work_id", "id"))
+            )
             text = _feed_text(
                 _feed_first(raw, ("text", "summary", "description"))
             )
             if text:
+                if release and not task and release not in text and (
+                    work == "release"
+                    or RELEASE_STAGE_FIELD in raw
+                    or "stage" in raw
+                ):
+                    # The release a stage entry belongs to is named beside it.
+                    text += " · " + (
+                        _message("action_release", self.lang) % release
+                    )
                 full = redact(text + self.activity_attribution(label, text))
                 entries.append(
                     {
@@ -7385,16 +7454,18 @@ class InteractiveSession:
                     }
                 )
                 continue
-            release = _feed_text(_feed_first(raw, ("release", "release_id")))
-            task = _feed_text(
-                _feed_first(raw, ("task", "task_id", "work_id", "id"))
-            )
             if task:
                 title = _feed_text(_feed_first(raw, ("title", "name")))
                 shown = (task + " " + title).strip() if title else task
+                concrete = _feed_text(raw.get(TASK_STAGE_FIELD))
+                if not concrete and isinstance(raw.get("task"), dict):
+                    concrete = task_stage(raw["task"])
+                state_text = _feed_text(raw.get("stage"))
                 base = _message("action_task", self.lang) % shown
-                if stage_text:
-                    base += ": " + stage_text
+                if concrete:
+                    base += ": " + concrete
+                elif state_text:
+                    base += ": " + state_text
                 full = redact(base + self.activity_attribution(label, base))
                 entries.append(
                     {
@@ -7403,17 +7474,36 @@ class InteractiveSession:
                         "text": full,
                     }
                 )
-            elif stage_text:
-                base = _message("section_stage", self.lang) % stage_text
-                full = redact(base + self.activity_attribution(label, base))
-                entries.append(
-                    {
-                        "kind": ACTIVITY,
-                        "token": ("text", key, full),
-                        "text": full,
-                    }
-                )
+            else:
+                concrete = _feed_text(raw.get(RELEASE_STAGE_FIELD))
+                if not concrete and isinstance(raw.get("release"), dict):
+                    _found, stage = _feed_release_stage(raw.get("release"))
+                    concrete = _feed_text(stage)
+                if concrete:
+                    base = _message("section_stage", self.lang) % concrete
+                    if release:
+                        base += " · " + (
+                            _message("action_release", self.lang) % release
+                        )
+                    full = redact(base + self.activity_attribution(label, base))
+                    entries.append(
+                        {
+                            "kind": ACTIVITY,
+                            "token": ("text", key, full),
+                            "text": full,
+                        }
+                    )
         return entries
+
+    @staticmethod
+    def history_release_name(raw: Dict[str, Any]) -> str:
+        """The release one reported history entry names, if it names one."""
+        value = raw.get("release")
+        if isinstance(value, dict):
+            if not release_present(value):
+                return ""
+            return str(release_title(value)[1] or "").strip()
+        return _feed_text(_feed_first(raw, ("release", "release_id")))
 
     def reported_history_room(self) -> Tuple[int, int, int]:
         """The width, height and rows reported history may take on the screen.
@@ -8347,6 +8437,7 @@ class InteractiveSession:
         self.activity_tasks = {}
         self.activity_stages = {}
         self.project_stages = {}
+        self.abandon_feed_actions()
         self.feed_action_items = {}
         self.feed_action_by_key = {}
         self.feed_retries = {}
@@ -8392,6 +8483,7 @@ class InteractiveSession:
         self.activity_tasks = {}
         self.activity_stages = {}
         self.project_stages = {}
+        self.abandon_feed_actions()
         self.feed_action_items = {}
         self.feed_action_by_key = {}
         self.feed_retries = {}

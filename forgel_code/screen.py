@@ -1596,6 +1596,34 @@ class Composition:
             lines.append(self.labels["interrupted"])
         return lines
 
+    def running_actions(self) -> List[Item]:
+        """The actions still running, in the order they were reported."""
+        seen: set = set()
+        found: List[Item] = []
+        for block in self.blocks:
+            for item in block.items:
+                if (
+                    item.kind == ACTION
+                    and item.data.get("outcome") == ACTION_STARTED
+                    and id(item) not in seen
+                ):
+                    seen.add(id(item))
+                    found.append(item)
+        return found
+
+    def running_action_lines(self, width: int) -> List[str]:
+        """The running actions as rows of the main area, with their progress.
+
+        The journal keeps what the work settled, once, in the terminal's own
+        scrollback; an action still running is drawn beside the input where it
+        is drawn again in place as its progress arrives, so it stays visible
+        for as long as it runs and never changes a row already settled.
+        """
+        lines: List[str] = []
+        for item in self.running_actions():
+            lines.extend(self.action_lines(item, width))
+        return lines
+
     def state_lines(self, width: int) -> List[str]:
         """The state area as rows: the selected project, then the current work.
 
@@ -2070,6 +2098,7 @@ class Composition:
         if len(state) > MAX_STATE_ROWS:
             state = state[-MAX_STATE_ROWS:]
         head.extend(state)
+        head.extend(self.running_action_lines(width))
         head.extend(self.section_lines(width))
         head.extend(self.indicator_lines(width))
         head.extend(self.question_lines(width))
@@ -2224,10 +2253,10 @@ class LogPainter:
         self.question = ""
         # The task list or detail as a captured stream last wrote it.
         self.task_view = ""
-        # The entries whose turn came while an earlier action's outcome was
-        # still unknown, kept in the order they happened and written in that
-        # order once what stands ahead of them has settled.
-        self.pending: list = []
+        # The actions taken in as running ones: they are shown in the live area
+        # while they run and written into the journal once, when they settle.
+        # Nothing reported after them waits behind them.
+        self.running: List[Item] = []
         # The text of the turn still being written, the rows the window gives
         # it and the styling it is drawn with, so a window that changed size
         # lays out what is not written yet without writing a row twice.
@@ -2248,12 +2277,6 @@ class LogPainter:
                 # A sent message waiting its turn is on the screen already and
                 # takes its place in the journal when its request starts.
                 break
-            if self.pending and all(
-                held is not block for held, _item in self.pending
-            ):
-                # A held entry from an earlier block stands ahead of this one,
-                # so it is written first, in the order it happened.
-                self._flush_pending(composition, when_blocked=True)
             if block.role == "agent" and block.items and not self.titled:
                 self._flush_open()
                 self.titled = True
@@ -2271,7 +2294,7 @@ class LogPainter:
             self.lines = 0
             self.partial = ""
             self.titled = False
-        self._settle_pending(composition)
+        self._settle_running(composition)
         self._question(composition)
         self._task_view(composition)
         self._work(composition.work_lines(), composition.state_title(self.width))
@@ -2433,76 +2456,40 @@ class LogPainter:
             self.write("\n")
             self.row_text = ""
 
-    def _write_pending(self, composition: "Composition", items: list) -> None:
-        """Write held entries in the order they happened, as they stand."""
-        for _block, item in items:
-            if self.tail:
-                self.write("\n")
-                self.tail = ""
-            self._flush_open()
-            for line in composition.item_lines(item, self.width, self.height):
-                self.write(line + "\n")
+    def _write_action(self, composition: "Composition", item: Item) -> None:
+        """Write one settled action into the journal, as it ended."""
+        if self.tail:
+            self.write("\n")
+            self.tail = ""
+        self._flush_open()
+        for line in composition.item_lines(item, self.width, self.height):
+            self.write(line + "\n")
 
-    def _pending_settled(self, block: Block, item: Item) -> bool:
-        """Whether a held entry is written as it stands on its own turn.
+    def _settle_running(self, composition: "Composition") -> None:
+        """Write the actions that ended, once, where the work reported them.
 
-        A started action of an answer still being written waits for the report
-        that settles it. A started action whose own answer has ended is written
-        as it stands, so it is never lost; every entry that is not a started
-        action is written once its turn comes.
+        An action is shown in the live area while it runs and enters the
+        journal when it settles, as the single entry of its finished outcome or
+        its failure with the result or the reason; an action whose outcome is
+        not reported yet stays in the live area and delays nothing reported
+        after it. A row still growing keeps the settled action below it, so the
+        text being written stays one continuous piece.
         """
-        if item.kind != ACTION or item.data.get("outcome") != ACTION_STARTED:
-            return True
-        return block.role == "agent" and block.state != LIVE
-
-    def _pending_movable(self, block: Block, item: Item) -> bool:
-        """Whether a held entry may be written before a later entry behind it.
-
-        An action of a block that has ended is written as it stands, so a slow
-        or never-finished action does not hold later entries back. An action of
-        an answer still being written keeps its place until its outcome is
-        known, and the entries reported later keep their order behind it.
-        """
-        if self._pending_settled(block, item):
-            return True
-        return block.state != LIVE
-
-    def _flush_pending(
-        self, composition: "Composition", when_blocked: bool = False
-    ) -> None:
-        """Write the held entries whose turn came, in the order they happened.
-
-        A settled entry is written once its turn comes, and a started action
-        of an ended block is written as it stands when a later entry waits
-        behind it. A started action of an answer still being written is never
-        written before its outcome is known, and what was reported after it
-        waits behind it in the order it happened.
-        """
-        if not self.pending:
+        if not self.running:
             return
-        allowed = self._pending_movable if when_blocked else self._pending_settled
-        released: list = []
-        for block, item in self.pending:
-            if not allowed(block, item):
-                break
-            released.append((block, item))
-        if not released:
-            return
-        self.pending = self.pending[len(released):]
-        self._write_pending(composition, released)
-
-    def _settle_pending(self, composition: "Composition") -> None:
-        """Write the held entries once no row is still growing.
-
-        A started action is written once its outcome is known, and the entries
-        reported after it wait behind it so the journal keeps the order in
-        which they happened. A line still growing keeps its row open; the held
-        entries join the journal after it.
-        """
         if self.tail or self.open_text or self.row_text:
-            # A line is still growing; the entry joins the journal after it.
             return
-        self._flush_pending(composition)
+        for item in list(self.running):
+            if item.data.get("outcome") == ACTION_STARTED:
+                continue
+            self.running.remove(item)
+            self._write_action(composition, item)
+
+    def flush_running(self, composition: "Composition") -> None:
+        """Write every action the journal has not written yet, as it stands."""
+        for item in list(self.running):
+            self.running.remove(item)
+            self._write_action(composition, item)
 
     def _block(self, block: Block, composition: "Composition") -> None:
         if block.role == "owner":
@@ -2515,27 +2502,13 @@ class LogPainter:
         while self.item < len(block.items):
             item = block.items[self.item]
             if item.kind == ACTION and item.data.get("outcome") == ACTION_STARTED:
-                # The entry is written once its outcome is known; what comes
-                # after it keeps its order behind it.
-                if (block, item) not in self.pending:
-                    self.pending.append((block, item))
+                # A running action is shown in the live area; it enters the
+                # journal once, when its outcome is known, and nothing reported
+                # after it waits behind it.
+                if item not in self.running:
+                    self.running.append(item)
                 self.item += 1
                 continue
-            if self.pending and item.kind != TEXT:
-                # A held entry stands ahead of this one. What can be written is
-                # written first; an entry that is not a proposal waits behind an
-                # action whose outcome is not known yet instead of forcing it
-                # out early. A proposal carries the change the owner is asked to
-                # decide on while that action waits for that very decision, so
-                # its diff is written now and the held action follows once its
-                # outcome is known.
-                if not self.row_text and not self.open_text and not self.tail:
-                    self._flush_pending(composition, when_blocked=True)
-                if self.pending and item.kind != PROPOSAL:
-                    if (block, item) not in self.pending:
-                        self.pending.append((block, item))
-                    self.item += 1
-                    continue
             live = (
                 block.state == LIVE
                 and self.item == len(block.items) - 1
@@ -2745,6 +2718,7 @@ class ScreenPainter:
         chunks: List[str] = []
         painter = LogPainter(chunks.append, width, drawn=True)
         painter.paint(historical, height)
+        painter.flush_running(historical)
         return "".join(chunks).splitlines(), painter.dialog_shown
 
     @staticmethod
@@ -2772,6 +2746,7 @@ class ScreenPainter:
         painter = LogPainter(chunks.append, width, drawn=True)
         painter.dialog_shown = dialog
         painter.paint(tail, height)
+        painter.flush_running(tail)
         lines = "".join(chunks).splitlines()
         return sum(self._display_rows(lines, width))
 
@@ -2896,17 +2871,20 @@ class ScreenPainter:
         The block keeps its two rows directly below the input window, so the
         frame around the text keeps room for them on every drawing.
         """
+        running = composition.running_action_lines(width)
         section = composition.section_lines(width)
         indicator = composition.indicator_lines(width)
         question = composition.question_lines(width)
         waiting = composition.waiting_lines(width)
         suggestions = composition.suggestion_lines(width)
-        # The input window is drawn whole; the section, the in-flight
-        # indicator, the question, the tasks and the commands offered after a
-        # slash keep the rows the display has left above it, so the frame
-        # around the text is never cut. The messages the owner sent and whose
-        # requests have not started yet keep their full rows too: they are
-        # never shortened or pushed away while the screen redraws around them.
+        # The input window is drawn whole; the running actions, the section,
+        # the in-flight indicator, the question, the tasks and the commands
+        # offered after a slash keep the rows the display has left above it,
+        # so the frame around the text is never cut. The messages the owner
+        # sent and whose requests have not started yet keep their full rows
+        # too: they are never shortened or pushed away while the screen redraws
+        # around them. The running actions come first: what is running stays
+        # on the screen for as long as it runs, drawn in place as it moves.
         # The question comes before the indicator and the section: it is what
         # the keyboard is acting on, the indicator persists for the whole
         # request and the commands offered stand nearest the input window they
@@ -2915,6 +2893,9 @@ class ScreenPainter:
         # already says what it says is not written a second time.
         limit = max(0, height - 1 - BLOCK_ROWS)
         room = max(0, limit - INPUT_MIN_ROWS - len(waiting))
+        if len(running) > room:
+            running = running[:room]
+        room = max(0, room - len(running))
         if len(question) > room:
             question = question[:room]
         if len(indicator) > max(0, room - len(question)):
@@ -2931,6 +2912,7 @@ class ScreenPainter:
             min(
                 MAX_INPUT_ROWS + 2,
                 limit
+                - len(running)
                 - len(section)
                 - len(indicator)
                 - len(question)
@@ -2940,9 +2922,10 @@ class ScreenPainter:
             ),
         )
         region, place = composition.input_lines(width, text, prompt, caret, rows)
-        last = len(section) + len(indicator)
+        last = len(running) + len(section) + len(indicator)
         region = (
-            section
+            running
+            + section
             + indicator
             + question
             + waiting
@@ -2952,7 +2935,8 @@ class ScreenPainter:
             + composition.block_lines(width)
         )
         place = (
-            len(section)
+            len(running)
+            + len(section)
             + len(indicator)
             + len(question)
             + len(waiting)

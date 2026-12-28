@@ -330,7 +330,9 @@ class LiveOrderTest(OrderCase):
         task_change = "%s task t-1 open the entry point: running → done" % (
             ACTIVITY_MARKER
         )
-        stage_change = "%s release stage: finalize" % ACTIVITY_MARKER
+        stage_change = (
+            "%s release stage: finalize · release 0.10.0" % ACTIVITY_MARKER
+        )
         self.open(self.baseline())
         self.set_state(
             self.state(
@@ -399,8 +401,31 @@ class LiveOrderTest(OrderCase):
             )
         )
         self.session.submit("move the work")
+        # While the action is still running its entry stands on the screen
+        # reading as running; the later entries never wait behind it.
+        self.assertTrue(
+            wait_for(
+                lambda: "read_file src/app.py  running" in self.shown()
+                and task_change in self.shown()
+            ),
+            "the running action or the later entry never appeared:\n%s"
+            % self.shown(),
+        )
         self.finish()
-        self.assert_in_order(ACTION_MARKER, task_change, stage_change)
+        shown = self.shown()
+        action_rows = [
+            row
+            for row in self.rows()
+            if row.startswith(ACTION_MARKER + " read_file src/app.py")
+        ]
+        self.assertEqual(len(action_rows), 1, shown)
+        self.assertTrue(action_rows[0].endswith("done"), shown)
+        # Each entry settled in the order the work reported it: the task change
+        # came before the action's outcome, which came before the stage change.
+        self.assertIn(task_change, shown)
+        self.assertIn(stage_change, shown)
+        self.assertLess(shown.index(task_change), shown.index(action_rows[0]))
+        self.assertLess(shown.index(action_rows[0]), shown.index(stage_change))
 
     def test_shown_entries_keep_their_place_as_later_entries_arrive(self) -> None:
         task_change = "%s task t-1 open the entry point: running → done" % (
@@ -409,7 +434,9 @@ class LiveOrderTest(OrderCase):
         second_change = "%s task t-2 record the decision: running → done" % (
             ACTIVITY_MARKER
         )
-        stage_change = "%s release stage: finalize" % ACTIVITY_MARKER
+        stage_change = (
+            "%s release stage: finalize · release 0.10.0" % ACTIVITY_MARKER
+        )
         self.open(self.baseline())
         self.set_state(
             self.state(
