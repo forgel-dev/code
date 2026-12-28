@@ -83,6 +83,25 @@ def state_handler(state):
                 }
             )
             return True
+        if name == "say":
+            for step in list(state.get("say") or []):
+                if "sleep" in step:
+                    time.sleep(float(step["sleep"]))
+                elif "text" in step:
+                    request.output(
+                        {
+                            "kind": "text",
+                            "text": step["text"],
+                            "project": state.get("project") or "",
+                        }
+                    )
+                elif "action" in step:
+                    request.output(dict(step["action"]))
+                elif "final" in step:
+                    request.result(dict(step["final"]))
+                    return True
+            request.result({"ok": True, "reply": ""})
+            return True
         request.result({"ok": True})
         return True
 
@@ -971,6 +990,257 @@ class DrawnShortDiffTest(FeedCase):
             [entry for entry in self.daemon.requests if entry["operation"] == "say"],
             [],
         )
+
+
+class DrawnLiveOrderTest(FeedCase):
+    def test_a_running_feed_action_never_holds_back_later_entries(self) -> None:
+        state = {
+            "project": "acme",
+            "tasks": [
+                {"id": "t-1", "state": "running", "title": "open the entry point"}
+            ],
+            "release": {"version": "0.9.0", "state": "running", "stage": "audit"},
+        }
+        session = self.start(state, project="acme", drawn=True, size=(96, 34))
+        session.start_work_feed()
+        self.drain_until(
+            session,
+            lambda: any("in progress: t-1" in row for row in session.section),
+            "the opening snapshot never arrived",
+        )
+        # An action reported started that never reports an outcome.
+        self.daemon.push_event(
+            "activity",
+            id="a-long",
+            state="running",
+            project="acme",
+            release="0.9.0",
+            task="t-1",
+            stage="developer",
+            work="task",
+            actor="coder",
+            action="edit",
+            target="src/long.py",
+        )
+        self.drain_until(
+            session,
+            lambda: any("src/long.py" in entry for entry in self.actions(session)),
+            "the running action never reached the session",
+        )
+        self.assertNotIn("src/long.py", self.drawn())
+
+        # A task status change and a release stage transition follow while the
+        # action is still running: they reach the drawn screen in order.
+        self.daemon.push_event(
+            "progress",
+            project="acme",
+            work="task",
+            id="t-1",
+            title="open the entry point",
+            stage="done",
+        )
+        self.daemon.push_event(
+            "progress",
+            project="acme",
+            work="release",
+            release="0.9.0",
+            release_stage="finalization",
+        )
+        self.drain_until(
+            session,
+            lambda: "release stage: finalization" in self.drawn(),
+            "the release stage transition never reached the drawn screen",
+        )
+        shown = self.drawn()
+        self.assertIn("task t-1 open the entry point: running → done", shown)
+        action_rows = [line for line in shown.splitlines() if "src/long.py" in line]
+        self.assertEqual(len(action_rows), 1, shown)
+        self.assertIn("running", action_rows[0])
+        self.assertLess(shown.index("src/long.py"), shown.index("task t-1"))
+        self.assertLess(
+            shown.index("task t-1"), shown.index("release stage: finalization")
+        )
+        # Later work keeps appearing behind it.
+        self.daemon.push_event(
+            "activity",
+            id="a-later",
+            state="completed",
+            project="acme",
+            actor="coder",
+            action="read_file",
+            target="src/after.py",
+        )
+        self.drain_until(
+            session,
+            lambda: "src/after.py" in self.drawn(),
+            "the later action never reached the drawn screen",
+        )
+        self.assertIn("src/long.py", self.drawn())
+
+    def test_a_feed_action_that_stays_running_keeps_later_entries_moving(
+        self,
+    ) -> None:
+        state = {
+            "project": "acme",
+            "tasks": [
+                {"id": "t-1", "state": "running", "title": "open the entry point"}
+            ],
+            "release": {"version": "0.9.0", "state": "running", "stage": "audit"},
+            "say": [
+                {"sleep": 2.0},
+                {"text": "the answer"},
+                {"final": {"ok": True}},
+            ],
+        }
+        session = self.start(state, project="acme", drawn=True, size=(96, 34))
+        session.start_work_feed()
+        self.drain_until(
+            session,
+            lambda: any("in progress: t-1" in row for row in session.section),
+            "the opening snapshot never arrived",
+        )
+        session.submit("do the work")
+        self.assertTrue(
+            wait_for(lambda: session.composition.live() is not None, timeout=5.0),
+            "the request never started",
+        )
+        self.daemon.push_event(
+            "activity",
+            id="a-live",
+            state="running",
+            project="acme",
+            release="0.9.0",
+            task="t-1",
+            stage="developer",
+            work="task",
+            actor="coder",
+            action="edit",
+            target="src/live.py",
+        )
+        self.assertTrue(
+            wait_for(
+                lambda: any(
+                    "src/live.py" in entry for entry in self.actions(session)
+                ),
+                timeout=5.0,
+            ),
+            "the running feed action never reached the session",
+        )
+        self.daemon.push_event(
+            "progress",
+            project="acme",
+            work="release",
+            release="0.9.0",
+            release_stage="finalization",
+        )
+        self.assertTrue(
+            wait_for(
+                lambda: "release stage: finalization" in self.drawn(),
+                timeout=5.0,
+            ),
+            "the release stage transition never reached the drawn screen:\n%s"
+            % self.drawn(),
+        )
+        shown = self.drawn()
+        self.assertIn("src/live.py", shown)
+        self.assertLess(
+            shown.index("src/live.py"), shown.index("release stage: finalization")
+        )
+        self.assertTrue(
+            session.wait_for_idle(20.0),
+            "the request never ended:\n%s" % self.drawn(),
+        )
+        # The request's end never freezes what the work reports next.
+        self.daemon.push_event(
+            "activity",
+            id="a-next",
+            state="completed",
+            project="acme",
+            actor="coder",
+            action="read_file",
+            target="src/next.py",
+        )
+        self.drain_until(
+            session,
+            lambda: "src/next.py" in self.drawn(),
+            "the entry after the request never reached the drawn screen",
+        )
+        final = self.drawn()
+        self.assertEqual(final.count("src/live.py"), 1, final)
+        self.assertIn("release stage: finalization", final)
+        self.assertIn("src/next.py", final)
+
+    def test_a_pending_feed_action_is_shown_when_the_request_ends(self) -> None:
+        state = {
+            "project": "acme",
+            "tasks": [
+                {"id": "t-1", "state": "running", "title": "open the entry point"}
+            ],
+            "release": {"version": "0.9.0", "state": "running", "stage": "audit"},
+            "say": [
+                {"sleep": 1.2},
+                {"text": "the answer"},
+                {"final": {"ok": True}},
+            ],
+        }
+        session = self.start(state, project="acme", drawn=True, size=(96, 34))
+        session.start_work_feed()
+        self.drain_until(
+            session,
+            lambda: any("in progress: t-1" in row for row in session.section),
+            "the opening snapshot never arrived",
+        )
+        session.submit("do the work")
+        self.assertTrue(
+            wait_for(lambda: session.composition.live() is not None, timeout=5.0),
+            "the request never started",
+        )
+        self.daemon.push_event(
+            "activity",
+            id="a-held",
+            state="running",
+            project="acme",
+            actor="coder",
+            action="edit",
+            target="src/held.py",
+        )
+        self.assertTrue(
+            wait_for(
+                lambda: any(
+                    "src/held.py" in entry for entry in self.actions(session)
+                ),
+                timeout=5.0,
+            ),
+            "the running feed action never reached the session",
+        )
+        self.assertTrue(
+            session.wait_for_idle(20.0),
+            "the request never ended:\n%s" % self.drawn(),
+        )
+        self.assertTrue(
+            wait_for(lambda: "src/held.py" in self.drawn(), timeout=5.0),
+            "the held feed action never reached the drawn screen:\n%s"
+            % self.drawn(),
+        )
+        # What the work reports after the request appears behind the entry the
+        # request held, and the held entry stays written once.
+        self.daemon.push_event(
+            "progress",
+            project="acme",
+            work="release",
+            release="0.9.0",
+            release_stage="finalization",
+        )
+        self.drain_until(
+            session,
+            lambda: "release stage: finalization" in self.drawn(),
+            "the release stage transition never reached the drawn screen",
+        )
+        shown = self.drawn()
+        self.assertLess(
+            shown.index("src/held.py"), shown.index("release stage: finalization")
+        )
+        self.assertEqual(shown.count("src/held.py"), 1, shown)
 
 
 class FeedMaskingTest(FeedCase):
