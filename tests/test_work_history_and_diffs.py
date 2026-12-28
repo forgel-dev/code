@@ -1077,6 +1077,98 @@ class DrawnLiveOrderTest(FeedCase):
         )
         self.assertIn("src/long.py", self.drawn())
 
+    def test_a_feed_action_that_stays_running_keeps_later_entries_moving(
+        self,
+    ) -> None:
+        state = {
+            "project": "acme",
+            "tasks": [
+                {"id": "t-1", "state": "running", "title": "open the entry point"}
+            ],
+            "release": {"version": "0.9.0", "state": "running", "stage": "audit"},
+            "say": [
+                {"sleep": 2.0},
+                {"text": "the answer"},
+                {"final": {"ok": True}},
+            ],
+        }
+        session = self.start(state, project="acme", drawn=True, size=(96, 34))
+        session.start_work_feed()
+        self.drain_until(
+            session,
+            lambda: any("in progress: t-1" in row for row in session.section),
+            "the opening snapshot never arrived",
+        )
+        session.submit("do the work")
+        self.assertTrue(
+            wait_for(lambda: session.composition.live() is not None, timeout=5.0),
+            "the request never started",
+        )
+        self.daemon.push_event(
+            "activity",
+            id="a-live",
+            state="running",
+            project="acme",
+            release="0.9.0",
+            task="t-1",
+            stage="developer",
+            work="task",
+            actor="coder",
+            action="edit",
+            target="src/live.py",
+        )
+        self.assertTrue(
+            wait_for(
+                lambda: any(
+                    "src/live.py" in entry for entry in self.actions(session)
+                ),
+                timeout=5.0,
+            ),
+            "the running feed action never reached the session",
+        )
+        self.daemon.push_event(
+            "progress",
+            project="acme",
+            work="release",
+            release="0.9.0",
+            release_stage="finalization",
+        )
+        stage_entry = screen.ACTIVITY_MARKER + " release stage: finalization"
+        self.assertTrue(
+            wait_for(
+                lambda: stage_entry in self.drawn(),
+                timeout=5.0,
+            ),
+            "the release stage transition never reached the drawn screen:\n%s"
+            % self.drawn(),
+        )
+        shown = self.drawn()
+        self.assertIn("src/live.py", shown)
+        self.assertLess(shown.index("src/live.py"), shown.index(stage_entry))
+        self.assertTrue(
+            session.wait_for_idle(20.0),
+            "the request never ended:\n%s" % self.drawn(),
+        )
+        # The request's end never freezes what the work reports next.
+        self.daemon.push_event(
+            "activity",
+            id="a-next",
+            state="completed",
+            project="acme",
+            actor="coder",
+            action="read_file",
+            target="src/next.py",
+        )
+        self.drain_until(
+            session,
+            lambda: "src/next.py" in self.drawn(),
+            "the entry after the request never reached the drawn screen",
+        )
+        final = self.drawn()
+        self.assertEqual(final.count("src/live.py"), 1, final)
+        self.assertIn(stage_entry, final)
+        self.assertIn("src/next.py", final)
+
     def test_a_running_action_holds_later_entries_in_order_until_its_block_ends(
         self,
     ) -> None:
