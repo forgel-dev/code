@@ -2755,6 +2755,7 @@ START_OF_ROW = "\r"
 ERASE_BELOW = "\x1b[J"
 ERASE_ROW = "\x1b[K"
 NEXT_ROW = "\r\n"
+HOME_AND_CLEAR = "\x1b[H\x1b[2J"
 
 # The styling a written piece carries, which takes no cells of its own.
 STYLE = re.compile(r"\x1b\[[0-9;]*m")
@@ -2932,7 +2933,10 @@ class ScreenPainter:
         # The identity opens the visible screen and the newer entries follow it.
         # The rows the bound does not fill stay blank under the live part, so
         # the state the session reads as it opens lands there without scrolling
-        # the identity off the screen and no older entry shows on it.
+        # the identity off the screen and no older entry shows on it. The older
+        # part is pushed into the terminal's own scrollback before the visible
+        # screen is cleared and returned to its top, so it stays reachable while
+        # the screen opens with the identity as its first row.
         self.startup_tail = max(
             0,
             height
@@ -2941,11 +2945,14 @@ class ScreenPainter:
             - follow
             - len(region),
         )
-        return (
-            self._lines_text(older)
-            + identity
-            + self._lines_text(recent)
-        )
+        posted = ""
+        if older:
+            posted = (
+                self._lines_text(older)
+                + "\n" * (max(1, height) + 1)
+                + HOME_AND_CLEAR
+            )
+        return posted + identity + self._lines_text(recent)
 
     def paint(
         self,

@@ -2592,6 +2592,143 @@ class TerminalActionShapeTest(FeedCase):
         self.assertEqual(settled[0].group("state"), "done", self.drawn())
         self.assertIn("read 12 bytes", self.drawn())
 
+    def test_real_tool_records_show_running_and_settle_distinct_actions(self):
+        def record(kind, ident, tool, state, target, **extra):
+            payload = {
+                "kind": kind,
+                "id": ident,
+                "tool": tool,
+                "state": state,
+                "target": target,
+            }
+            payload.update(extra)
+            return {"action": payload}
+
+        first = "app/fixture_notes/for_the_owner/written_for_the_activity_view.txt"
+        state = {
+            "project": "acme",
+            "tasks": [],
+            "release": {"version": "0.9.0", "state": "running", "stage": "audit"},
+            "say": [
+                record("tool", "say.1", "read_file", "started", first),
+                {"sleep": 0.4},
+                record("tool_result", "say.1", "read_file", "completed", first),
+                {"sleep": 0.1},
+                record("tool", "say.2", "write_file", "started", "app/locked.txt"),
+                record(
+                    "tool_result",
+                    "say.2",
+                    "write_file",
+                    "completed",
+                    "app/locked.txt",
+                    error={"code": "locked", "message": "the file is locked"},
+                ),
+                {"sleep": 0.1},
+                record("tool", "say.3", "read_file", "started", "app/same.txt"),
+                record(
+                    "tool_result", "say.3", "read_file", "completed", "app/same.txt"
+                ),
+                record("tool", "say.4", "read_file", "started", "app/same.txt"),
+                record(
+                    "tool_result", "say.4", "read_file", "completed", "app/same.txt"
+                ),
+                {"sleep": 0.1},
+                {"final": {"ok": True}},
+            ],
+        }
+        session = self.start(state, project="acme", drawn=True, size=(110, 30))
+        session.submit("look at the notes")
+
+        def running_row() -> bool:
+            return any(
+                match
+                and match.group("tool") == "read_file"
+                and match.group("target").startswith("app/fixture_notes/")
+                and match.group("state") == "running"
+                for match in (
+                    ACTION_ENTRY_ROW.match(row.rstrip())
+                    for row in self.drawn().splitlines()
+                )
+            )
+
+        self.assertTrue(
+            wait_for(running_row, timeout=5.0),
+            "no running action row reached the screen:\n%s" % self.drawn(),
+        )
+        self.assertTrue(session.wait_for_idle(15.0), self.drawn())
+        time.sleep(0.1)
+        session.paint()
+        rows = [
+            match
+            for match in (
+                ACTION_ENTRY_ROW.match(row.rstrip())
+                for row in self.drawn().splitlines()
+            )
+            if match
+        ]
+        settled_read = [
+            match
+            for match in rows
+            if match.group("tool") == "read_file"
+            and match.group("target").startswith("app/fixture_notes/")
+        ]
+        self.assertEqual(len(settled_read), 1, self.drawn())
+        self.assertEqual(settled_read[0].group("state"), "done")
+        failed_write = [
+            match for match in rows if match.group("tool") == "write_file"
+        ]
+        self.assertEqual(len(failed_write), 1, self.drawn())
+        self.assertEqual(failed_write[0].group("state"), "failed")
+        self.assertIn("the file is locked", self.drawn())
+        # Two distinct actions on the same target settle as their own entries.
+        same = [
+            match
+            for match in rows
+            if match.group("tool") == "read_file"
+            and match.group("target") == "app/same.txt"
+        ]
+        self.assertEqual(len(same), 2, self.drawn())
+        self.assertEqual([match.group("state") for match in same], ["done", "done"])
+        self.assertNotIn("running", "\n".join(
+            match.group(0) for match in rows
+        ))
+
+    def test_a_stream_retry_names_the_action_it_repeats_by_action_and_target(self):
+        def record(kind, ident, state, **extra):
+            payload = {
+                "kind": kind,
+                "id": ident,
+                "tool": "read_file",
+                "state": state,
+                "target": "app/retry.py",
+            }
+            payload.update(extra)
+            return {"action": payload}
+
+        state = {
+            "project": "acme",
+            "tasks": [],
+            "release": {"version": "0.9.0", "state": "running", "stage": "audit"},
+            "say": [
+                record("tool", "say.1", "started"),
+                record("tool_result", "say.1", "completed"),
+                record("tool", "say.2", "started", retry_of="say.1"),
+                record("tool_result", "say.2", "completed", retry_of="say.1"),
+                {"final": {"ok": True}},
+            ],
+        }
+        session = self.start(state, project="acme", drawn=True, size=(110, 30))
+        session.submit("read it")
+        self.assertTrue(session.wait_for_idle(15.0), self.drawn())
+        time.sleep(0.1)
+        session.paint()
+        shown = self.drawn()
+        self.assertIn("retry of read_file app/retry.py", shown)
+        self.assertNotIn("retry of say.1", shown)
+        entries = self.drawn_actions()
+        retried = [entry for entry in entries if "app/retry.py" in entry]
+        self.assertEqual(len(retried), 2, shown)
+
     def test_a_reused_identifier_names_the_second_action_on_its_own_entry(self):
         state = {
             "project": "acme",
@@ -2747,6 +2884,72 @@ class TerminalActionShapeTest(FeedCase):
             "the task named by its title in the task field never moved",
         )
 
+    def test_the_real_task_progress_report_shows_the_arrow_row_in_the_main_area(self):
+        task_id = "20260102000004_checks-task"
+        state = {
+            "project": "acme",
+            "tasks": [
+                {
+                    "id": task_id,
+                    "state": "running",
+                    "title": "the checks task",
+                    "stage": "implementing the change",
+                }
+            ],
+            "release": {
+                "version": "the live activity release",
+                "state": "running",
+                "stage": "finalizing",
+            },
+        }
+        session = self.start(state, project="acme", drawn=True, size=(110, 40))
+        session.start_work_feed()
+        self.drain_until(
+            session,
+            lambda: any("in progress: %s" % task_id in row for row in session.section),
+            "the opening snapshot never arrived",
+        )
+        # A later snapshot without tasks leaves the transition comparison
+        # anchored on the task state the session already saw.
+        session.apply_feed_snapshot(
+            {
+                "project": "acme",
+                "tasks": [],
+                "release": {"version": "the live activity release", "state": "running"},
+            }
+        )
+        self.daemon.push_event(
+            "progress",
+            work="task",
+            project="acme",
+            release="the live activity release",
+            task=task_id,
+            id=task_id,
+            title="the checks task",
+            stage="done",
+            task_stage="running the quality checks",
+            final=True,
+        )
+        self.drain_until(
+            session,
+            lambda: any(
+                re.match(r"^\s*▸\s*task\b", row)
+                and "→" in row
+                and task_id in row
+                and "done" in row
+                for row in self.drawn().splitlines()
+            ),
+            "the real task progress report never reached the main area:\n%s"
+            % self.drawn(),
+        )
+        row = next(
+            line
+            for line in self.drawn().splitlines()
+            if "→" in line and task_id in line
+        )
+        self.assertIn("running → done", row)
+        self.assertIn("the checks task", row)
+
 
 class OpeningScreenTopTest(unittest.TestCase):
     def test_the_identity_stands_at_the_top_and_the_state_lands_below_it(self):
@@ -2812,6 +3015,68 @@ class OpeningScreenTopTest(unittest.TestCase):
             self.assertIn(code, raw, region)
         self.assertNotIn("question 00", visible)
         self.assertGreater(len(startup.history_rows(rows)), 0)
+
+    def test_the_long_opening_history_stands_below_the_identity_on_50_rows(self):
+        import tests.test_startup_history as startup
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        home = Path(tmp.name)
+        saved = dict(os.environ)
+        self.addCleanup(lambda: (os.environ.clear(), os.environ.update(saved)))
+        os.environ.clear()
+        os.environ.update({"TERM": "xterm-256color"})
+        state = {
+            "project": {"id": "acme", "name": "acme"},
+            "tasks": [
+                {"id": "t-1", "state": "done", "title": "first"},
+                {"id": "t-2", "state": "queued", "title": "second"},
+            ],
+            "release": None,
+        }
+        daemon = start_daemon(self, home / "engine-home", handler=state_handler(state))
+        os.environ["FORGEL_HOME"] = str(daemon.home)
+        workspace = home / "ws"
+        workspace.mkdir()
+        transcript = startup.Transcript(
+            home / "session" / "conversations", str(workspace)
+        )
+        transcript.sync(startup.turns(16))
+        out = startup.Screen(100, 50)
+        session = interactive.InteractiveSession(
+            Engine(str(home / "forgel")),
+            Session(home / "session" / "session.json"),
+            out,
+            out,
+            terminal=Terminal(out, out, size=(100, 50)),
+            place=str(workspace),
+        )
+        self.addCleanup(close_session, session)
+        session.engine_version = "0.9.0"
+        session.resolve_active_project()
+        session.paint()
+        session.refresh(quiet=True)
+        session.paint()
+        rows = out.rows()
+        visible = "\n".join(rows)
+        self.assertEqual(rows[0], interactive.LOGO[0], visible)
+        logo_rows = list(interactive.LOGO)
+        self.assertEqual(rows[: len(logo_rows)], logo_rows, visible)
+        self.assertEqual(rows[len(logo_rows)], "Forgel Code %s" % interactive.__version__)
+        self.assertEqual(rows[len(logo_rows) + 1], "Engine 0.9.0")
+        history = startup.history_rows(rows)
+        self.assertGreater(len(history), 0, visible)
+        answers = [row for row in history if row.startswith("answer ")]
+        self.assertGreater(len(answers), 0, visible)
+        self.assertLess(len(answers), 16, visible)
+        self.assertTrue(any(row.startswith("you question") for row in history))
+        self.assertIn("question 00", "\n".join(out.display.history))
+        self.assertIn(interactive.PROMPT, visible)
+        self.assertEqual(sum(row.startswith(screen.INPUT_TOP_LEFT) for row in rows), 1)
+        self.assertEqual(sum(row.startswith(screen.INPUT_BOTTOM_LEFT) for row in rows), 1)
+        raw = out.getvalue()
+        for region in ("project", "tasks", "work", "input"):
+            self.assertIn("\x1b[%sm" % screen.REGION_CODES[region], raw, region)
 
 
 if __name__ == "__main__":

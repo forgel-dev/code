@@ -3873,7 +3873,6 @@ def identity_lines(
     room = max(1, width)
     drawn = [row for row in LOGO if cell_width(row) <= room]
     rows = list(drawn) if len(drawn) == len(LOGO) else [COMPACT_LOGO]
-    rows.append("")
     rows.append("%s %s" % (PRODUCT_NAME, client_version))
     reported = (engine_version or "").strip()
     if reported:
@@ -4696,6 +4695,10 @@ class InteractiveSession:
         # entries and nothing is repeated while the report stays the same.
         self.activity_tasks: Dict[str, Dict[str, Dict[str, str]]] = {}
         self.activity_stages: Dict[str, Optional[str]] = {}
+        # The task states each project has ever reported, so a transition an
+        # event reports is still stated as a change when the snapshot beside it
+        # no longer carries the task it left.
+        self.task_state_history: Dict[str, Dict[str, Dict[str, str]]] = {}
         # The release stage each project last reported, read on that project's
         # own key with no project set, so every project's state follows its own
         # release and no project's stage stands in for another's.
@@ -5116,6 +5119,7 @@ class InteractiveSession:
         self.release_counts = None
         self.activity_tasks = {}
         self.activity_stages = {}
+        self.task_state_history = {}
         self.project_stages = {}
         self.running_task = None
         self.work_outcome = None
@@ -6887,14 +6891,22 @@ class InteractiveSession:
             }
             order.append(key)
         previous = self.activity_tasks.get(scope)
+        history = self.task_state_history.setdefault(scope, {})
+        known: Dict[str, Dict[str, str]] = {}
+        for key, value in history.items():
+            known[key] = value
+        for key, value in (previous or {}).items():
+            known[key] = value
         self.activity_tasks[scope] = current
-        if previous is None:
+        if previous is None and (not from_event or not known):
+            for key in order:
+                history[key] = current[key]
             return []
         label = project_label or self.project_label(scope)
         reported: List[str] = []
         for key in order:
             now = current[key]
-            before = previous.get(key)
+            before = known.get(key)
             if before is None:
                 if not from_event:
                     continue
@@ -6927,6 +6939,8 @@ class InteractiveSession:
                     now["stage"],
                 )
                 reported.append(base + self.activity_attribution(label, base))
+        for key in order:
+            history[key] = current[key]
         return reported
 
     def observe_stage(
@@ -7537,8 +7551,12 @@ class InteractiveSession:
         if item is not None and explicit and not self.same_action(item.data, data):
             # A reused identifier naming another action is that action's entry.
             item = None
-        if item is None:
-            item = self.feed_action_by_key.get(key)
+        if item is None and not retry_ref:
+            matched = self.feed_action_by_key.get(key)
+            if matched is not None:
+                held = str(matched.data.get("id") or "")
+                if not identifier or not held or held == identifier:
+                    item = matched
         if item is not None:
             previous_outcome = str(item.data.get("outcome") or "")
             final_states = (ACTION_DONE, ACTION_FAILED, ACTION_NOT_COMPLETED)
@@ -8621,25 +8639,42 @@ class InteractiveSession:
             data = self.action_text(event)
             identifier = str(data.get("id") or "")
             key = self.action_key(data, self.project or "")
+            retry_ref = str(data.get("retry_of") or "")
+            if retry_ref:
+                # A retry names the action it repeats by the action and target
+                # the owner already saw, never by an identifier it never saw.
+                reference = self.retry_reference(retry_ref, None, retry_ref)
+                data["retry_of"] = reference or self.action_reference(
+                    data, retry_ref
+                )
             item = None
-            if data.get("name") or data.get("target"):
-                # The same action reported again is the same entry, whatever
-                # identifier the report carries; an identifier repeated for
-                # another action opens that action's own entry.
-                item = self.stream_action_keys.get(key)
-            if item is None and identifier:
+            if identifier:
                 item = self.feed_action_items.get(identifier) or (
                     self.stream_action_items.get(identifier)
                 )
-                if item is not None and item.kind == ACTION and not self.same_action(
-                    item.data, data
-                ):
-                    item = None
+                if item is not None and item.kind == ACTION:
+                    if not self.same_action(item.data, data):
+                        item = None
+                    elif (
+                        retry_ref
+                        and str(item.data.get("id") or "") == retry_ref
+                    ):
+                        # The retry is its own entry, never a rewrite of the
+                        # action it repeats.
+                        item = None
+            if item is None and not retry_ref:
+                matched = self.stream_action_keys.get(key)
+                if matched is not None and matched.kind == ACTION:
+                    held = str(matched.data.get("id") or "")
+                    if not identifier or not held:
+                        # A report that names no identifier, or one whose entry
+                        # was opened without one, is the same action.
+                        item = matched
             if item is not None and item.kind == ACTION:
-                # The live feed already opened this action's entry: settle the
-                # same entry instead of showing the action a second time.
+                # The same action reported again settles that one entry; a new
+                # action, even on the same target, opens its own entry.
                 self.merge_action_item(item, data)
-                if data.get("id") and not item.data.get("id"):
+                if identifier and not item.data.get("id"):
                     item.data["id"] = identifier
             else:
                 item = self.composition.report_action(data)
@@ -8730,6 +8765,7 @@ class InteractiveSession:
         self.release_counts = None
         self.activity_tasks = {}
         self.activity_stages = {}
+        self.task_state_history = {}
         self.project_stages = {}
         self.abandon_feed_actions()
         self.feed_action_items = {}
@@ -8776,6 +8812,7 @@ class InteractiveSession:
         self.release_counts = None
         self.activity_tasks = {}
         self.activity_stages = {}
+        self.task_state_history = {}
         self.project_stages = {}
         self.abandon_feed_actions()
         self.feed_action_items = {}

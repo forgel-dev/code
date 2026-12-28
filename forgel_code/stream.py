@@ -613,17 +613,31 @@ def _event_of(payload: Dict[str, Any]) -> Optional[Event]:
     return None
 
 
+def _reason_text(value: Any) -> str:
+    """A reported failure cause as readable text."""
+    if isinstance(value, dict):
+        for name in ("message", "reason", "detail", "error", "text"):
+            found = value.get(name)
+            if isinstance(found, str) and found.strip():
+                return found.strip()
+    return _text_of(value)
+
+
 def _action_outcome(payload: Dict[str, Any]) -> str:
     """How one action ended, from the state its event reports.
 
     A report that names no state at all is the action's one and only report, so
-    it is shown as its final outcome; so is a state that names an end.
+    it is shown as its final outcome; so is a state that names an end. A report
+    carrying an error object names a failed action even when its state says
+    only that the step ended.
     """
     raw = _first(payload, ACTION_STATE_FIELDS)
     state = str(raw).strip().lower() if raw is not None else ""
     if state in STARTED_STATES:
         return ACTION_STARTED
     if state in FAILED_STATES:
+        return ACTION_FAILED
+    if payload.get("error") not in (None, "", {}, []):
         return ACTION_FAILED
     if not state and payload.get("ok") is False:
         # A report that failed its own success flag names no other state.
@@ -650,7 +664,7 @@ def _action_event(payload: Dict[str, Any]) -> Optional[Event]:
     if outcome == ACTION_FAILED:
         reason = detail if detail is not None else result
         if reason is not None:
-            data["reason"] = _text_of(reason)
+            data["reason"] = _reason_text(reason)
     elif outcome == ACTION_DONE:
         # A finished action carries what it produced, not a failure reason.
         if result is not None:
