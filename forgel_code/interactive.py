@@ -4143,14 +4143,18 @@ def feed_activity_action(
     # The work-event contract carries an action's result or failure cause in
     # ``detail``: the cause on a failed action, the result otherwise.
     detail = _feed_text(payload.get("detail"))
+    progress_detail = ""
     if detail and event != "activity_progress":
         if outcome in (ACTION_FAILED, ACTION_NOT_COMPLETED):
             reason = reason or detail
+        elif outcome == ACTION_STARTED:
+            # What a running action reports is its latest progress.
+            progress_detail = detail
         else:
             result = result or detail
     if reason and outcome in (ACTION_FAILED, ACTION_NOT_COMPLETED):
         data["reason"] = reason
-    if result:
+    if result and outcome != ACTION_STARTED:
         data["result"] = result
     stage = _feed_text(_feed_first(payload, ("stage", "task_stage", "work_stage")))
     if stage:
@@ -4187,6 +4191,8 @@ def feed_activity_action(
         )
         if detail:
             progress = (progress + " " + detail).strip() if progress else detail
+    if progress_detail:
+        progress = (progress + " " + progress_detail).strip() if progress else progress_detail
     if progress:
         data["progress"] = progress
     if project_label:
@@ -4304,23 +4310,31 @@ def feed_activity_event(payload: Dict[str, Any], event: str) -> bool:
     """
     if event in ACTIVITY_EVENT_KINDS or event in stream.ACTION_KINDS:
         return True
-    if event in ("", "snapshot", "progress", "idle") or event in WORK_CHANGE_KINDS:
+    if event in ("", "snapshot", "idle") or event in WORK_CHANGE_KINDS:
         return False
     if str(payload.get("work") or "").strip().lower() in ("task", "release"):
         return False
     if _feed_first(payload, FEED_ACTION_NAME_FIELDS) is None:
         return False
-    return any(
+    explicit = any(
         name in payload
         for name in (
-            "state",
-            "status",
+            "action",
+            "tool",
+            "tool_name",
+            "operation",
             "target",
             "actor",
-            "progress",
-            "detail",
-            "ok",
         )
+    )
+    if explicit:
+        # A report naming an action and what it acted on is that action's
+        # report, whatever kind of event it travelled in.
+        return True
+    if event == "progress":
+        return False
+    return _feed_first(payload, FEED_ACTION_NAME_FIELDS) is not None and any(
+        name in payload for name in ("state", "status", "detail", "ok")
     )
 
 
@@ -4448,24 +4462,38 @@ def feed_task_update(
         return list(current)
     updated = [dict(item) for item in current]
     key = task_key(entry)
+    identifiers = {
+        str(entry.get(name) or "").strip().lower()
+        for name in ("id", "task_id")
+        if str(entry.get(name) or "").strip()
+    }
+    title = str(entry.get("title") or entry.get("name") or "").strip().lower()
     match = None
     for index, existing in enumerate(updated):
         if task_key(existing) == key:
             match = index
             break
     if match is None:
-        title = str(entry.get("title") or entry.get("name") or "").strip().lower()
-        named = [
-            index
-            for index, existing in enumerate(updated)
-            if title
-            and str(existing.get("title") or existing.get("name") or "")
-            .strip()
-            .lower()
-            == title
-        ]
-        if len(named) == 1:
-            match = named[0]
+        for index, existing in enumerate(updated):
+            existing_ids = {
+                str(existing.get(name) or "").strip().lower()
+                for name in ("id", "task_id")
+                if str(existing.get(name) or "").strip()
+            }
+            existing_title = str(
+                existing.get("title") or existing.get("name") or ""
+            ).strip().lower()
+            if identifiers and identifiers & existing_ids:
+                match = index
+                break
+            if title and existing_title and title == existing_title:
+                match = index
+                break
+            if identifiers and existing_title and existing_title in identifiers:
+                # A report that puts the task's title in its identifier field
+                # still moves the task the owner saw under that title.
+                match = index
+                break
     if match is not None:
         existing = updated[match]
         merged = dict(existing)
@@ -4474,10 +4502,15 @@ def feed_task_update(
             if existing.get(name):
                 # The task keeps the identifier the owner already saw it under.
                 merged[name] = existing[name]
+        if not merged.get("title") and existing.get("title"):
+            merged["title"] = existing["title"]
         if entry.get("status"):
             # The progress report's status is the task's state now; an older
             # alias beside it must not keep naming the state it left.
             merged.pop("state", None)
+            merged.pop("phase", None)
+        elif entry.get("state"):
+            merged.pop("status", None)
             merged.pop("phase", None)
         updated[match] = merged
         return updated
@@ -4496,25 +4529,49 @@ def feed_progress_task(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     if work not in ("", "task"):
         return None
     entry: Dict[str, Any] = {}
+    raw_task = payload.get("task")
+    if isinstance(raw_task, dict):
+        entry.update(
+            {name: value for name, value in raw_task.items() if value is not None}
+        )
     identifier: Any = None
-    for name in ("task", "work_id", "task_id", "id"):
-        candidate = payload.get(name)
-        if isinstance(candidate, (str, int, float)) and str(candidate).strip():
-            identifier = candidate
-            break
-    if identifier is not None:
+    if isinstance(raw_task, (str, int, float)) and str(raw_task).strip():
+        identifier = raw_task
+    else:
+        for name in ("task_id", "work_id", "id"):
+            if (
+                name == "id"
+                and work != "task"
+                and "task" not in payload
+                and TASK_STAGE_FIELD not in payload
+            ):
+                continue
+            candidate = payload.get(name)
+            if isinstance(candidate, (str, int, float)) and str(candidate).strip():
+                identifier = candidate
+                break
+    if identifier is not None and not entry.get("id"):
         entry["id"] = str(identifier).strip()
-    status = payload.get("status")
-    if status in (None, ""):
-        status = payload.get("state")
-    if status in (None, ""):
-        status = payload.get("stage")
-    if isinstance(status, str) and status.strip():
-        entry["status"] = status.strip()
+    status = None
+    for name in ("status", "state", "phase"):
+        value = payload.get(name)
+        if isinstance(value, str) and value.strip():
+            status = value.strip()
+            break
+    if status is None and not entry.get("state") and not entry.get("status"):
+        value = payload.get("stage")
+        if isinstance(value, str) and value.strip():
+            status = value.strip()
+    if status is not None:
+        entry["status"] = status
     stage = payload.get(TASK_STAGE_FIELD)
     if isinstance(stage, str) and stage.strip():
         entry[TASK_STAGE_FIELD] = stage.strip()
+    elif isinstance(payload.get("stage"), str) and payload["stage"].strip():
+        entry["stage"] = payload["stage"].strip()
     title = payload.get("title")
+    if title is None:
+        title = payload.get("name")
     if isinstance(title, str) and title.strip():
         entry["title"] = title.strip()
     if not entry.get("id") and not entry.get("title"):
@@ -4531,18 +4588,15 @@ def feed_event_tasks(
         return task_entries({"tasks": value}) if value is not None else []
     event = str(payload.get("event") or "").strip().lower()
     if event in ACTIVITY_EVENT_KINDS or event in stream.ACTION_KINDS:
+        # An action's state belongs to the action, not to a task.
         return list(current)
-    if event == "progress":
-        entry = feed_progress_task(payload)
-        return feed_task_update(current, entry) if entry is not None else list(current)
-    raw = payload.get("task")
-    if isinstance(raw, dict):
-        return feed_task_update(current, dict(raw))
-    if isinstance(raw, str) and raw.strip():
-        entry = feed_progress_task(dict(payload, work="task"))
-        if entry is not None:
-            return feed_task_update(current, entry)
-    return list(current)
+    entry = feed_progress_task(payload)
+    if entry is None:
+        raw = payload.get("task")
+        if isinstance(raw, dict):
+            return feed_task_update(current, dict(raw))
+        return list(current)
+    return feed_task_update(current, entry)
 
 
 # The owner a question reported to the session takes when the caller names none:
@@ -6822,11 +6876,13 @@ class InteractiveSession:
             key = task_key(entry)
             if not key or key in current:
                 continue
+            stage = task_stage(entry)
+            shown = _field(entry, ("state", "status", "phase")) or stage
             current[key] = {
                 "state": task_state(entry),
-                "shown": _field(entry, ("state", "status", "phase")) or "",
+                "shown": shown,
                 "name": task_name(entry),
-                "stage": task_stage(entry),
+                "stage": stage,
                 "release": _field(entry, ("release", "release_id")) or release,
             }
             order.append(key)
@@ -6851,19 +6907,20 @@ class InteractiveSession:
                 )
                 reported.append(base + self.activity_attribution(label, base))
                 continue
-            if before.get("state") != now["state"]:
-                old = before.get("shown") or before.get("state") or ""
+            old_state = before.get("shown") or before.get("state") or ""
+            new_state = now.get("shown") or now.get("state") or ""
+            if before.get("state") != now.get("state") or old_state != new_state:
                 base = _message("activity_task_change", self.lang) % (
                     now["name"],
-                    old,
-                    now["shown"],
+                    old_state or before.get("stage") or "-",
+                    new_state or now.get("stage") or "-",
                 )
                 reported.append(base + self.activity_attribution(label, base))
             elif (
                 before.get("stage", "") != now.get("stage", "")
                 and now.get("stage")
             ):
-                old_stage = before.get("stage") or ""
+                old_stage = before.get("stage") or old_state or ""
                 base = _message("activity_task_change", self.lang) % (
                     now["name"],
                     old_stage or "-",
@@ -7388,6 +7445,21 @@ class InteractiveSession:
             str(data.get("target") or "").strip(),
         )
 
+    @staticmethod
+    def same_action(shown: Dict[str, Any], report: Dict[str, Any]) -> bool:
+        """Whether one report speaks of the action an entry already holds.
+
+        A report that names another action or another target is another action,
+        even when it carries the same identifier; a report that names neither
+        is a later state of the entry it names by identifier.
+        """
+        for field in ("name", "target"):
+            value = str(report.get(field) or "").strip()
+            held = str(shown.get(field) or "").strip()
+            if value and held and value != held:
+                return False
+        return True
+
     def _add_new_feed_action_item(self, data: Dict[str, Any]) -> Item:
         data = mask_action_data(data)
         if self.composition.live() is not None:
@@ -7459,6 +7531,12 @@ class InteractiveSession:
             return self.merge_action_item(stream_item, data)
         retry_ref = str(data.get("retry_of") or "")
         item = self.feed_action_items.get(identifier) if identifier else None
+        explicit = bool(str(data.get("target") or "").strip()) or (
+            str(data.get("name") or "").strip() not in ("", identifier)
+        )
+        if item is not None and explicit and not self.same_action(item.data, data):
+            # A reused identifier naming another action is that action's entry.
+            item = None
         if item is None:
             item = self.feed_action_by_key.get(key)
         if item is not None:
@@ -8542,15 +8620,21 @@ class InteractiveSession:
         elif event.kind == stream.ACTION:
             data = self.action_text(event)
             identifier = str(data.get("id") or "")
+            key = self.action_key(data, self.project or "")
             item = None
-            if identifier:
+            if data.get("name") or data.get("target"):
+                # The same action reported again is the same entry, whatever
+                # identifier the report carries; an identifier repeated for
+                # another action opens that action's own entry.
+                item = self.stream_action_keys.get(key)
+            if item is None and identifier:
                 item = self.feed_action_items.get(identifier) or (
                     self.stream_action_items.get(identifier)
                 )
-            if item is None and not identifier:
-                item = self.stream_action_keys.get(
-                    self.action_key(data, self.project or "")
-                )
+                if item is not None and item.kind == ACTION and not self.same_action(
+                    item.data, data
+                ):
+                    item = None
             if item is not None and item.kind == ACTION:
                 # The live feed already opened this action's entry: settle the
                 # same entry instead of showing the action a second time.
@@ -8562,9 +8646,8 @@ class InteractiveSession:
             if identifier:
                 self.stream_action_ids.add(identifier)
                 self.stream_action_items[identifier] = item
-            self.stream_action_keys[
-                self.action_key(data, self.project or "")
-            ] = item
+            if data.get("name") or data.get("target"):
+                self.stream_action_keys[key] = item
             action = indicator_action_text(data)
             if action:
                 self.update_indicator(action)

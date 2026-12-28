@@ -1150,6 +1150,15 @@ class Composition:
             for item in reversed(block.items):
                 if item.kind != ACTION or item.data.get("id") != key:
                     continue
+                if any(
+                    data.get(field)
+                    and item.data.get(field)
+                    and str(data[field]) != str(item.data[field])
+                    for field in ("name", "target")
+                ):
+                    # The same identifier naming another action is that action's
+                    # own entry, never a rewrite of the earlier one.
+                    continue
                 for field, value in data.items():
                     if value not in (None, ""):
                         item.data[field] = value
@@ -2808,6 +2817,10 @@ class ScreenPainter:
         # The size the live part was laid out for, so a window that changed
         # size is laid out again instead of being left as it was.
         self.size: Optional[Tuple[int, int]] = None
+        # The blank rows the opening screen leaves under the live part, so the
+        # state that lands as the session opens fills them without scrolling
+        # the identity off the top of the screen.
+        self.startup_tail = 0
 
     def _collect(self, text: str) -> None:
         self._staged.append(text)
@@ -2916,10 +2929,11 @@ class ScreenPainter:
         self.journal.row_text = ""
         self.journal.dialog_shown = dialog
         self.journal.titled = False
-        # The rows the bound does not fill stay blank above the identity, so
-        # the state the session reads as it opens lands there without pushing
+        # The identity opens the visible screen and the newer entries follow it.
+        # The rows the bound does not fill stay blank under the live part, so
+        # the state the session reads as it opens lands there without scrolling
         # the identity off the screen and no older entry shows on it.
-        padding = max(
+        self.startup_tail = max(
             0,
             height
             - len(self.identity)
@@ -2929,7 +2943,6 @@ class ScreenPainter:
         )
         return (
             self._lines_text(older)
-            + "\n" * padding
             + identity
             + self._lines_text(recent)
         )
@@ -3156,7 +3169,16 @@ class ScreenPainter:
                     if span is not None:
                         self.redraw_work(span, region, place)
                         return
-                self.draw(open_row if pending else "", pending, region, place, resized)
+                tail = self.startup_tail
+                self.startup_tail = 0
+                self.draw(
+                    open_row if pending else "",
+                    pending,
+                    region,
+                    place,
+                    resized,
+                    tail,
+                )
 
     def changed_work_rows(
         self, region: List[str], last: int
@@ -3238,6 +3260,7 @@ class ScreenPainter:
         region: List[str],
         caret: Tuple[int, int],
         resized: bool = False,
+        tail: int = 0,
     ) -> None:
         """Write what is new above, then draw the live part under it.
 
@@ -3320,7 +3343,12 @@ class ScreenPainter:
             if index > start:
                 out.append(NEXT_ROW)
             out.append(region[index])
-        back = len(region) - 1 - caret[0]
+        if tail > 0:
+            # The reserved rows stay blank under the live part, so the state
+            # that lands as the session opens takes them without scrolling the
+            # identity off the top of the screen.
+            out.append(NEXT_ROW * tail)
+        back = len(region) - 1 - caret[0] + max(0, tail)
         if back > 0:
             out.append(UP_ROW % back)
         out.append(START_OF_ROW)

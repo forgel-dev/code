@@ -67,6 +67,24 @@ ACTION_TARGET_FIELDS = (
 ACTION_STATE_FIELDS = ("state", "status", "phase", "outcome")
 ACTION_REASON_FIELDS = ("reason", "error", "message", "detail", "explanation")
 ACTION_RESULT_FIELDS = ("detail", "result", "output", "summary")
+ACTION_PROGRESS_FIELDS = (
+    "progress",
+    "detail",
+    "message",
+    "current",
+    "percent",
+    "elapsed",
+)
+ACTION_RETRY_FIELDS = (
+    "retry_of",
+    "retry",
+    "retries",
+    "repeats",
+    "replaces",
+    "previous_id",
+    "previous",
+    "original_id",
+)
 ACTION_ID_FIELDS = (
     "id",
     "call_id",
@@ -607,6 +625,9 @@ def _action_outcome(payload: Dict[str, Any]) -> str:
         return ACTION_STARTED
     if state in FAILED_STATES:
         return ACTION_FAILED
+    if not state and payload.get("ok") is False:
+        # A report that failed its own success flag names no other state.
+        return ACTION_FAILED
     return ACTION_DONE
 
 
@@ -634,6 +655,14 @@ def _action_event(payload: Dict[str, Any]) -> Optional[Event]:
         # A finished action carries what it produced, not a failure reason.
         if result is not None:
             data["result"] = _text_of(result)
+    else:
+        # What an action reports while it runs is its latest progress.
+        progress = _first(payload, ACTION_PROGRESS_FIELDS)
+        if progress is not None:
+            data["progress"] = _text_of(progress)
+    retry = _first(payload, ACTION_RETRY_FIELDS)
+    if retry is not None and not isinstance(retry, bool):
+        data["retry_of"] = _text_of(retry)
     if not any(data.get(field) for field in ("name", "target", "id")):
         # Nothing names the action, so there is no entry to show.
         return None

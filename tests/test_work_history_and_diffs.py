@@ -2518,5 +2518,301 @@ class DeferredActionTest(FeedCase):
         self.assertTrue(settled[0].splitlines()[0].endswith("done"), settled[0])
 
 
+ACTION_ENTRY_ROW = re.compile(
+    r"^\s*•\s*(?P<tool>\S+)\s+(?P<target>.*?)\s{2,}"
+    r"(?P<state>running|completed|done|failed)\s*$"
+)
+
+
+class TerminalActionShapeTest(FeedCase):
+    def test_request_step_rows_read_as_the_terminal_parses_them(self):
+        def step(target, action, state, detail="", ok=None, ident="r-1.1"):
+            event = {
+                "kind": "step",
+                "event": "step",
+                "step": ident,
+                "actor": "project agent",
+                "stage": "intake and control",
+                "action": action,
+                "target": target,
+                "state": state,
+            }
+            if ok is not None:
+                event["ok"] = ok
+            if detail:
+                event["detail"] = detail
+            return {"action": event}
+
+        state = {
+            "project": "acme",
+            "tasks": [],
+            "release": {"version": "0.9.0", "state": "running", "stage": "audit"},
+            "say": [
+                step("app/notes/a.txt", "read_file", "running", "opening a.txt"),
+                {"sleep": 0.4},
+                step(
+                    "app/notes/a.txt",
+                    "read_file",
+                    "completed",
+                    "read 12 bytes",
+                    ok=True,
+                ),
+                {"sleep": 0.2},
+                {"final": {"ok": True}},
+            ],
+        }
+        session = self.start(state, project="acme", drawn=True, size=(100, 30))
+        session.submit("look at the notes")
+        self.assertTrue(
+            wait_for(
+                lambda: any(
+                    match
+                    and match.group("tool") == "read_file"
+                    and match.group("target").startswith("app/notes/")
+                    and match.group("state") == "running"
+                    for match in (
+                        ACTION_ENTRY_ROW.match(row)
+                        for row in self.drawn().splitlines()
+                    )
+                ),
+                timeout=5.0,
+            ),
+            "no running action entry row reached the screen:\n%s" % self.drawn(),
+        )
+        self.assertIn("opening a.txt", self.drawn())
+        self.assertTrue(session.wait_for_idle(15.0), self.drawn())
+        time.sleep(0.1)
+        rows = self.drawn().splitlines()
+        settled = [
+            match
+            for match in (ACTION_ENTRY_ROW.match(row) for row in rows)
+            if match and match.group("tool") == "read_file"
+        ]
+        self.assertEqual(len(settled), 1, self.drawn())
+        self.assertEqual(settled[0].group("state"), "done", self.drawn())
+        self.assertIn("read 12 bytes", self.drawn())
+
+    def test_a_reused_identifier_names_the_second_action_on_its_own_entry(self):
+        state = {
+            "project": "acme",
+            "tasks": [],
+            "release": {"version": "0.9.0", "state": "running", "stage": "audit"},
+            "say": [
+                {
+                    "action": {
+                        "kind": "step",
+                        "event": "step",
+                        "step": "r-1.1",
+                        "action": "read_file",
+                        "target": "app/one.txt",
+                        "state": "running",
+                    }
+                },
+                {
+                    "action": {
+                        "kind": "step",
+                        "event": "step",
+                        "step": "r-1.1",
+                        "action": "search_files",
+                        "target": "app/two",
+                        "state": "running",
+                    }
+                },
+                {"sleep": 0.2},
+                {"final": {"ok": True}},
+            ],
+        }
+        session = self.start(state, project="acme", drawn=True, size=(100, 30))
+        session.submit("look around")
+        self.assertTrue(
+            wait_for(
+                lambda: "app/one.txt" in self.drawn()
+                and "app/two" in self.drawn(),
+                timeout=5.0,
+            ),
+            "two different actions sharing one identifier collapsed:\n%s"
+            % self.drawn(),
+        )
+        self.assertTrue(session.wait_for_idle(15.0), self.drawn())
+        time.sleep(0.1)
+        self.assertIn("app/one.txt", self.drawn())
+        self.assertIn("app/two", self.drawn())
+
+    def test_a_step_report_without_a_kind_field_is_still_an_action(self):
+        started = stream.classify(
+            {
+                "event": "step",
+                "action": "read_file",
+                "target": "app/x.py",
+                "state": "running",
+                "ok": True,
+                "detail": "opening x.py",
+                "actor": "project agent",
+            }
+        )
+        self.assertIsNotNone(started)
+        self.assertEqual(started.kind, stream.ACTION)
+        self.assertEqual(started.data["outcome"], screen.ACTION_STARTED)
+        self.assertEqual(started.data["name"], "read_file")
+        self.assertEqual(started.data["target"], "app/x.py")
+        self.assertEqual(started.data["progress"], "opening x.py")
+        done = stream.classify(
+            {
+                "event": "step",
+                "action": "read_file",
+                "target": "app/x.py",
+                "state": "completed",
+                "ok": True,
+                "detail": "read 3 lines",
+                "actor": "project agent",
+            }
+        )
+        self.assertIsNotNone(done)
+        self.assertEqual(done.data["outcome"], screen.ACTION_DONE)
+        self.assertEqual(done.data["result"], "read 3 lines")
+
+    def test_a_task_status_change_carried_as_a_task_object_shows_the_arrow_row(self):
+        state = {
+            "project": "acme",
+            "tasks": [
+                {
+                    "id": "20260102000004_checks-task",
+                    "state": "running",
+                    "title": "the checks task",
+                }
+            ],
+            "release": {"version": "0.9.0", "state": "running", "stage": "audit"},
+        }
+        session = self.start(state, project="acme")
+        session.start_work_feed()
+        self.drain_until(
+            session,
+            lambda: any("in progress: 20260102000004" in row for row in session.section),
+            "the opening snapshot never arrived",
+        )
+        session.apply_feed_event(
+            {
+                "event": "progress",
+                "project": "acme",
+                "work": "task",
+                "task": {
+                    "id": "20260102000004_checks-task",
+                    "title": "the checks task",
+                    "state": "done",
+                },
+            }
+        )
+        self.drain_until(
+            session,
+            lambda: "20260102000004_checks-task the checks task: running → done"
+            in self.dialog(session),
+            "the task change carried as a task object never appeared",
+        )
+        row = next(
+            line
+            for line in session.composition.conversation(160)
+            if "20260102000004_checks-task" in line
+        )
+        self.assertRegex(row, r"^\s*▸\s*task\b.*→")
+        self.assertIn("20260102000004_checks-task", row)
+        self.assertIn("done", row)
+
+    def test_a_task_report_naming_the_task_by_its_title_in_the_task_field_moves_it(self):
+        state = {
+            "project": "acme",
+            "tasks": [
+                {"id": "t-1", "state": "running", "title": "open the entry point"}
+            ],
+            "release": {"version": "0.9.0", "state": "running", "stage": "audit"},
+        }
+        session = self.start(state, project="acme")
+        session.start_work_feed()
+        self.drain_until(
+            session,
+            lambda: any("in progress: t-1" in row for row in session.section),
+            "the opening snapshot never arrived",
+        )
+        self.daemon.push_event(
+            "progress",
+            project="acme",
+            work="task",
+            task="open the entry point",
+            id="another-identifier",
+            status="done",
+            title="open the entry point",
+        )
+        self.drain_until(
+            session,
+            lambda: "t-1 open the entry point: running → done" in self.dialog(session),
+            "the task named by its title in the task field never moved",
+        )
+
+
+class OpeningScreenTopTest(unittest.TestCase):
+    def test_the_identity_stands_at_the_top_and_the_state_lands_below_it(self):
+        import tests.test_startup_history as startup
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        home = Path(tmp.name)
+        saved = dict(os.environ)
+        self.addCleanup(lambda: (os.environ.clear(), os.environ.update(saved)))
+        os.environ.clear()
+        os.environ.update({"TERM": "xterm-256color"})
+        state = {
+            "project": {"id": "acme", "name": "acme"},
+            "tasks": [
+                {"id": "t-1", "state": "done", "title": "first"},
+                {"id": "t-2", "state": "done", "title": "second"},
+                {"id": "t-3", "state": "done", "title": "third"},
+                {"id": "t-4", "state": "queued", "title": "fourth"},
+            ],
+            "release": None,
+        }
+        daemon = start_daemon(self, home / "engine-home", handler=state_handler(state))
+        os.environ["FORGEL_HOME"] = str(daemon.home)
+        workspace = home / "ws"
+        workspace.mkdir()
+        transcript = startup.Transcript(
+            home / "session" / "conversations", str(workspace)
+        )
+        transcript.sync(startup.turns(16))
+        out = startup.Screen(100, 50)
+        session = interactive.InteractiveSession(
+            Engine(str(home / "forgel")),
+            Session(home / "session" / "session.json"),
+            out,
+            out,
+            terminal=Terminal(out, out, size=(100, 50)),
+            place=str(workspace),
+        )
+        self.addCleanup(close_session, session)
+        session.engine_version = "0.9.0"
+        session.resolve_active_project()
+        session.paint()
+        rows = out.rows()
+        self.assertEqual(rows[0], interactive.LOGO[0])
+        session.refresh(quiet=True)
+        session.paint()
+        rows = out.rows()
+        visible = "\n".join(rows)
+        self.assertEqual(rows[0], interactive.LOGO[0], visible)
+        for line in interactive.LOGO:
+            self.assertIn(line, visible)
+        self.assertIn("Forgel Code %s" % interactive.__version__, visible)
+        self.assertIn("Engine 0.9.0", visible)
+        self.assertIn(interactive.PROMPT, visible)
+        self.assertEqual(sum(row.startswith(screen.INPUT_TOP_LEFT) for row in rows), 1)
+        self.assertEqual(
+            sum(row.startswith(screen.INPUT_BOTTOM_LEFT) for row in rows), 1
+        )
+        raw = out.getvalue()
+        for region in ("project", "tasks", "work", "input"):
+            code = "\x1b[%sm" % screen.REGION_CODES[region]
+            self.assertIn(code, raw, region)
+        self.assertNotIn("question 00", visible)
+        self.assertGreater(len(startup.history_rows(rows)), 0)
+
+
 if __name__ == "__main__":
     unittest.main()
