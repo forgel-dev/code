@@ -174,6 +174,82 @@ class BlockShapeTest(unittest.TestCase):
         for row in rows:
             self.assertIn("the active project could not be determined", row)
 
+    def test_the_counts_are_the_named_releases_own_counts(self) -> None:
+        rows = interactive.work_block(
+            "acme",
+            "en",
+            release="0.16.0",
+            stage="coding",
+            entries=[
+                {"id": "t-1", "state": "done"},
+                {"id": "t-2", "state": "done"},
+                {"id": "t-3", "state": "done"},
+            ],
+            task={"id": "t-4", "state": "running", "stage": "coding"},
+            finished=1,
+            total=4,
+        )
+        self.assertIn("tasks: 1 of 4 finished", rows[0])
+        self.assertNotIn("tasks: 3 of 3 finished", rows[0])
+
+    def test_a_failed_blocked_or_paused_task_is_never_the_current_task(self) -> None:
+        for state in ("failed", "blocked", "paused", "done", "ready"):
+            task = {"id": "t-1", "state": state, "title": "the work"}
+            self.assertIsNone(
+                interactive.current_task_entry([task], key="t-1"),
+                state,
+            )
+        running = {"id": "t-2", "state": "running", "stage": "coding"}
+        failed = {"id": "t-1", "state": "failed"}
+        self.assertEqual(
+            interactive.current_task_entry([failed, running], key="t-1"),
+            running,
+        )
+        review = {"id": "t-5", "state": "review", "stage": "review"}
+        self.assertEqual(interactive.current_task_entry([review]), review)
+        # A task the feed names but the engine states nothing about is not
+        # named as the work in progress.
+        self.assertIsNone(
+            interactive.current_task_entry(
+                [{"id": "t-3", "title": "unstated"}], key="t-3"
+            )
+        )
+
+    def test_a_coarse_state_is_never_shown_as_the_task_stage(self) -> None:
+        for state in ("failed", "blocked", "paused", "running"):
+            self.assertEqual(
+                interactive.task_stage({"id": "t-1", "state": state}), ""
+            )
+        rows = interactive.work_block(
+            "acme",
+            "en",
+            release="0.16.0",
+            stage="review",
+            entries=[{"id": "t-1", "state": "running", "title": "the work"}],
+            task={"id": "t-1", "state": "running", "title": "the work"},
+        )
+        self.assertIn("task: t-1 the work", rows[1])
+        self.assertNotIn("stage", rows[1])
+
+    def test_a_release_reads_the_same_way_from_status_and_snapshot(self) -> None:
+        identifier = "20261227170451_make-forgel-code-and-the-engine-report-w"
+        title = "Make Forgel Code report work"
+        record = {"id": identifier, "title": title, "state": "running"}
+        self.assertEqual(
+            interactive.release_name({"release": record}), title
+        )
+        self.assertEqual(
+            interactive.feed_release_name(
+                {
+                    "release": identifier,
+                    "releases": [
+                        {"id": identifier, "title": title, "status": "running"}
+                    ],
+                }
+            ),
+            title,
+        )
+
     def test_the_block_speaks_the_owners_language(self) -> None:
         for lang in ("en", "ru", "fr", "es"):
             rows = interactive.work_block(
@@ -535,6 +611,141 @@ class LiveBlockTest(SectionCase):
         shown = self.screen.text()
         self.assertNotIn("a-1", shown)
         self.assertNotIn("acme's task", shown)
+
+    def test_the_counts_are_counted_over_the_current_releases_tasks(self) -> None:
+        self.open(
+            self.reported(
+                [
+                    {"id": "old-1", "state": "done", "release": "0.3.0",
+                     "title": "old work"},
+                    {"id": "old-2", "state": "done", "release": "0.3.0",
+                     "title": "more old work"},
+                    {"id": "t-1", "state": "done", "release": "0.4.0",
+                     "title": "earlier work"},
+                    {"id": "t-2", "state": "running", "stage": "coding",
+                     "release": "0.4.0", "title": "write the docs"},
+                    {"id": "t-3", "state": "ready", "release": "0.4.0",
+                     "title": "the next work"},
+                ],
+                stage="coding",
+            )
+        )
+        rows = self.block_rows()
+        self.assertIn("tasks: 1 of 3 finished", rows[0])
+        self.assertNotIn("3 of 5", rows[0])
+
+    def test_the_reported_release_counts_are_used(self) -> None:
+        self.open(
+            self.reported(
+                [
+                    {"id": "old", "state": "done", "release": "0.3.0"},
+                    {"id": "t-1", "state": "done", "release": "0.4.0"},
+                    {"id": "t-2", "state": "running", "stage": "coding",
+                     "release": "0.4.0", "title": "write the docs"},
+                ],
+                stage="coding",
+                release={"version": "0.4.0", "state": "open",
+                         "finished": 4, "total": 9},
+            )
+        )
+        rows = self.block_rows()
+        self.assertIn("tasks: 4 of 9 finished", rows[0])
+
+    def test_idle_tasks_are_not_named_and_a_coarse_state_is_not_a_stage(
+        self,
+    ) -> None:
+        self.open(
+            self.reported(
+                [
+                    {"id": "t-1", "state": "failed", "title": "failed work"},
+                    {"id": "t-2", "state": "blocked", "title": "blocked work"},
+                    {"id": "t-3", "state": "paused", "title": "paused work"},
+                ],
+                stage="review",
+            )
+        )
+        rows = self.block_rows()
+        self.assertIn("no task under way", rows[1])
+        for word in ("failed", "blocked", "paused", "t-1", "t-2", "t-3"):
+            self.assertNotIn(word, "\n".join(rows))
+
+        self.set_state(
+            self.reported(
+                [
+                    {"id": "t-1", "state": "failed", "title": "failed work"},
+                    {"id": "t-4", "state": "running", "title": "the running work"},
+                ],
+                stage="review",
+            )
+        )
+        self.read()
+        rows = self.block_rows()
+        self.assertIn("task: t-4 the running work", rows[1])
+        self.assertNotIn("stage", rows[1])
+        self.assertNotIn("failed", rows[1])
+
+    def test_the_release_name_and_counts_stay_stable_across_reports(self) -> None:
+        identifier = "20261227170451_make-forgel-code-and-the-engine-report-w"
+        title = "Report work"
+        self.open(
+            self.reported(
+                [
+                    {"id": "t-1", "state": "done", "release": identifier},
+                    {"id": "t-2", "state": "running", "stage": "coding",
+                     "release": identifier, "title": "write the docs"},
+                    {"id": "t-3", "state": "ready", "release": identifier},
+                ],
+                stage="coding",
+                release={"id": identifier, "title": title, "state": "open"},
+            )
+        )
+        rows = self.block_rows()
+        self.assertIn("release: " + title, rows[0])
+        self.assertNotIn(identifier, rows[0])
+        self.assertIn("tasks: 1 of 3 finished", rows[0])
+
+        snapshot = {
+            "project": "acme",
+            "release": identifier,
+            "releases": [
+                {"id": identifier, "title": title, "status": "open",
+                 "finished": 1, "total": 3}
+            ],
+            "tasks_finished": 1,
+            "tasks_total": 3,
+            "tasks": [
+                {"id": "t-1", "status": "done", "release": identifier},
+                {"id": "t-2", "status": "running", "stage": "coding",
+                 "release": identifier, "title": "write the docs"},
+                {"id": "t-3", "status": "ready", "release": identifier},
+            ],
+            "stage": "coding",
+        }
+        self.session.apply_feed_snapshot(snapshot)
+        self.session.sync_work()
+        self.session.paint()
+        rows = self.block_rows()
+        self.assertIn("release: " + title, rows[0])
+        self.assertIn("tasks: 1 of 3 finished", rows[0])
+
+        self.session.apply_feed_event(
+            {
+                "event": "progress",
+                "project": "acme",
+                "work": "release",
+                "release": identifier,
+                "id": identifier,
+                "stage": "review",
+                "final": False,
+            }
+        )
+        self.session.sync_work()
+        self.session.paint()
+        rows = self.block_rows()
+        self.assertIn("release: " + title, rows[0])
+        self.assertNotIn(identifier, rows[0])
+        self.assertIn("stage: review", rows[0])
+        self.assertIn("tasks: 1 of 3 finished", rows[0])
 
 
 if __name__ == "__main__":

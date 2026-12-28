@@ -190,6 +190,7 @@ RELEASE_ID_FIELDS = (
     "key",
     "version",
     "name",
+    "title",
     "tag",
     "release",
     "release_id",
@@ -205,6 +206,20 @@ RELEASE_KEYS = ("release", "milestone", "status")
 # The fields a release answer may use for the stage the release has reached.
 RELEASE_STAGE_KEYS = ("stage", "step")
 
+# How many tasks of a release are finished out of how many it has, as the
+# engine reports it on the release record and on a project snapshot.
+RELEASE_FINISHED_FIELDS = ("finished", "tasks_finished", "done")
+RELEASE_TOTAL_FIELDS = ("total", "tasks_total")
+
+# The name the owner reads for a release, in the order it is chosen: a
+# readable name wins over a version or tag, and an identifier is the last
+# resort, so the same release reads the same way whichever report names it.
+RELEASE_NAME_FIELDS = (
+    ("name", "title"),
+    ("version", "tag"),
+    ("id", "key", "release_id"),
+)
+
 # The states a task reports while it is being worked on, when it is finished
 # and while it waits for its turn. A task in any other state — a failed or a
 # cancelled one — is neither in progress, completed nor queued, so the section
@@ -215,6 +230,7 @@ TASK_WORKING_STATES = frozenset(
         "executing",
         "in_progress",
         "processing",
+        "review",
         "running",
         "start",
         "started",
@@ -3330,18 +3346,13 @@ def work_section(
 
 
 def task_stage(entry: Dict[str, Any]) -> str:
-    """The concrete stage the engine reports for one task.
+    """The concrete stage the engine reports for one task, if it reports one.
 
-    A task entry carries the stage the work is passing through in a field of its
-    own when the engine reports it; a report that carries only the task's state
-    states that state, so the block never invents a stage the engine did not
-    report.
+    A task entry carries the concrete stage the work is passing through in a
+    field of its own; a report that carries only the task's coarse state names
+    no stage, so the block never states a state as if it were a stage.
     """
-    return (
-        _field(entry, ("stage", "step"))
-        or _field(entry, ("state", "status", "phase"))
-        or ""
-    )
+    return _field(entry, ("stage", "step")) or ""
 
 
 def stage_wording(stage: str) -> str:
@@ -3350,11 +3361,13 @@ def stage_wording(stage: str) -> str:
 
 
 def task_in_progress(entry: Dict[str, Any]) -> bool:
-    """Whether the engine reports the work of this task as under way."""
-    if _field(entry, ("stage", "step")):
-        return True
-    state = task_state(entry)
-    return bool(state) and state not in TASK_DONE_STATES and state not in TASK_QUEUED_STATES
+    """Whether the engine reports the work of this task as under way.
+
+    Only a task the engine reports in a working state is being worked on; a
+    task that has finished, is still waiting, has failed, is blocked or is
+    paused is never named as the work in progress.
+    """
+    return task_state(entry) in TASK_WORKING_STATES
 
 
 def current_task_entry(
@@ -3364,8 +3377,9 @@ def current_task_entry(
 
     The task the live feed names as current is taken when the engine reports
     that task under way; otherwise the task the engine reports in a working
-    state is. A task the engine reports as finished or as still waiting is never
-    named as the work in progress, so the block never shows stale work.
+    state is. A task the engine reports as finished, waiting, failed, blocked
+    or paused is never named as the work in progress, so the block never shows
+    stale or idle work.
     """
     candidates = [entry for entry in entries if task_in_progress(entry)]
     wanted = str(key or "").strip().lower()
@@ -3376,15 +3390,7 @@ def current_task_entry(
     for entry in candidates:
         if task_state(entry) in TASK_WORKING_STATES:
             return entry
-    if candidates:
-        return candidates[0]
-    if wanted:
-        # A task the feed names and the engine states nothing about is the work
-        # in progress rather than an entry the block may drop.
-        for entry in entries:
-            if task_key(entry).strip().lower() == wanted and not task_state(entry):
-                return entry
-    return None
+    return candidates[0] if candidates else None
 
 
 def work_block(
@@ -3395,6 +3401,8 @@ def work_block(
     entries: Sequence[Dict[str, Any]] = (),
     task: Optional[Dict[str, Any]] = None,
     unknown: bool = False,
+    finished: Optional[int] = None,
+    total: Optional[int] = None,
 ) -> List[str]:
     """The two lines of the block under the input window.
 
@@ -3403,8 +3411,11 @@ def work_block(
     names the current task with the concrete stage it is at. Every part is what
     the engine reported: a part the engine reports as nothing leaves its place
     empty or says plainly that nothing is under way, so no stage, task or count
-    appears that the engine never reported, and a stale one is never kept. A
-    session with no project says so instead of naming another project's work.
+    appears that the engine never reported, and a stale one is never kept. The
+    tasks counted are the tasks of the release the first line names, either as
+    the engine reported them on that release or as the listing scoped them to
+    it. A session with no project says so instead of naming another project's
+    work.
     """
     if not project:
         # Both lines open with their own label — the project on the first line,
@@ -3433,12 +3444,13 @@ def work_block(
     if stage_text:
         parts.append(_message("block_stage", lang) % stage_text)
     if parts:
-        total = len(entries)
-        if total:
-            done = sum(
+        if total is None:
+            total = len(entries)
+            finished = sum(
                 1 for entry in entries if task_state(entry) in TASK_DONE_STATES
             )
-            parts.append(_message("block_tasks", lang) % (done, total))
+        if total and finished is not None:
+            parts.append(_message("block_tasks", lang) % (finished, total))
     else:
         parts = [_message("block_no_release", lang)]
     release_row = SECTION_SEPARATOR.join(
@@ -3455,6 +3467,150 @@ def work_block(
     return [release_row, task_row]
 
 
+def release_title(record: Dict[str, Any]) -> Tuple[int, Optional[str]]:
+    """The name the owner reads for a release record, with how readable it is.
+
+    A readable name wins over a version or tag, and an identifier is the last
+    resort, so the same release reads the same way whichever report names it.
+    """
+    for rank, fields in enumerate(RELEASE_NAME_FIELDS):
+        name = _field(record, fields)
+        if name:
+            return rank, name
+    return len(RELEASE_NAME_FIELDS), None
+
+
+def _release_records(payload: Any) -> List[Dict[str, Any]]:
+    """Every release record a payload carries, as the engine reports it."""
+    if not isinstance(payload, dict):
+        return []
+    records: List[Dict[str, Any]] = []
+    for key in ("release", "milestone", "current_release", "releases"):
+        value = payload.get(key)
+        if isinstance(value, dict):
+            records.append(value)
+        elif isinstance(value, list):
+            records.extend(item for item in value if isinstance(item, dict))
+    return [record for record in records if release_present(record)]
+
+
+def _current_release_record(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The release record a payload names as the current one, if it has one."""
+    for key in RELEASE_KEYS:
+        if key not in payload:
+            continue
+        value = payload.get(key)
+        if isinstance(value, dict):
+            return value if release_present(value) else None
+        if isinstance(value, str) and value.strip():
+            identifier = value.strip()
+            releases = payload.get("releases")
+            if isinstance(releases, list):
+                for item in releases:
+                    if not isinstance(item, dict):
+                        continue
+                    known = str(
+                        item.get("id") or item.get("version") or item.get("tag") or ""
+                    ).strip()
+                    if known == identifier:
+                        return item if release_present(item) else None
+            return None
+        if isinstance(value, list):
+            for item in value:
+                if isinstance(item, dict) and release_present(item):
+                    return item
+            return None
+    releases = payload.get("releases")
+    if isinstance(releases, dict):
+        return releases if release_present(releases) else None
+    if isinstance(releases, list):
+        for item in releases:
+            if isinstance(item, dict) and release_present(item):
+                return item
+    return None
+
+
+def _count_pair(finished: Any, total: Any) -> Optional[Tuple[int, int]]:
+    """One reported finished/total pair, if the engine reported both."""
+    if isinstance(finished, bool) or isinstance(total, bool):
+        return None
+    if finished is None or total is None:
+        return None
+    try:
+        done = int(finished)
+        count = int(total)
+    except (TypeError, ValueError):
+        return None
+    if done < 0 or count < 0 or done > count:
+        return None
+    return done, count
+
+
+def _release_record_pair(record: Dict[str, Any]) -> Optional[Tuple[int, int]]:
+    """How many tasks of one release record are finished out of its total."""
+    finished = None
+    for field in RELEASE_FINISHED_FIELDS:
+        if field in record:
+            finished = record.get(field)
+            break
+    total = None
+    for field in RELEASE_TOTAL_FIELDS:
+        if field in record:
+            total = record.get(field)
+            break
+    return _count_pair(finished, total)
+
+
+def release_counts(payload: Any) -> Optional[Tuple[int, int]]:
+    """How many tasks of the release a payload names are finished out of its total.
+
+    The engine reports the counts of the release under way on the release record
+    itself and on a project snapshot for its current release. A report that
+    names no counts leaves them unreported, so the block invents none.
+    """
+    if not isinstance(payload, dict):
+        return None
+    record = _current_release_record(payload)
+    if record is not None:
+        reported = _release_record_pair(record)
+        if reported is not None:
+            return reported
+    return _count_pair(payload.get("tasks_finished"), payload.get("tasks_total"))
+
+
+def feed_release_marker(payload: Any) -> Any:
+    """The release a snapshot or event names as current, as the engine names it.
+
+    A snapshot that names its release by identifier and carries the release
+    records beside it names the whole record, so every name the engine gives
+    the release matches its tasks.
+    """
+    if not isinstance(payload, dict):
+        return None
+    marker = release_marker(payload)
+    if marker is not None:
+        if isinstance(marker, str):
+            releases = payload.get("releases")
+            if isinstance(releases, list):
+                for item in releases:
+                    if (
+                        isinstance(item, dict)
+                        and str(item.get("id") or "").strip() == marker.strip()
+                    ):
+                        return item
+        return marker
+    releases = payload.get("releases")
+    if isinstance(releases, dict) and release_present(releases):
+        return releases
+    if isinstance(releases, list):
+        for item in releases:
+            if isinstance(item, dict) and release_present(item):
+                return item
+            if isinstance(item, str) and item.strip():
+                return item.strip()
+    return None
+
+
 def release_name(payload: Any) -> Optional[str]:
     """The current release an engine answer names, as the owner reads it.
 
@@ -3469,7 +3625,7 @@ def release_name(payload: Any) -> Optional[str]:
         if isinstance(value, dict):
             if not release_present(value):
                 return None
-            name = _field(value, ("name", "version", "tag", "id", "title"))
+            name = release_title(value)[1]
             if name:
                 return name
         elif isinstance(value, str) and value.strip():
@@ -3487,7 +3643,7 @@ def feed_release_name(payload: Any) -> Optional[str]:
     if isinstance(release, dict):
         if not release_present(release):
             return None
-        return _field(release, ("name", "title", "version", "id", "tag"))
+        return release_title(release)[1]
     if isinstance(release, str) and release.strip():
         identifier = release.strip()
         for item in items:
@@ -3497,19 +3653,19 @@ def feed_release_name(payload: Any) -> Optional[str]:
             ):
                 if not release_present(item):
                     return None
-                name = _field(item, ("title", "name", "version"))
+                name = release_title(item)[1]
                 if name:
                     return name
         return identifier
     if isinstance(releases, dict):
         if not release_present(releases):
             return None
-        return _field(releases, ("name", "title", "version", "id", "tag"))
+        return release_title(releases)[1]
     for item in items:
         if isinstance(item, dict):
             if not release_present(item):
                 continue
-            name = _field(item, ("title", "name", "version", "id"))
+            name = release_title(item)[1]
             if name:
                 return name
         elif isinstance(item, str) and item.strip():
@@ -4236,8 +4392,16 @@ class InteractiveSession:
         self.release_stage: Optional[str] = None
         # The release the engine reports as the current one, as it names it, so
         # the block under the input window names the same release the engine
-        # does and never one the engine no longer reports.
+        # does and never one the engine no longer reports. The marker is the
+        # release the task listing is scoped to, and the counts are how many of
+        # that release's tasks the engine reports finished out of its total.
         self.release_name: Optional[str] = None
+        self.release_marker: Any = None
+        self.release_counts: Optional[Tuple[int, int]] = None
+        # Every name the engine gave a release, so a report that names the
+        # release only by identifier reads as its readable name and the block
+        # never alternates between two strings for one release.
+        self.release_labels: Dict[str, Tuple[int, str]] = {}
         # The task states and release stages the session last saw for each
         # project, so only the changes the engine reports are shown as activity
         # entries and nothing is repeated while the report stays the same.
@@ -4653,6 +4817,8 @@ class InteractiveSession:
         self.daemon_listing = ""
         self.release_stage = None
         self.release_name = None
+        self.release_marker = None
+        self.release_counts = None
         self.activity_tasks = {}
         self.activity_stages = {}
         self.project_stages = {}
@@ -5670,7 +5836,13 @@ class InteractiveSession:
         if self.project:
             self.work_entries = entries
             activity: List[str] = []
-            current_release = release_name(status) if status is not None else ""
+            if status is not None:
+                self.remember_release_names(status)
+            current_release = (
+                self.release_display_name(release_name(status))
+                if status is not None
+                else ""
+            )
             if tasks is not None:
                 activity.extend(
                     self.observe_tasks(
@@ -5679,7 +5851,11 @@ class InteractiveSession:
                 )
             if status is not None:
                 self.release_stage = release_stage(status)
-                self.release_name = release_name(status)
+                self.release_name = self.release_display_name(
+                    release_name(status)
+                )
+                self.release_marker = release_marker(status)
+                self.release_counts = release_counts(status)
                 stage_entry = self.observe_stage(
                     self.release_stage, self.project, self.release_name
                 )
@@ -5688,6 +5864,8 @@ class InteractiveSession:
             else:
                 self.release_stage = None
                 self.release_name = None
+                self.release_marker = None
+                self.release_counts = None
             self.report_activity(activity)
         else:
             # The work area shows the work the daemon reported for every
@@ -5700,6 +5878,8 @@ class InteractiveSession:
                 self.project_states = daemon_states
             self.release_stage = None
             self.release_name = None
+            self.release_marker = None
+            self.release_counts = None
         if status is None:
             release = _message("release_unknown", self.lang)
             self.release_row_base = release
@@ -6077,6 +6257,33 @@ class InteractiveSession:
             outcome=self.work_outcome,
         )
 
+    def remember_release_names(self, payload: Any) -> None:
+        """Remember every name the engine gives the release a payload names.
+
+        A later report that names the release only by identifier then reads as
+        the readable name the engine gave it, so the block never alternates
+        between two strings for one release.
+        """
+        for record in _release_records(payload):
+            rank, display = release_title(record)
+            if not display:
+                continue
+            for field in RELEASE_ID_FIELDS:
+                value = record.get(field)
+                if not isinstance(value, str) or not value.strip():
+                    continue
+                alias = value.strip().lower()
+                existing = self.release_labels.get(alias)
+                if existing is None or rank < existing[0]:
+                    self.release_labels[alias] = (rank, display)
+
+    def release_display_name(self, name: Optional[str]) -> Optional[str]:
+        """The readable name known for a release, or the name as reported."""
+        if not name:
+            return None
+        found = self.release_labels.get(name.strip().lower())
+        return found[1] if found else name
+
     def block_project_name(self) -> str:
         """The name of the project the session works for, as the engine gives it."""
         if not self.project:
@@ -6110,12 +6317,21 @@ class InteractiveSession:
         stage or count is ever named, and the values are the ones the last read
         reported, so a stale release or stage never stays on the screen.
         """
+        finished = total = None
         if not self.project:
             entries: List[Dict[str, Any]] = []
             task = None
         else:
-            entries = list(self.work_entries)
+            raw = list(self.work_entries)
+            marker = self.release_marker
+            entries = (
+                tasks_of_current_release(raw, marker)
+                if marker is not None
+                else []
+            )
             task = current_task_entry(entries, self.feed_task_key())
+            if self.release_counts is not None:
+                finished, total = self.release_counts
         rows = work_block(
             self.block_project_name(),
             self.lang,
@@ -6124,6 +6340,8 @@ class InteractiveSession:
             entries=entries,
             task=task,
             unknown=self.origin == UNKNOWN,
+            finished=finished,
+            total=total,
         )
         return [redact(row) for row in rows]
 
@@ -6422,6 +6640,9 @@ class InteractiveSession:
             self.project_work = projects
             self.project_states = stated
             self.release_stage = None
+            self.release_name = None
+            self.release_marker = None
+            self.release_counts = None
             return self.update_section()
         try:
             with self.state_lock:
@@ -6434,9 +6655,12 @@ class InteractiveSession:
             (entry for entry in entries if task_state(entry) in TASK_WORKING_STATES),
             None,
         )
+        self.remember_release_names(status)
         self.work_entries = entries
         self.release_stage = release_stage(status)
-        self.release_name = release_name(status)
+        self.release_name = self.release_display_name(release_name(status))
+        self.release_marker = release_marker(status)
+        self.release_counts = release_counts(status)
         activity = self.observe_tasks(
             entries, self.project, self.release_name
         )
@@ -6478,6 +6702,8 @@ class InteractiveSession:
             self.project_states = stated
             self.release_stage = None
             self.release_name = None
+            self.release_marker = None
+            self.release_counts = None
             self.show_section()
             self.paint()
             return
@@ -6493,9 +6719,12 @@ class InteractiveSession:
         )
         if working is not None:
             self.running_task = task_name(working)
+        self.remember_release_names(status)
         self.work_entries = entries
         self.release_stage = release_stage(status)
-        self.release_name = release_name(status)
+        self.release_name = self.release_display_name(release_name(status))
+        self.release_marker = release_marker(status)
+        self.release_counts = release_counts(status)
         activity = self.observe_tasks(
             entries, self.project, self.release_name
         )
@@ -6638,6 +6867,7 @@ class InteractiveSession:
                     break
         label = self.project_label(key, name)
         history_changed = self.apply_feed_history(payload, key, label)
+        self.remember_release_names(payload)
         # A snapshot is the project's whole state: the release and the task it
         # reports as current are the ones it names, and none is kept from a
         # snapshot before it.
@@ -6648,7 +6878,9 @@ class InteractiveSession:
             # The name the snapshot itself gives the project, so the block
             # names the project by it and never by the title of a work event.
             "label": name or key,
-            "release": feed_release_name(payload),
+            "release": self.release_display_name(feed_release_name(payload)),
+            "counts": release_counts(payload),
+            "marker": feed_release_marker(payload),
             "task": str(payload.get("task") or "").strip() or None,
         }
         display_changed = self.apply_feed_display(key, snapshot=True)
@@ -6679,6 +6911,7 @@ class InteractiveSession:
             if change is not None:
                 return self.add_feed_proposal(change, key, label)
             return False
+        self.remember_release_names(payload)
         state = self.feed_projects.get(key)
         if state is None:
             state = {
@@ -6687,6 +6920,8 @@ class InteractiveSession:
                 "name": feed_project_name(payload, "") or key,
                 "label": feed_project_name(payload, "") or key,
                 "release": None,
+                "counts": None,
+                "marker": None,
                 "task": None,
             }
             self.feed_projects[key] = state
@@ -6699,7 +6934,22 @@ class InteractiveSession:
         if name:
             state["name"] = name
             state["label"] = name
-        release = feed_release_name(payload)
+        counts = release_counts(payload)
+        if counts is not None:
+            state["counts"] = counts
+        marker = feed_release_marker(payload)
+        if marker is not None:
+            existing = state.get("marker")
+            same = (
+                isinstance(existing, dict)
+                and isinstance(marker, str)
+                and marker.strip().lower() in _names_of(existing)
+            )
+            if not same:
+                if existing is not None and marker != existing and counts is None:
+                    state["counts"] = None
+                state["marker"] = marker
+        release = self.release_display_name(feed_release_name(payload))
         if release:
             state["release"] = release
         if str(payload.get("work") or "") == "task":
@@ -7136,7 +7386,9 @@ class InteractiveSession:
             release = str(state.get("release") or "")
             self.work_entries = tasks
             self.release_stage = stage
-            self.release_name = state.get("release")
+            self.release_name = self.release_display_name(state.get("release"))
+            self.release_marker = state.get("marker")
+            self.release_counts = state.get("counts")
             self.project_stages[self.project] = stage
             changed = False
             if snapshot:
@@ -7178,6 +7430,8 @@ class InteractiveSession:
         self.work_entries = work
         self.release_stage = None
         self.release_name = None
+        self.release_marker = None
+        self.release_counts = None
         state = self.feed_projects.get(key)
         changed = False
         if state is not None:
@@ -7361,6 +7615,9 @@ class InteractiveSession:
                     self.project_work = projects
                     self.project_states = stated
                     self.release_stage = None
+                    self.release_name = None
+                    self.release_marker = None
+                    self.release_counts = None
             session = self.read_session_state()
             if session is None:
                 # A session the engine could not report keeps the questions it
@@ -7933,6 +8190,8 @@ class InteractiveSession:
         self.daemon_listing = ""
         self.release_stage = None
         self.release_name = None
+        self.release_marker = None
+        self.release_counts = None
         self.activity_tasks = {}
         self.activity_stages = {}
         self.project_stages = {}
@@ -7976,6 +8235,8 @@ class InteractiveSession:
         self.daemon_listing = ""
         self.release_stage = None
         self.release_name = None
+        self.release_marker = None
+        self.release_counts = None
         self.activity_tasks = {}
         self.activity_stages = {}
         self.project_stages = {}

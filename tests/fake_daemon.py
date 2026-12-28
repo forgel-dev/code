@@ -1782,21 +1782,23 @@ class DaemonServer:
         for entry in raw_tasks if isinstance(raw_tasks, list) else []:
             if not isinstance(entry, dict):
                 continue
-            tasks.append(
-                {
-                    "id": str(entry.get("id") or entry.get("task_id") or ""),
-                    "title": str(entry.get("title") or entry.get("name") or ""),
-                    "status": str(
-                        entry.get("status")
-                        or entry.get("state")
-                        or entry.get("phase")
-                        or ""
-                    ),
-                    "release": str(
-                        entry.get("release") or entry.get("release_id") or ""
-                    ),
-                }
-            )
+            item: Dict[str, Any] = {
+                "id": str(entry.get("id") or entry.get("task_id") or ""),
+                "title": str(entry.get("title") or entry.get("name") or ""),
+                "status": str(
+                    entry.get("status")
+                    or entry.get("state")
+                    or entry.get("phase")
+                    or ""
+                ),
+                "release": str(
+                    entry.get("release") or entry.get("release_id") or ""
+                ),
+            }
+            stage = str(entry.get("stage") or entry.get("step") or "")
+            if stage:
+                item["stage"] = stage
+            tasks.append(item)
         release = status_payload.get("release")
         raw_releases: List[Any] = []
         if isinstance(release, dict):
@@ -1815,15 +1817,17 @@ class DaemonServer:
             )
             if not active_release:
                 active_release = identifier
-            releases.append(
-                {
-                    "id": identifier,
-                    "title": str(item.get("title") or item.get("name") or ""),
-                    "status": str(
-                        item.get("status") or value or item.get("state") or ""
-                    ),
-                }
-            )
+            record: Dict[str, Any] = {
+                "id": identifier,
+                "title": str(item.get("title") or item.get("name") or ""),
+                "status": str(
+                    item.get("status") or value or item.get("state") or ""
+                ),
+            }
+            for field in ("finished", "total", "tasks_finished", "tasks_total"):
+                if field in item:
+                    record[field] = item[field]
+            releases.append(record)
         active = next(
             (
                 entry
@@ -1845,7 +1849,7 @@ class DaemonServer:
             work = ""
             task_id = ""
             release_id = ""
-        return {
+        snapshot = {
             "project": key,
             "name": name,
             "release": release_id,
@@ -1856,6 +1860,10 @@ class DaemonServer:
             "releases": releases,
             "at": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime()),
         }
+        for field in ("tasks_finished", "tasks_total"):
+            if field in status_payload:
+                snapshot[field] = status_payload[field]
+        return snapshot
 
     def _event_snapshots(
         self, project: Optional[str]
