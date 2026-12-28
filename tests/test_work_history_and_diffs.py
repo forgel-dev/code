@@ -29,6 +29,8 @@ from forgel_code import interactive, screen  # noqa: E402
 from forgel_code.engine import Engine  # noqa: E402
 from forgel_code.keys import Key  # noqa: E402
 from forgel_code.session import Session  # noqa: E402
+from forgel_code.terminal import Terminal  # noqa: E402
+from tests.display import Display  # noqa: E402
 from tests.fake_daemon import close_session, start_daemon  # noqa: E402
 
 
@@ -87,6 +89,24 @@ def state_handler(state):
     return handler
 
 
+class Screen(io.StringIO):
+    """Output that is a terminal: what is written is drawn on its display."""
+
+    def __init__(self, columns: int = 96, lines: int = 34) -> None:
+        super().__init__()
+        self.display = Display(columns, lines)
+
+    def isatty(self) -> bool:
+        return True
+
+    def write(self, text: str) -> int:
+        self.display.write(text)
+        return len(text)
+
+    def text(self) -> str:
+        return self.display.text()
+
+
 class FeedCase(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
@@ -99,7 +119,7 @@ class FeedCase(unittest.TestCase):
         os.environ.clear()
         os.environ.update(self.previous)
 
-    def start(self, state, project=None):
+    def start(self, state, project=None, drawn: bool = False, size=(96, 34)):
         self.daemon = start_daemon(
             self, self.home / "engine-home", handler=state_handler(state)
         )
@@ -113,12 +133,21 @@ class FeedCase(unittest.TestCase):
                 "FORGEL_CODE_NO_DAEMON": "1",
             }
         )
-        self.out = io.StringIO()
+        if drawn:
+            self.screen = Screen(*size)
+            self.out = self.screen
+            inp = self.screen
+            terminal = Terminal(self.screen, self.screen, size=size)
+        else:
+            self.out = io.StringIO()
+            inp = io.StringIO("")
+            terminal = None
         session = interactive.InteractiveSession(
             Engine("forgel"),
             Session(self.home / "session" / "session.json"),
             self.out,
-            io.StringIO(""),
+            inp,
+            terminal=terminal,
         )
         self.addCleanup(close_session, session)
         if project is not None:
@@ -131,7 +160,18 @@ class FeedCase(unittest.TestCase):
 
     def actions(self, session) -> list:
         """The action entries as whole entries: the row and its attribution."""
-        lines = self.dialog(session).splitlines()
+        return self.entries(self.dialog(session).splitlines())
+
+    def drawn(self) -> str:
+        """What the terminal shows: the journal, the scrollback and the live part."""
+        return self.screen.text()
+
+    def drawn_actions(self) -> list:
+        """The action entries the terminal actually shows, grouped."""
+        rows = [row.rstrip() for row in self.drawn().splitlines()]
+        return self.entries(rows)
+
+    def entries(self, lines: list) -> list:
         entries: list = []
         index = 0
         while index < len(lines):
@@ -731,6 +771,270 @@ class ReportedChangeTest(FeedCase):
             [entry for entry in self.daemon.requests if entry["operation"] == "say"],
             [],
         )
+
+
+class DrawnScreenTest(FeedCase):
+    def test_the_drawn_terminal_shows_the_settled_action_result_and_reason(
+        self,
+    ) -> None:
+        state = {
+            "project": "acme",
+            "tasks": [
+                {"id": "t-1", "state": "running", "title": "open the entry point"}
+            ],
+            "release": {"version": "0.9.0", "state": "running", "stage": "audit"},
+        }
+        session = self.start(state, project="acme", drawn=True, size=(96, 34))
+        session.start_work_feed()
+        self.drain_until(
+            session,
+            lambda: any("in progress: t-1" in row for row in session.section),
+            "the opening snapshot never arrived",
+        )
+        shared = {
+            "project": "acme",
+            "release": "0.9.0",
+            "task": "t-1",
+            "stage": "developer",
+            "work": "task",
+            "actor": "coder",
+            "action": "edit",
+            "target": "src/app.py",
+        }
+        self.daemon.push_event("activity", id="a-1", state="running", **shared)
+        self.drain_until(
+            session,
+            lambda: any("src/app.py" in entry for entry in self.actions(session)),
+            "the running action never reached the session",
+        )
+        self.daemon.push_event(
+            "activity_progress", id="a-1", state="running", elapsed=2.0, **shared
+        )
+        self.drain_until(
+            session,
+            lambda: "2.0s" in "".join(self.actions(session)),
+            "the progress never reached the running entry",
+        )
+        # The journal is written once: the running entry is not written as
+        # running before its outcome is known.
+        self.assertNotIn("src/app.py", self.drawn())
+
+        # The final report settles the entry the terminal shows, with its
+        # result, and leaves no second entry for the same action.
+        self.daemon.push_event(
+            "activity",
+            id="a-1",
+            state="completed",
+            result="edited 12 lines",
+            **shared,
+        )
+        self.drain_until(
+            session,
+            lambda: any(
+                "src/app.py" in entry.splitlines()[0]
+                and entry.splitlines()[0].endswith("done")
+                for entry in self.drawn_actions()
+            ),
+            "the settled action with its result never reached the drawn screen",
+        )
+        entries = [
+            entry for entry in self.drawn_actions() if "src/app.py" in entry
+        ]
+        self.assertEqual(len(entries), 1, self.drawn())
+        entry = entries[0]
+        head = entry.splitlines()[0]
+        self.assertTrue(head.endswith("done"), entry)
+        self.assertNotIn("running", head)
+        for fragment in (
+            "coder",
+            "edit",
+            "src/app.py",
+            "stage developer",
+            "release 0.9.0",
+            "task t-1",
+            "edited 12 lines",
+        ):
+            self.assertIn(fragment, entry)
+        self.assertEqual(self.drawn().count("src/app.py"), 1, self.drawn())
+        self.assertNotIn("2.0s", self.drawn())
+
+        # A failed action is shown on the drawn screen with its reason.
+        failed = dict(shared, target="src/gone.py", action="write_file")
+        self.daemon.push_event("activity", id="a-2", state="running", **failed)
+        self.drain_until(
+            session,
+            lambda: any("src/gone.py" in entry for entry in self.actions(session)),
+            "the second running action never reached the session",
+        )
+        self.daemon.push_event(
+            "activity",
+            id="a-2",
+            state="failed",
+            reason="the file is locked",
+            **failed,
+        )
+        self.drain_until(
+            session,
+            lambda: any(
+                "src/gone.py" in entry.splitlines()[0]
+                and entry.splitlines()[0].endswith("failed")
+                for entry in self.drawn_actions()
+            ),
+            "the failed action with its reason never reached the drawn screen",
+        )
+        failed_entry = [
+            entry for entry in self.drawn_actions() if "src/gone.py" in entry
+        ]
+        self.assertEqual(len(failed_entry), 1, self.drawn())
+        self.assertIn("the file is locked", failed_entry[0])
+        self.assertTrue(failed_entry[0].splitlines()[0].endswith("failed"))
+        self.assertEqual(self.drawn().count("src/gone.py"), 1, self.drawn())
+
+
+class DrawnShortDiffTest(FeedCase):
+    def test_a_shortened_feed_diff_stays_reachable_after_later_entries(
+        self,
+    ) -> None:
+        state = {
+            "project": "acme",
+            "tasks": [
+                {"id": "t-1", "state": "running", "title": "open the entry point"}
+            ],
+            "release": {"version": "0.9.0", "state": "running", "stage": "audit"},
+        }
+        session = self.start(state, project="acme", drawn=True, size=(100, 34))
+        session.start_work_feed()
+        self.drain_until(
+            session,
+            lambda: any("in progress: t-1" in row for row in session.section),
+            "the opening snapshot never arrived",
+        )
+        files = [
+            {
+                "file": "src/big.py",
+                "added": ["added %d" % index for index in range(80)],
+                "removed": [],
+            }
+        ]
+        self.assertTrue(
+            session.apply_feed_event(
+                {"event": "diff", "project": "acme", "files": files}
+            )
+        )
+        session.paint()
+        shown = self.drawn()
+        self.assertIn("src/big.py", shown)
+        self.assertIn("+ added 0", shown)
+        self.assertNotIn("+ added 79", shown)
+        self.assertIn("not shown", shown)
+
+        # Later actions and code changes take their own entries after it.
+        self.daemon.push_event(
+            "activity",
+            id="a-9",
+            state="completed",
+            project="acme",
+            actor="coder",
+            action="edit",
+            target="src/later.py",
+        )
+        self.drain_until(
+            session,
+            lambda: "src/later.py" in self.drawn(),
+            "the later action never reached the drawn screen",
+        )
+        self.assertTrue(
+            session.apply_feed_event(
+                {
+                    "event": "diff",
+                    "project": "acme",
+                    "files": [
+                        {
+                            "file": "src/small.py",
+                            "added": ["one small line"],
+                            "removed": [],
+                        }
+                    ],
+                }
+            )
+        )
+        session.paint()
+        self.assertIn("src/small.py", self.drawn())
+        self.assertNotIn("+ added 79", self.drawn())
+
+        # The owner asks for the rest of the shortened change; the whole diff
+        # is written below what was already shown, with nothing run again.
+        session.dispatch(Key("action-details"))
+        after = self.drawn()
+        self.assertIn("+ added 79", after)
+        self.assertEqual(
+            [entry for entry in self.daemon.requests if entry["operation"] == "say"],
+            [],
+        )
+
+
+class FeedMaskingTest(FeedCase):
+    def test_engine_reported_key_material_never_reaches_the_screen(self) -> None:
+        state = {
+            "project": "acme",
+            "tasks": [
+                {"id": "t-1", "state": "running", "title": "open the entry point"}
+            ],
+            "release": {"version": "0.9.0", "state": "running", "stage": "audit"},
+        }
+        session = self.start(state, project="acme")
+        session.start_work_feed()
+        self.drain_until(
+            session,
+            lambda: any("in progress: t-1" in row for row in session.section),
+            "the opening snapshot never arrived",
+        )
+        self.daemon.push_event(
+            "activity",
+            id="a-secret",
+            state="completed",
+            project="acme",
+            actor="coder",
+            action="read_file",
+            target="token: abc123",
+            result="token=def456",
+        )
+        self.drain_until(
+            session,
+            lambda: len(self.actions(session)) == 1,
+            "the action never appeared",
+        )
+        dialog = self.dialog(session)
+        self.assertNotIn("abc123", dialog)
+        self.assertNotIn("def456", dialog)
+        self.assertIn("[redacted]", dialog)
+
+        history = [
+            "token: ghi789",
+            {
+                "event": "activity",
+                "id": "h-secret",
+                "state": "completed",
+                "actor": "coder",
+                "action": "read_file",
+                "target": "file password: hunter2",
+            },
+        ]
+        self.assertTrue(
+            session.apply_feed_snapshot(
+                {
+                    "project": "acme",
+                    "tasks": state["tasks"],
+                    "release": state["release"],
+                    "stage": "running",
+                    "release_stage": "audit",
+                    "history": history,
+                }
+            )
+        )
+        dialog = self.dialog(session)
+        self.assertNotIn("ghi789", dialog)
+        self.assertNotIn("hunter2", dialog)
 
 
 if __name__ == "__main__":

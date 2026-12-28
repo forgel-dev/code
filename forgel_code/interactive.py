@@ -4075,6 +4075,31 @@ def _feed_summary_fields(text: str) -> Tuple[str, str, str]:
     return actor, name, target
 
 
+FEED_ACTION_TEXT_FIELDS = (
+    "name",
+    "actor",
+    "target",
+    "reason",
+    "result",
+    "progress",
+    "stage",
+    "release",
+    "task",
+    "retry_of",
+    "project",
+)
+
+
+def mask_action_data(data: Dict[str, Any]) -> Dict[str, Any]:
+    """One action report with every text it shows masked of key material."""
+    masked = dict(data)
+    for field in FEED_ACTION_TEXT_FIELDS:
+        value = masked.get(field)
+        if value not in (None, ""):
+            masked[field] = redact(str(value))
+    return masked
+
+
 def feed_activity_action(
     payload: Dict[str, Any], event: str, project_label: str = ""
 ) -> Optional[Dict[str, Any]]:
@@ -4152,7 +4177,7 @@ def feed_activity_action(
         data["progress"] = progress
     if project_label:
         data["project"] = project_label
-    return data
+    return mask_action_data(data)
 
 
 def feed_change_data(
@@ -7089,6 +7114,7 @@ class InteractiveSession:
         )
 
     def _add_new_feed_action_item(self, data: Dict[str, Any]) -> Item:
+        data = mask_action_data(data)
         if self.composition.live() is not None:
             item = self.composition.report_action(data)
         else:
@@ -7119,6 +7145,8 @@ class InteractiveSession:
             value = data.get(field)
             if value in (None, ""):
                 continue
+            if isinstance(value, str):
+                value = redact(value)
             if item.data.get(field) != value:
                 item.data[field] = value
                 changed = True
@@ -7142,7 +7170,7 @@ class InteractiveSession:
         what it did and what it acted on. A retry is its own entry naming the
         action it repeats.
         """
-        data = dict(data)
+        data = mask_action_data(dict(data))
         identifier = str(data.get("id") or "")
         scope = self.project or str(data.get("project") or "")
         key = self.action_key(data, scope)
@@ -7264,10 +7292,10 @@ class InteractiveSession:
         entries: List[Dict[str, Any]] = []
         for raw in feed_history_payloads(payload):
             if isinstance(raw, str):
-                text = raw.strip()
+                text = redact(raw.strip())
                 if not text:
                     continue
-                full = text + self.activity_attribution(label, text)
+                full = redact(text + self.activity_attribution(label, text))
                 entries.append(
                     {
                         "kind": ACTIVITY,
@@ -7287,6 +7315,8 @@ class InteractiveSession:
                 files = self.mask_files(change.get("files") or [])
                 if not files:
                     continue
+                shown = dict(change)
+                shown["files"] = files
                 entries.append(
                     {
                         "kind": PROPOSAL,
@@ -7295,7 +7325,7 @@ class InteractiveSession:
                             key,
                             identifier or repr(files),
                         ),
-                        "data": change,
+                        "data": shown,
                     }
                 )
                 continue
@@ -7338,7 +7368,7 @@ class InteractiveSession:
                 _feed_first(raw, ("text", "summary", "description"))
             )
             if text:
-                full = text + self.activity_attribution(label, text)
+                full = redact(text + self.activity_attribution(label, text))
                 entries.append(
                     {
                         "kind": ACTIVITY,
@@ -7357,7 +7387,7 @@ class InteractiveSession:
                 base = _message("action_task", self.lang) % shown
                 if stage_text:
                     base += ": " + stage_text
-                full = base + self.activity_attribution(label, base)
+                full = redact(base + self.activity_attribution(label, base))
                 entries.append(
                     {
                         "kind": ACTIVITY,
@@ -7367,7 +7397,7 @@ class InteractiveSession:
                 )
             elif stage_text:
                 base = _message("section_stage", self.lang) % stage_text
-                full = base + self.activity_attribution(label, base)
+                full = redact(base + self.activity_attribution(label, base))
                 entries.append(
                     {
                         "kind": ACTIVITY,
@@ -7406,7 +7436,7 @@ class InteractiveSession:
         """The rows one reported history entry takes on the screen."""
         kind = entry["kind"]
         if kind == ACTION:
-            item = Item(ACTION, dict(entry["data"]))
+            item = Item(ACTION, mask_action_data(entry["data"]))
         elif kind == PROPOSAL:
             files = self.mask_files(entry["data"].get("files") or [])
             item = Item(
@@ -7414,7 +7444,9 @@ class InteractiveSession:
                 {"id": entry["data"].get("id") or "", "files": files},
             )
         else:
-            item = Item(ACTIVITY, {"text": entry.get("text") or ""})
+            item = Item(
+                ACTIVITY, {"text": redact(str(entry.get("text") or ""))}
+            )
         return self.composition.item_lines(item, max(1, width), height)
 
     def apply_feed_history(
@@ -7455,7 +7487,7 @@ class InteractiveSession:
                     changed = True
             else:
                 self.composition.add_activity_item(
-                    Item(ACTIVITY, {"text": entry["text"]})
+                    Item(ACTIVITY, {"text": redact(str(entry["text"]))})
                 )
                 changed = True
         return changed
@@ -7940,13 +7972,14 @@ class InteractiveSession:
         self.composer.width = input_room(width, PROMPT)
 
     def show_details(self) -> None:
-        """Show the whole of what the turn above shortened, once.
+        """Show the whole of what an entry shortened, once.
 
         The journal is written once and never rewritten, so the whole of the
         shortened content is written below what was already shown, as one entry
         of its own.
         """
-        item = self.composition.details_item()
+        width, height = self.terminal.size()
+        item = self.composition.details_item(max(1, width), height)
         if item is None:
             return
         created = self.composition.live() is None
@@ -8252,8 +8285,11 @@ class InteractiveSession:
         A request that ends without a final outcome leaves its started entries
         marked as started for ever otherwise: the entry keeps its place, states
         that it never completed, and the session explains what to do next.
+        Actions the live feed reported keep their own outcome: they belong to
+        the work reported beside the request, not to the request itself.
         """
-        if self.composition.abandon_actions():
+        feed_items = list(self.feed_action_items.values())
+        if self.composition.abandon_actions(feed_items):
             self.notice(_message("actions_unfinished", self.lang), masked=False)
 
     def on_finish(self, result: stream.Result) -> None:

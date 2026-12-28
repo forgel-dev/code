@@ -791,9 +791,11 @@ class Composition:
         # The structured task list of the current release, the task detail the
         # owner selected, or nothing when the view is closed.
         self.task_view: Optional[Dict[str, Any]] = None
-        # The turn whose shortened content was already shown whole, so the
-        # owner asking for it again does not show it twice.
-        self.detailed: Optional[Tuple[int, int]] = None
+        # The turns whose shortened content was already shown whole, so the
+        # owner asking for one of them again does not show it twice. Reported
+        # work adds one entry per action or code change, so every such entry
+        # keeps its own mark and stays reachable on request.
+        self.detailed: set = set()
         self.revision = 0
         # How often what the journal writes changed: the blocks, their items
         # and the state area. A surface that only draws the live part again —
@@ -1096,14 +1098,16 @@ class Composition:
         self.journal_touch()
         return item
 
-    def abandon_actions(self) -> bool:
+    def abandon_actions(self, keep: Sequence[Item] = ()) -> bool:
         """Mark every entry still shown as started as not completed.
 
         A request that ends without a final outcome for an action leaves its
         entry marked as started for ever otherwise; the entry keeps its place
         and states that it never completed. Work reported by the live feed is
-        not part of the request and keeps its own outcome.
+        not part of the request and keeps its own outcome: its entries are
+        named in ``keep`` and are never changed here.
         """
+        preserved = {id(item) for item in keep}
         pending = [
             item
             for block in self.blocks
@@ -1111,6 +1115,7 @@ class Composition:
             for item in block.items
             if item.kind == ACTION
             and item.data.get("outcome") == ACTION_STARTED
+            and id(item) not in preserved
         ]
         for item in pending:
             item.data["outcome"] = ACTION_NOT_COMPLETED
@@ -1125,30 +1130,89 @@ class Composition:
         self.journal_touch()
         return block
 
-    def details_item(self) -> Optional[Item]:
-        """The whole of what the current turn shortened, as one entry, once.
+    def proposal_shortened(
+        self, data: Dict[str, Any], width: int, height: Optional[int] = None
+    ) -> bool:
+        """Whether a proposal shows less than its whole diff on one page."""
+        page = diff_page_rows(height)
+        for entry in data.get("files") or []:
+            units = self.proposal_file_units(entry, width)
+            full = [line for lines, _count in units for line in lines]
+            if len(full) > page:
+                return True
+        return False
+
+    def action_shortened(self, data: Dict[str, Any], width: int) -> bool:
+        """Whether a compact action row cuts its target or its reason."""
+        name = str(data.get("name") or "") or self.labels.get("action_unknown", "?")
+        target = str(data.get("target") or "")
+        reason = str(data.get("reason") or "")
+        outcome = self.action_outcome(data)
+        head = ACTION_MARKER + " " + name
+        tail = "  " + outcome
+        reason_part = ""
+        shortened = False
+        if reason and data.get("outcome") in (ACTION_FAILED, ACTION_NOT_COMPLETED):
+            shown_reason = shorten(reason, max(8, width // 3))
+            shortened = shown_reason != reason
+            reason_part = "  " + shown_reason
+        room = (
+            width
+            - cell_width(head)
+            - cell_width(tail)
+            - cell_width(reason_part)
+            - 1
+        )
+        if target:
+            shortened = shortened or shorten(target, max(8, room)) != target
+        return shortened
+
+    def details_item(
+        self, width: int = 80, height: Optional[int] = None
+    ) -> Optional[Item]:
+        """The whole of what an entry shortened, as its own entry, once.
 
         A compact entry shortens a long target and a proposal shows a preview of
         its diff; the whole of both stays one request away. Because the journal
         is written once and never rewritten, the whole content is offered as an
-        entry of its own, and the same turn is never shown whole twice.
+        entry of its own, and the same entry is never shown whole twice. Each
+        reported action and code change keeps its own entry, so a shortened
+        change stays reachable on request even after later entries arrived: the
+        newest shortened entry is offered first, then any other entry not yet
+        shown.
         """
+        candidates = []
         for block in reversed(self.blocks):
             if getattr(block, "waiting", False) or block.role == "owner":
                 continue
             actions = [item.data for item in block.items if item.kind == ACTION]
-            proposals = [item.data for item in block.items if item.kind == PROPOSAL]
+            proposals = [
+                item.data for item in block.items if item.kind == PROPOSAL
+            ]
             if not actions and not proposals:
                 continue
             marker = (
                 id(block),
                 len([item for item in block.items if item.kind != DETAIL]),
             )
-            if self.detailed == marker:
-                return None
-            self.detailed = marker
-            return Item(DETAIL, {"actions": actions, "proposals": proposals})
-        return None
+            if marker in self.detailed:
+                continue
+            candidates.append((marker, actions, proposals))
+        if not candidates:
+            return None
+        chosen = None
+        for marker, actions, proposals in candidates:
+            if any(
+                self.proposal_shortened(data, width, height)
+                for data in proposals
+            ) or any(self.action_shortened(data, width) for data in actions):
+                chosen = (marker, actions, proposals)
+                break
+        if chosen is None:
+            chosen = candidates[0]
+        marker, actions, proposals = chosen
+        self.detailed.add(marker)
+        return Item(DETAIL, {"actions": actions, "proposals": proposals})
 
     # -- proposals ------------------------------------------------------
 
@@ -2375,12 +2439,14 @@ class LogPainter:
             # A line is still growing; the entry joins the journal after it.
             return
         written = 0
-        for block, item in self.pending:
+        for _block, item in self.pending:
             if (
-                block.state == LIVE
-                and item.kind == ACTION
+                item.kind == ACTION
                 and item.data.get("outcome") == ACTION_STARTED
             ):
+                # A started action is written once its outcome is known, in
+                # whichever entry it was reported, so an action observed while
+                # the owner waits is shown with its final state and result.
                 break
             for line in composition.item_lines(item, self.width, self.height):
                 self.write(line + "\n")
