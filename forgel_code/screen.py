@@ -37,8 +37,10 @@ MAX_SECTION_ROWS = 2
 # the current release and one for the current task.
 BLOCK_ROWS = 2
 # Rows the opening screen keeps free above the identity so the state the
-# session reads as it opens lands without pushing the identity off the screen.
-STARTUP_SPARE_ROWS = 2
+# session reads as it opens — its release row in the journal and the
+# working-state section above the input window — lands without pushing the
+# identity off the screen.
+STARTUP_SPARE_ROWS = MAX_SECTION_ROWS + 1
 
 # The regions the interactive screen is drawn in. Each carries a colour of its
 # own, so the owner tells at a glance where a part of the screen belongs: the
@@ -852,6 +854,10 @@ class Composition:
         # Whether the running-action area keeps its fixed rows, so entries
         # arriving and settling while the owner types never move the input.
         self.running_pin = False
+        # The actions that settled while the journal could not write them yet:
+        # they stay drawn in the live area with their settled outcome until the
+        # journal writes them, so a settled entry never vanishes from the screen.
+        self.deferred: set = set()
         self.revision = 0
         # How often what the journal writes changed: the blocks, their items
         # and the state area. A surface that only draws the live part again —
@@ -1654,14 +1660,22 @@ class Composition:
         return lines
 
     def running_actions(self) -> List[Item]:
-        """The actions still running, in the order they were reported."""
+        """The actions still running, in the order they were reported.
+
+        An action that already settled stays here with its settled outcome
+        while the journal has not written it yet, so it is never missing from
+        the screen between its outcome arriving and its entry being written.
+        """
         seen: set = set()
         found: List[Item] = []
         for block in self.blocks:
             for item in block.items:
                 if (
                     item.kind == ACTION
-                    and item.data.get("outcome") == ACTION_STARTED
+                    and (
+                        item.data.get("outcome") == ACTION_STARTED
+                        or id(item) in self.deferred
+                    )
                     and id(item) not in seen
                 ):
                     seen.add(id(item))
@@ -2561,23 +2575,28 @@ class LogPainter:
         journal when it settles, as the single entry of its finished outcome or
         its failure with the result or the reason; an action whose outcome is
         not reported yet stays in the live area and delays nothing reported
-        after it. A row still growing keeps the settled action below it, so the
-        text being written stays one continuous piece.
+        after it. A row still growing keeps the settled action deferred, where
+        it stays drawn with its settled outcome until the journal can write it,
+        so a settled entry is never missing from the screen.
         """
         if not self.running:
             return
-        if self.tail or self.open_text or self.row_text:
-            return
-        for item in list(self.running):
-            if item.data.get("outcome") == ACTION_STARTED:
-                continue
-            self.running.remove(item)
-            self._write_action(composition, item)
+        if not (self.tail or self.open_text or self.row_text):
+            for item in list(self.running):
+                if item.data.get("outcome") == ACTION_STARTED:
+                    continue
+                self.running.remove(item)
+                composition.deferred.discard(id(item))
+                self._write_action(composition, item)
+        for item in self.running:
+            if item.data.get("outcome") != ACTION_STARTED:
+                composition.deferred.add(id(item))
 
     def flush_running(self, composition: "Composition") -> None:
         """Write every action the journal has not written yet, as it stands."""
         for item in list(self.running):
             self.running.remove(item)
+            composition.deferred.discard(id(item))
             self._write_action(composition, item)
 
     def _block(self, block: Block, composition: "Composition") -> None:
@@ -2875,7 +2894,10 @@ class ScreenPainter:
             # The whole restored history fits the screen beside the identity,
             # the state and the live region: the opening screen is unchanged.
             return identity
-        allowed = max(0, room - STARTUP_SPARE_ROWS)
+        # The newest entry stays on a window too small for both the spare rows
+        # and a line of history: the spare gives way there before the history.
+        spare = min(STARTUP_SPARE_ROWS, max(0, room - 1))
+        allowed = max(0, room - spare)
         recent_count = 0
         used = 0
         for line_rows in reversed(rows):

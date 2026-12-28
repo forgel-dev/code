@@ -2206,5 +2206,317 @@ class EngineStepActivityTest(FeedCase):
         self.assertTrue(session.wait_for_idle(15.0), self.drawn())
 
 
+class FeedEventShapeTest(FeedCase):
+    def test_a_task_progress_report_names_the_task_in_the_frames_task_field(self):
+        state = {
+            "project": "acme",
+            "tasks": [
+                {"id": "t-1", "state": "running", "title": "open the entry point"}
+            ],
+            "release": {"version": "0.9.0", "state": "running", "stage": "audit"},
+        }
+        session = self.start(state, project="acme")
+        session.start_work_feed()
+        self.drain_until(
+            session,
+            lambda: any("in progress: t-1" in row for row in session.section),
+            "the opening snapshot never arrived",
+        )
+        # The frame carries another identifier beside the task it moves: the
+        # task named in its own field is the one the owner already saw.
+        self.daemon.push_event(
+            "progress",
+            project="acme",
+            work="task",
+            id="release-9",
+            task="t-1",
+            title="open the entry point",
+            stage="done",
+            task_stage="review",
+            final=True,
+        )
+        self.drain_until(
+            session,
+            lambda: "task t-1 open the entry point: running → done"
+            in self.dialog(session),
+            "the task change never named the task the owner saw",
+        )
+        self.assertNotIn("release-9", self.dialog(session))
+
+    def test_a_task_report_naming_only_its_title_moves_the_task_already_shown(self):
+        state = {
+            "project": "acme",
+            "tasks": [
+                {"id": "t-1", "state": "running", "title": "open the entry point"}
+            ],
+            "release": {"version": "0.9.0", "state": "running", "stage": "audit"},
+        }
+        session = self.start(state, project="acme")
+        session.start_work_feed()
+        self.drain_until(
+            session,
+            lambda: any("in progress: t-1" in row for row in session.section),
+            "the opening snapshot never arrived",
+        )
+        self.daemon.push_event(
+            "progress",
+            project="acme",
+            work="task",
+            title="open the entry point",
+            status="done",
+        )
+        self.drain_until(
+            session,
+            lambda: "task t-1 open the entry point: running → done"
+            in self.dialog(session),
+            "the task reported by its title never moved the task already shown",
+        )
+
+    def test_a_step_report_on_the_feed_is_shown_as_an_action(self):
+        state = {
+            "project": "acme",
+            "tasks": [
+                {"id": "t-1", "state": "running", "title": "open the entry point"}
+            ],
+            "release": {"version": "0.9.0", "state": "running", "stage": "audit"},
+        }
+        session = self.start(state, project="acme", drawn=True, size=(96, 34))
+        session.start_work_feed()
+        self.drain_until(
+            session,
+            lambda: any("in progress: t-1" in row for row in session.section),
+            "the opening snapshot never arrived",
+        )
+        self.daemon.push_event(
+            "step",
+            project="acme",
+            actor="project agent",
+            action="read_file",
+            target="src/app.py",
+            state="running",
+        )
+        self.drain_until(
+            session,
+            lambda: any(
+                "src/app.py" in entry
+                and entry.splitlines()[0].endswith("running")
+                for entry in self.drawn_actions()
+            ),
+            "the step report never reached the drawn screen:\n%s" % self.drawn(),
+        )
+        self.daemon.push_event(
+            "step",
+            project="acme",
+            actor="project agent",
+            action="read_file",
+            target="src/app.py",
+            state="completed",
+            detail="read 4 lines",
+        )
+        self.drain_until(
+            session,
+            lambda: any(
+                "src/app.py" in entry.splitlines()[0]
+                and entry.splitlines()[0].endswith("done")
+                for entry in self.drawn_actions()
+            ),
+            "the finished step never settled:\n%s" % self.drawn(),
+        )
+        settled = [
+            entry for entry in self.drawn_actions() if "src/app.py" in entry
+        ]
+        self.assertEqual(len(settled), 1, self.drawn())
+        self.assertIn("read 4 lines", settled[0])
+
+    def test_a_release_stage_on_another_event_names_its_release(self):
+        state = {
+            "project": "acme",
+            "tasks": [],
+            "release": {"version": "0.9.0", "state": "running", "stage": "audit"},
+        }
+        session = self.start(state, project="acme")
+        session.start_work_feed()
+        self.drain_until(
+            session,
+            lambda: session.feed_projects.get("acme") is not None,
+            "the opening snapshot never arrived",
+        )
+        self.daemon.push_event(
+            "release",
+            project="acme",
+            work="release",
+            release="0.9.0",
+            release_stage="finalization",
+        )
+        self.drain_until(
+            session,
+            lambda: "release stage: finalization · release 0.9.0"
+            in self.dialog(session),
+            "the release stage change never named its release",
+        )
+
+    def test_a_quiet_report_settles_the_projects_action_whatever_its_label(self):
+        state = {
+            "project": "acme",
+            "tasks": [
+                {"id": "t-1", "state": "running", "title": "open the entry point"}
+            ],
+            "release": {"version": "0.9.0", "state": "running", "stage": "audit"},
+        }
+        session = self.start(state, project="acme")
+        session.start_work_feed()
+        self.drain_until(
+            session,
+            lambda: any("in progress: t-1" in row for row in session.section),
+            "the opening snapshot never arrived",
+        )
+        # The action's report names the work it belongs to beside the project.
+        self.daemon.push_event(
+            "activity",
+            id="a-quiet",
+            state="running",
+            project="acme",
+            title="the checks task",
+            actor="coder",
+            action="edit",
+            target="src/quiet.py",
+        )
+        self.drain_until(
+            session,
+            lambda: any(
+                "src/quiet.py" in entry
+                and entry.splitlines()[0].endswith("running")
+                for entry in self.actions(session)
+            ),
+            "the running action never appeared",
+        )
+        self.daemon.push_event("idle", project="acme")
+        self.drain_until(
+            session,
+            lambda: any(
+                "src/quiet.py" in entry
+                and entry.splitlines()[0].endswith("not completed")
+                for entry in self.actions(session)
+            ),
+            "the quiet report never settled the project's action",
+        )
+
+
+class ProjectNameScopeTest(FeedCase):
+    def test_a_report_naming_the_project_by_its_readable_name_belongs_to_it(self):
+        state = {
+            "project": "acme",
+            "projects": [{"id": "acme", "name": "acme work"}],
+            "tasks": [
+                {"id": "t-1", "state": "running", "title": "open the entry point"}
+            ],
+            "release": {"version": "0.9.0", "state": "running", "stage": "audit"},
+        }
+        session = self.start(state, project="acme")
+        session.start_work_feed()
+        self.drain_until(
+            session,
+            lambda: any("in progress: t-1" in row for row in session.section),
+            "the opening snapshot never arrived",
+        )
+        # The work reports an action naming the project by the readable name
+        # the snapshot gave it: it belongs to the project this session is on.
+        self.daemon.push_event(
+            "activity",
+            id="a-named",
+            state="running",
+            project="acme work",
+            actor="coder",
+            action="edit",
+            target="src/named.py",
+        )
+        self.drain_until(
+            session,
+            lambda: any(
+                "src/named.py" in entry
+                and entry.splitlines()[0].endswith("running")
+                for entry in self.actions(session)
+            ),
+            "the report naming the project by its readable name never appeared",
+        )
+        self.assertTrue(
+            session.message_shown(
+                stream.Event(stream.TEXT, {"text": "x"}, projects=("acme work",))
+            )
+        )
+        self.assertFalse(
+            session.message_shown(
+                stream.Event(stream.TEXT, {"text": "x"}, projects=("other",))
+            )
+        )
+
+
+class DeferredActionTest(FeedCase):
+    def test_a_settled_action_stays_visible_while_the_answer_text_grows(self):
+        def step(action, state, detail="", ok=None):
+            event = {
+                "kind": "step",
+                "event": "step",
+                "request": "r-1",
+                "step": "r-1.1",
+                "actor": "project agent",
+                "stage": "intake and control",
+                "action": action,
+                "target": "src/deferred.py",
+                "state": state,
+            }
+            if ok is not None:
+                event["ok"] = ok
+            if detail:
+                event["detail"] = detail
+            return {"action": event}
+
+        state = {
+            "project": "acme",
+            "tasks": [
+                {"id": "t-1", "state": "running", "title": "open the entry point"}
+            ],
+            "release": {"version": "0.9.0", "state": "running", "stage": "audit"},
+            "say": [
+                step("edit", "running"),
+                {"text": "part one of the answer"},
+                {"sleep": 0.2},
+                step("edit", "completed", "edited 2 lines", ok=True),
+                {"sleep": 0.5},
+                {"text": " and part two"},
+                {"sleep": 0.2},
+                {"final": {"ok": True}},
+            ],
+        }
+        session = self.start(state, project="acme", drawn=True, size=(100, 32))
+        session.submit("do the work")
+        self.assertTrue(
+            wait_for(
+                lambda: any(
+                    "src/deferred.py" in entry
+                    and entry.splitlines()[0].endswith("done")
+                    and "edited 2 lines" in entry
+                    for entry in self.drawn_actions()
+                ),
+                timeout=5.0,
+            ),
+            "the settled action never showed while the answer was still growing:\n%s"
+            % self.drawn(),
+        )
+        self.assertIn("part one of the answer", self.drawn())
+        self.assertTrue(session.wait_for_idle(15.0), self.drawn())
+        time.sleep(0.2)
+        session.paint()
+        final = self.drawn()
+        self.assertIn("part one of the answer", final)
+        self.assertIn("part two", final)
+        self.assertEqual(final.count("src/deferred.py"), 1, final)
+        settled = [
+            entry for entry in self.drawn_actions() if "src/deferred.py" in entry
+        ]
+        self.assertEqual(len(settled), 1, final)
+        self.assertTrue(settled[0].splitlines()[0].endswith("done"), settled[0])
+
+
 if __name__ == "__main__":
     unittest.main()

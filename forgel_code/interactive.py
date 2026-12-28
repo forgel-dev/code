@@ -1281,6 +1281,12 @@ MESSAGES = {
         "fr": "tâche %s : étape %s → %s",
         "es": "tarea %s: etapa %s → %s",
     },
+    "activity_task_state": {
+        "en": "task %s: %s",
+        "ru": "задача %s: %s",
+        "fr": "tâche %s : %s",
+        "es": "tarea %s: %s",
+    },
     "section_completed": {
         "en": "completed %d, last: %s",
         "ru": "завершено %d, последняя: %s",
@@ -4289,6 +4295,35 @@ def _feed_release_stage(value: Any) -> Tuple[bool, Optional[str]]:
     return False, None
 
 
+def feed_activity_event(payload: Dict[str, Any], event: str) -> bool:
+    """Whether one work event reports an action of the work or a quiet moment.
+
+    The activity kinds name their actions directly; a step, tool or call report
+    of the work carries the action it performed in its own fields, so it is an
+    action report whichever kind the engine gives it.
+    """
+    if event in ACTIVITY_EVENT_KINDS or event in stream.ACTION_KINDS:
+        return True
+    if event in ("", "snapshot", "progress", "idle") or event in WORK_CHANGE_KINDS:
+        return False
+    if str(payload.get("work") or "").strip().lower() in ("task", "release"):
+        return False
+    if _feed_first(payload, FEED_ACTION_NAME_FIELDS) is None:
+        return False
+    return any(
+        name in payload
+        for name in (
+            "state",
+            "status",
+            "target",
+            "actor",
+            "progress",
+            "detail",
+            "ok",
+        )
+    )
+
+
 def feed_stage(payload: Any) -> Tuple[bool, Optional[str]]:
     """The concrete release stage a snapshot or event names, if it names one.
 
@@ -4298,12 +4333,13 @@ def feed_stage(payload: Any) -> Tuple[bool, Optional[str]]:
     """
     if not isinstance(payload, dict):
         return False, None
-    event = str(payload.get("event") or "")
-    if event in ACTIVITY_EVENT_KINDS:
+    event = str(payload.get("event") or "").strip().lower()
+    if event in ACTIVITY_EVENT_KINDS or event in stream.ACTION_KINDS:
         return False, None
+    work = str(payload.get("work") or "").strip().lower()
     if event == "progress":
         # A task's progress report never moves the release stage.
-        if str(payload.get("work") or "") != "release":
+        if work != "release":
             return False, None
         if RELEASE_STAGE_FIELD in payload:
             return True, _feed_stage_text(payload.get(RELEASE_STAGE_FIELD))
@@ -4312,6 +4348,14 @@ def feed_stage(payload: Any) -> Tuple[bool, Optional[str]]:
             return True, stage
         return False, None
     if event and event != "snapshot":
+        # Another report of the work names the release stage in its own field;
+        # a task's own report never moves the release stage.
+        if work == "task":
+            return False, None
+        if RELEASE_STAGE_FIELD in payload:
+            return True, _feed_stage_text(payload.get(RELEASE_STAGE_FIELD))
+        if work == "release" and "stage" in payload:
+            return True, _feed_stage_text(payload.get("stage"))
         return False, None
     if RELEASE_STAGE_FIELD in payload:
         return True, _feed_stage_text(payload.get(RELEASE_STAGE_FIELD))
@@ -4392,39 +4436,74 @@ def feed_project_name(payload: Any, key: str) -> str:
 def feed_task_update(
     current: Sequence[Dict[str, Any]], entry: Dict[str, Any]
 ) -> List[Dict[str, Any]]:
-    """One task object applied to the tasks a project already has."""
+    """One task object applied to the tasks a project already has.
+
+    A report that names its task by its identifier updates that task, and a
+    report that names it only by its title updates the task the owner already
+    saw under that title, so the same task is never listed twice under two
+    names and its change is reported against the task already shown.
+    """
     entry = {name: value for name, value in entry.items() if value is not None}
     if not any(entry.get(name) for name in ("id", "task_id", "title", "name")):
         return list(current)
     updated = [dict(item) for item in current]
     key = task_key(entry)
+    match = None
     for index, existing in enumerate(updated):
         if task_key(existing) == key:
-            merged = dict(existing)
-            merged.update(entry)
-            if entry.get("status"):
-                # The progress report's status is the task's state now; an
-                # older alias beside it must not keep naming the state it left.
-                merged.pop("state", None)
-                merged.pop("phase", None)
-            updated[index] = merged
-            return updated
+            match = index
+            break
+    if match is None:
+        title = str(entry.get("title") or entry.get("name") or "").strip().lower()
+        named = [
+            index
+            for index, existing in enumerate(updated)
+            if title
+            and str(existing.get("title") or existing.get("name") or "")
+            .strip()
+            .lower()
+            == title
+        ]
+        if len(named) == 1:
+            match = named[0]
+    if match is not None:
+        existing = updated[match]
+        merged = dict(existing)
+        merged.update(entry)
+        for name in ("id", "task_id"):
+            if existing.get(name):
+                # The task keeps the identifier the owner already saw it under.
+                merged[name] = existing[name]
+        if entry.get("status"):
+            # The progress report's status is the task's state now; an older
+            # alias beside it must not keep naming the state it left.
+            merged.pop("state", None)
+            merged.pop("phase", None)
+        updated[match] = merged
+        return updated
     updated.append(entry)
     return updated
 
 
 def feed_progress_task(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """The task one progress event moves, or ``None`` when it moves no task."""
-    if str(payload.get("work") or "") != "task":
+    """The task one progress event moves, or ``None`` when it moves no task.
+
+    The task is named by the frame's own task field when it carries one, so a
+    report of the work that carries another identifier beside it still moves
+    the task the owner has already seen.
+    """
+    work = str(payload.get("work") or "").strip().lower()
+    if work not in ("", "task"):
         return None
     entry: Dict[str, Any] = {}
-    identifier = (
-        payload.get("id") or payload.get("work_id") or payload.get("task")
-    )
-    if isinstance(identifier, str) and identifier.strip():
-        entry["id"] = identifier.strip()
-    elif identifier not in (None, ""):
-        entry["id"] = str(identifier)
+    identifier: Any = None
+    for name in ("task", "work_id", "task_id", "id"):
+        candidate = payload.get(name)
+        if isinstance(candidate, (str, int, float)) and str(candidate).strip():
+            identifier = candidate
+            break
+    if identifier is not None:
+        entry["id"] = str(identifier).strip()
     status = payload.get("status")
     if status in (None, ""):
         status = payload.get("state")
@@ -4450,8 +4529,8 @@ def feed_event_tasks(
     if "tasks" in payload:
         value = payload.get("tasks")
         return task_entries({"tasks": value}) if value is not None else []
-    event = str(payload.get("event") or "")
-    if event in ACTIVITY_EVENT_KINDS:
+    event = str(payload.get("event") or "").strip().lower()
+    if event in ACTIVITY_EVENT_KINDS or event in stream.ACTION_KINDS:
         return list(current)
     if event == "progress":
         entry = feed_progress_task(payload)
@@ -4459,6 +4538,10 @@ def feed_event_tasks(
     raw = payload.get("task")
     if isinstance(raw, dict):
         return feed_task_update(current, dict(raw))
+    if isinstance(raw, str) and raw.strip():
+        entry = feed_progress_task(dict(payload, work="task"))
+        if entry is not None:
+            return feed_task_update(current, entry)
     return list(current)
 
 
@@ -6490,12 +6573,60 @@ class InteractiveSession:
                 return str(state["label"])
         return self.project
 
+    def project_names_known(self) -> set:
+        """Every spelling the session knows for the project it is on.
+
+        A report may name the project by the key the session selected it with,
+        by the readable name the engine gives it, or by the name a snapshot
+        carries; all of them name the same project, so a report naming any of
+        them belongs to this session.
+        """
+        names: set = set()
+        if self.project:
+            names.add(self.project.strip().lower())
+        label = self.block_project_name()
+        if label:
+            names.add(label.strip().lower())
+        for key, name, _entries, _stage in self.project_work:
+            if key:
+                names.add(str(key).strip().lower())
+            if name:
+                names.add(str(name).strip().lower())
+        for key, state in self.feed_projects.items():
+            if key:
+                names.add(str(key).strip().lower())
+            shown = str(state.get("label") or state.get("name") or "").strip()
+            if shown:
+                names.add(shown.lower())
+        return names
+
+    def in_project_scope(self, key: str) -> bool:
+        """Whether a report naming the project ``key`` belongs to this session."""
+        if not self.project:
+            return True
+        if not key:
+            return False
+        return key.strip().lower() in self.project_names_known()
+
+    def feed_project_state(self) -> Optional[Dict[str, Any]]:
+        """The feed state of the project this session is on, by any of its names."""
+        state = self.feed_projects.get(self.project or "")
+        if state is not None:
+            return state
+        for name, candidate in self.feed_projects.items():
+            if name.lower() == (self.project or "").lower():
+                return candidate
+        for name, candidate in self.feed_projects.items():
+            if self.in_project_scope(name):
+                return candidate
+        return None
+
     def feed_task_key(self) -> Optional[str]:
         """The task the live feed reports as the one being worked on."""
         if not self.project:
             return None
         for key, state in self.feed_projects.items():
-            if key.lower() == self.project.lower():
+            if self.in_project_scope(key):
                 return state.get("task") or None
         return None
 
@@ -6670,13 +6801,16 @@ class InteractiveSession:
         scope: str,
         release: str = "",
         project_label: str = "",
+        from_event: bool = False,
     ) -> List[str]:
         """The entries for the task states that changed since the last read.
 
         The first read of a project establishes what the engine reported, so a
         session opens without replaying the state it already joins; a task read
         for the first time joins that baseline without an entry, so a long task
-        list is never printed as activity. Every later read reports only a state
+        list is never printed as activity. A task an event names for the first
+        time is reported with the state it entered, because the event is a
+        change the work itself reported. Every later read reports only a state
         or stage that differs from the one before it, in the engine's own order,
         and a report that says the same writes nothing.
         """
@@ -6706,6 +6840,16 @@ class InteractiveSession:
             now = current[key]
             before = previous.get(key)
             if before is None:
+                if not from_event:
+                    continue
+                entered = now.get("stage") or now["shown"] or now["state"]
+                if not entered:
+                    continue
+                base = _message("activity_task_state", self.lang) % (
+                    now["name"],
+                    entered,
+                )
+                reported.append(base + self.activity_attribution(label, base))
                 continue
             if before.get("state") != now["state"]:
                 old = before.get("shown") or before.get("state") or ""
@@ -7050,7 +7194,7 @@ class InteractiveSession:
         key = project_key(payload) or str(payload.get("project") or "")
         if not key:
             key = self.project or ""
-        if self.project and key and key.lower() != self.project.lower():
+        if self.project and key and not self.in_project_scope(key):
             return False
         tasks = feed_task_entries(payload)
         if tasks is None:
@@ -7100,14 +7244,14 @@ class InteractiveSession:
                 key = next(iter(self.feed_projects))
             else:
                 key = ""
-        if self.project and key and key.lower() != self.project.lower():
+        if self.project and key and not self.in_project_scope(key):
             return False
         label = self.project_label(key, feed_project_name(payload, ""))
-        if event in ACTIVITY_EVENT_KINDS:
+        if feed_activity_event(payload, event):
             if event == "idle":
                 # A quiet report says nothing of that project is running any
                 # more: an action that never reported a final state ended.
-                return self.abandon_feed_actions(label)
+                return self.abandon_feed_actions(key or label)
             return self.apply_feed_activity(payload, event, key, label)
         if event in WORK_CHANGE_KINDS:
             change = feed_change_data(payload, event, "")
@@ -7188,8 +7332,11 @@ class InteractiveSession:
             if item.kind != ACTION or item.data.get("outcome") != ACTION_STARTED:
                 continue
             if project is not None:
-                named = str(item.data.get("project") or "").strip()
-                if named != project.strip():
+                wanted = project.strip().lower()
+                named = str(item.data.get("project_key") or "").strip().lower()
+                if not named:
+                    named = str(item.data.get("project") or "").strip().lower()
+                if named != wanted and not named.startswith(wanted + " ("):
                     continue
             item.data["outcome"] = ACTION_NOT_COMPLETED
             changed = True
@@ -7393,8 +7540,12 @@ class InteractiveSession:
         """Show the concrete action or code change one work event reports."""
         changed = False
         action = feed_activity_action(payload, event, label)
-        if action is not None and self.add_feed_action(action):
-            changed = True
+        if action is not None:
+            # The project the action was reported for decides which project's
+            # quiet report ends it, whatever wording its label carries.
+            action["project_key"] = key
+            if self.add_feed_action(action):
+                changed = True
         fallback = str(action.get("target") or "") if action else ""
         change = feed_change_data(payload, event, fallback)
         if change is not None and self.add_feed_proposal(change, key, label):
@@ -7665,12 +7816,7 @@ class InteractiveSession:
     ) -> bool:
         """Show the work state the feed last reported."""
         if self.project:
-            state = self.feed_projects.get(self.project)
-            if state is None:
-                for name, candidate in self.feed_projects.items():
-                    if name.lower() == self.project.lower():
-                        state = candidate
-                        break
+            state = self.feed_project_state()
             if state is None:
                 return False
             tasks = list(state.get("tasks") or [])
@@ -7689,7 +7835,9 @@ class InteractiveSession:
                 self.observe_tasks(tasks, self.project, release)
                 self.observe_stage(stage, self.project, release)
             else:
-                activity = self.observe_tasks(tasks, self.project, release)
+                activity = self.observe_tasks(
+                    tasks, self.project, release, from_event=True
+                )
                 stage_entry = self.observe_stage(stage, self.project, release)
                 if stage_entry:
                     activity.append(stage_entry)
@@ -7737,7 +7885,9 @@ class InteractiveSession:
                 self.observe_tasks(tasks, key, release, label)
                 self.observe_stage(stage, key, release, label)
             else:
-                activity = self.observe_tasks(tasks, key, release, label)
+                activity = self.observe_tasks(
+                    tasks, key, release, label, from_event=True
+                )
                 stage_entry = self.observe_stage(
                     stage, key, release, label
                 )
@@ -8356,8 +8506,8 @@ class InteractiveSession:
         """
         if not self.project:
             return True
-        active = self.project.strip().lower()
-        if any(name.strip().lower() == active for name in event.projects):
+        known = self.project_names_known()
+        if any(name.strip().lower() in known for name in event.projects):
             return True
         if event.projects:
             return False
