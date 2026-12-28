@@ -439,7 +439,7 @@ class ReleaseRowTest(FeedCase):
 
 
 class ReportedHistoryTest(FeedCase):
-    def test_recent_history_and_current_stage_are_shown_once_in_order(self) -> None:
+    def test_reported_history_is_shown_in_order_without_a_replayed_stage(self) -> None:
         state = {
             "project": "acme",
             "tasks": [
