@@ -2523,11 +2523,15 @@ class LogPainter:
                 continue
             if self.pending and item.kind != TEXT:
                 # A held entry stands ahead of this one. What can be written is
-                # written first; this entry waits behind an action whose
-                # outcome is not known yet instead of forcing it out early.
+                # written first; an entry that is not a proposal waits behind an
+                # action whose outcome is not known yet instead of forcing it
+                # out early. A proposal carries the change the owner is asked to
+                # decide on while that action waits for that very decision, so
+                # its diff is written now and the held action follows once its
+                # outcome is known.
                 if not self.row_text and not self.open_text and not self.tail:
                     self._flush_pending(composition, when_blocked=True)
-                if self.pending:
+                if self.pending and item.kind != PROPOSAL:
                     if (block, item) not in self.pending:
                         self.pending.append((block, item))
                     self.item += 1

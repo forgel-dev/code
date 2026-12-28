@@ -1331,6 +1331,97 @@ class DrawnLiveOrderTest(FeedCase):
         self.assertEqual(len(feed_entry), 1, shown)
         self.assertIn("checks passed", feed_entry[0])
 
+    def test_a_proposal_diff_is_drawn_while_a_started_action_waits(self) -> None:
+        state = {
+            "project": "acme",
+            "tasks": [
+                {"id": "t-1", "state": "running", "title": "open the entry point"}
+            ],
+            "release": {"version": "0.9.0", "state": "running", "stage": "audit"},
+        }
+        session = self.start(state, project="acme", drawn=True, size=(96, 34))
+        # One running request whose answer is still open, with its tool action
+        # reported started and its outcome not known yet.
+        session.composition.add_answer(screen.LIVE)
+        session.on_event(
+            stream.Event(
+                stream.ACTION,
+                {
+                    "id": "say.1",
+                    "name": "edit_files",
+                    "target": "app/greeting.py",
+                    "outcome": screen.ACTION_STARTED,
+                },
+            )
+        )
+        # A change proposal the owner is asked to decide on arrives while that
+        # action still waits for the very decision it carries.
+        session.offer_proposal(
+            {
+                "id": "p-1",
+                "files": [
+                    {
+                        "name": "app/greeting.py",
+                        "rows": [
+                            ["-", "return 'hello'"],
+                            ["+", "return 'hi'"],
+                        ],
+                    }
+                ],
+            }
+        )
+        shown = self.drawn()
+        self.assertIn("app/greeting.py", shown)
+        self.assertIn("- return 'hello'", shown)
+        self.assertIn("+ return 'hi'", shown)
+        self.assertNotIn(screen.ACTION_MARKER + " edit_files", shown)
+        self.assertIsNotNone(session.pending_proposal())
+
+        # The owner accepts the change the proposal showed.
+        answered: list = []
+
+        class Runner:
+            finished = False
+
+            def running(self) -> bool:
+                return True
+
+            def answer(self, data) -> bool:
+                answered.append(data)
+                return True
+
+        previous = session.worker
+        session.worker = Runner()
+        try:
+            session.decide(True)
+        finally:
+            session.worker = previous
+        self.assertEqual(answered[0]["decision"], "accept")
+
+        # The action completes with its outcome and result: it is written once,
+        # with its final state, behind the proposal it was waiting on.
+        session.on_event(
+            stream.Event(
+                stream.ACTION,
+                {
+                    "id": "say.1",
+                    "name": "edit_files",
+                    "target": "app/greeting.py",
+                    "outcome": screen.ACTION_DONE,
+                    "result": "the change is applied",
+                },
+            )
+        )
+        shown = self.drawn()
+        rows = [line for line in shown.splitlines() if "edit_files" in line]
+        self.assertEqual(len(rows), 1, shown)
+        self.assertTrue(rows[0].rstrip().endswith("done"), shown)
+        self.assertNotIn("running", rows[0])
+        self.assertIn("the change is applied", shown)
+        self.assertIn("- return 'hello'", shown)
+        self.assertIn("+ return 'hi'", shown)
+        self.assertLess(shown.index("app/greeting.py"), shown.index("edit_files"))
+
 
 class FeedMaskingTest(FeedCase):
     def test_engine_reported_key_material_never_reaches_the_screen(self) -> None:
