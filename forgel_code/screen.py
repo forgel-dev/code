@@ -97,6 +97,12 @@ ACTIVITY_MARKER = "▸"
 # working-state section and from a reported activity entry.
 INDICATOR_MARKER = "…"
 
+# The rows the live area keeps for actions still running while a request is
+# under way, so a running entry changing or settling never moves the input
+# window the owner is typing in. The rows are held for the whole request once
+# an action was reported and released when it ends.
+RUNNING_AREA_ROWS = 6
+
 # What a message that carries the project it belongs to is written with: the
 # name of that project before the message, so a session showing the messages of
 # every project states which project reported each of them.
@@ -843,6 +849,9 @@ class Composition:
         # work adds one entry per action or code change, so every such entry
         # keeps its own mark and stays reachable on request.
         self.detailed: set = set()
+        # Whether the running-action area keeps its fixed rows, so entries
+        # arriving and settling while the owner types never move the input.
+        self.running_pin = False
         self.revision = 0
         # How often what the journal writes changed: the blocks, their items
         # and the state area. A surface that only draws the live part again —
@@ -1371,7 +1380,7 @@ class Composition:
         # beside a long action name wraps instead.
         shown = shorten(target, max(8, room)) if target else ""
         row = head + (" " + shown if shown else "") + reason_part + tail
-        lines = plain_lines(row, width)
+        lines = word_rows(row, width)
         lines.extend(self.action_attribution_lines(data, width))
         return lines
 
@@ -1436,7 +1445,7 @@ class Composition:
     ) -> List[str]:
         """One action entry with its whole target, result and attribution."""
         head = ACTION_MARKER + " " + name + "  " + outcome
-        lines = plain_lines(head, width)
+        lines = word_rows(head, width)
         extra: List[str] = []
         if project:
             extra.append("[" + project + "]")
@@ -1659,7 +1668,9 @@ class Composition:
                     found.append(item)
         return found
 
-    def running_action_lines(self, width: int) -> List[str]:
+    def running_action_lines(
+        self, width: int, room: Optional[int] = None
+    ) -> List[str]:
         """The running actions as rows of the main area, with their progress.
 
         The journal keeps what the work settled, once, in the terminal's own
@@ -1667,10 +1678,40 @@ class Composition:
         is drawn again in place as its progress arrives, so it stays visible
         for as long as it runs and never changes a row already settled.
         """
-        lines: List[str] = []
-        for item in self.running_actions():
-            lines.extend(self.action_lines(item, width))
-        return lines
+        groups = [
+            group
+            for group in (
+                self.action_lines(item, width)
+                for item in self.running_actions()
+            )
+            if group
+        ]
+        if not self.running_pin:
+            lines = [line for group in groups for line in group]
+            return lines[:room] if room is not None else lines
+        # The area keeps a fixed height while an entry changes or settles, so
+        # the input window never moves under the owner's typing. Every running
+        # action keeps its own row first and its attribution rows follow.
+        area = RUNNING_AREA_ROWS
+        if room is not None:
+            area = min(area, max(0, room))
+        if area <= 0:
+            return []
+        budgets = [0] * len(groups)
+        remaining = area
+        for index in range(min(len(groups), area)):
+            budgets[index] = 1
+            remaining -= 1
+        for index, group in enumerate(groups):
+            if remaining <= 0 or budgets[index] == 0:
+                continue
+            extra = min(len(group) - 1, remaining)
+            budgets[index] += extra
+            remaining -= extra
+        kept: List[str] = []
+        for group, budget in zip(groups, budgets):
+            kept.extend(group[:budget])
+        return kept[:area] + [""] * max(0, area - len(kept))
 
     def state_lines(self, width: int) -> List[str]:
         """The state area as rows: the selected project, then the current work.
@@ -2919,11 +2960,13 @@ class ScreenPainter:
         The block keeps its two rows directly below the input window, so the
         frame around the text keeps room for them on every drawing.
         """
-        running = composition.running_action_lines(width)
+        waiting = composition.waiting_lines(width)
+        limit = max(0, height - 1 - BLOCK_ROWS)
+        room = max(0, limit - INPUT_MIN_ROWS - len(waiting))
+        running = composition.running_action_lines(width, room)
         section = composition.section_lines(width)
         indicator = composition.indicator_lines(width)
         question = composition.question_lines(width)
-        waiting = composition.waiting_lines(width)
         suggestions = composition.suggestion_lines(width)
         # The input window is drawn whole; the running actions, the section,
         # the in-flight indicator, the question, the tasks and the commands
@@ -2939,8 +2982,6 @@ class ScreenPainter:
         # belong to. The state of the work is written into the journal where
         # it changed and never drawn again beside itself, so a row of it that
         # already says what it says is not written a second time.
-        limit = max(0, height - 1 - BLOCK_ROWS)
-        room = max(0, limit - INPUT_MIN_ROWS - len(waiting))
         if len(running) > room:
             running = running[:room]
         room = max(0, room - len(running))

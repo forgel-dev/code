@@ -66,7 +66,17 @@ ACTION_TARGET_FIELDS = (
 )
 ACTION_STATE_FIELDS = ("state", "status", "phase", "outcome")
 ACTION_REASON_FIELDS = ("reason", "error", "message", "detail", "explanation")
-ACTION_ID_FIELDS = ("id", "call_id", "tool_call_id", "action_id", "step_id")
+ACTION_RESULT_FIELDS = ("detail", "result", "output", "summary")
+ACTION_ID_FIELDS = (
+    "id",
+    "call_id",
+    "tool_call_id",
+    "action_id",
+    "step_id",
+    "step",
+)
+ACTION_ACTOR_FIELDS = ("actor", "role", "agent", "worker", "by")
+ACTION_STAGE_FIELDS = ("stage", "work_stage")
 
 # The kinds a proposal event names itself with: the agent proposes changes to
 # files and waits for the owner's answer before any of them is applied.
@@ -536,8 +546,10 @@ def _question_event(payload: Dict[str, Any]) -> Optional[Event]:
 
 def classify(payload: Dict[str, Any]) -> Optional[Event]:
     """The event one JSON object of the stream is, if it is one."""
-    if "ok" in payload:
-        # The engine's own envelope closes the request; it is not an event.
+    if "ok" in payload and not _carries_event(payload):
+        # The engine's own envelope closes the request; it is not an event. A
+        # step report carries its own success flag beside its action, so it is
+        # still an event of the run.
         return None
     event = _event_of(payload)
     if event is not None:
@@ -545,6 +557,19 @@ def classify(payload: Dict[str, Any]) -> Optional[Event]:
         # shows the messages of the project it is on and no other project's.
         event.projects = project_names(payload)
     return event
+
+
+def _carries_event(payload: Dict[str, Any]) -> bool:
+    """Whether an object with an ``ok`` field still names one event of the run."""
+    kind = str(payload.get("kind") or payload.get("type") or "").lower()
+    if kind in (
+        QUESTION_KINDS
+        | PROPOSAL_KINDS
+        | ACTION_KINDS
+        | TEXT_KINDS
+    ):
+        return True
+    return _first(payload, ACTION_NAME_FIELDS) is not None
 
 
 def _event_of(payload: Dict[str, Any]) -> Optional[Event]:
@@ -587,16 +612,28 @@ def _action_outcome(payload: Dict[str, Any]) -> str:
 
 def _action_event(payload: Dict[str, Any]) -> Optional[Event]:
     """One report of an action the agent performed, as the session shows it."""
-    data: Dict[str, Any] = {"outcome": _action_outcome(payload)}
+    outcome = _action_outcome(payload)
+    data: Dict[str, Any] = {"outcome": outcome}
     for field, names in (
         ("name", ACTION_NAME_FIELDS),
         ("target", ACTION_TARGET_FIELDS),
-        ("reason", ACTION_REASON_FIELDS),
         ("id", ACTION_ID_FIELDS),
+        ("actor", ACTION_ACTOR_FIELDS),
+        ("stage", ACTION_STAGE_FIELDS),
     ):
         value = _first(payload, names)
         if value is not None:
             data[field] = _text_of(value)
+    detail = _first(payload, ACTION_REASON_FIELDS)
+    result = _first(payload, ACTION_RESULT_FIELDS)
+    if outcome == ACTION_FAILED:
+        reason = detail if detail is not None else result
+        if reason is not None:
+            data["reason"] = _text_of(reason)
+    elif outcome == ACTION_DONE:
+        # A finished action carries what it produced, not a failure reason.
+        if result is not None:
+            data["result"] = _text_of(result)
     if not any(data.get(field) for field in ("name", "target", "id")):
         # Nothing names the action, so there is no entry to show.
         return None

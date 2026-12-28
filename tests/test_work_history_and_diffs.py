@@ -1901,5 +1901,310 @@ class DecisionWaitTest(FeedCase):
         self.assertNotEqual(self.drawn(), settled)
 
 
+class EngineStepReportTest(unittest.TestCase):
+    def test_a_step_event_carrying_its_own_ok_flag_is_still_an_action(self) -> None:
+        started = stream.classify(
+            {
+                "kind": "step",
+                "event": "step",
+                "request": "r-1",
+                "step": "r-1.1",
+                "actor": "project agent",
+                "stage": "intake and control",
+                "action": "read_file",
+                "target": "app/x.py",
+                "state": "running",
+            }
+        )
+        self.assertIsNotNone(started)
+        self.assertEqual(started.kind, stream.ACTION)
+        self.assertEqual(started.data["outcome"], screen.ACTION_STARTED)
+        self.assertEqual(started.data["id"], "r-1.1")
+        self.assertEqual(started.data["actor"], "project agent")
+        self.assertEqual(started.data["stage"], "intake and control")
+
+        completed = stream.classify(
+            {
+                "kind": "step",
+                "event": "step",
+                "request": "r-1",
+                "step": "r-1.1",
+                "actor": "project agent",
+                "stage": "intake and control",
+                "action": "read_file",
+                "target": "app/x.py",
+                "state": "completed",
+                "ok": True,
+                "detail": "read 3 lines",
+            }
+        )
+        self.assertIsNotNone(completed)
+        self.assertEqual(completed.kind, stream.ACTION)
+        self.assertEqual(completed.data["outcome"], screen.ACTION_DONE)
+        self.assertEqual(completed.data["id"], "r-1.1")
+        self.assertEqual(completed.data["actor"], "project agent")
+        self.assertEqual(completed.data["stage"], "intake and control")
+        self.assertEqual(completed.data["result"], "read 3 lines")
+        self.assertNotIn("reason", completed.data)
+
+        failed = stream.classify(
+            {
+                "kind": "step",
+                "event": "step",
+                "request": "r-1",
+                "step": "r-1.2",
+                "actor": "project agent",
+                "stage": "intake and control",
+                "action": "edit",
+                "target": "app/x.py",
+                "state": "failed",
+                "ok": False,
+                "detail": "the file is locked",
+            }
+        )
+        self.assertIsNotNone(failed)
+        self.assertEqual(failed.data["outcome"], screen.ACTION_FAILED)
+        self.assertEqual(failed.data["reason"], "the file is locked")
+        self.assertIsNone(stream.classify({"ok": True, "reply": "the answer"}))
+
+
+class RunningAreaTest(unittest.TestCase):
+    def test_the_running_area_keeps_its_height_while_actions_change(self) -> None:
+        comp = screen.Composition(interactive._screen_labels("en"))
+        comp.running_pin = True
+        comp.add_answer()
+        comp.report_action(
+            {
+                "id": "r-1.1",
+                "name": "read_file",
+                "target": "app/x.py",
+                "outcome": screen.ACTION_STARTED,
+            }
+        )
+        first = comp.running_action_lines(100, 20)
+        self.assertEqual(len(first), screen.RUNNING_AREA_ROWS)
+        self.assertIn("read_file", "\n".join(first))
+        comp.report_action(
+            {
+                "id": "r-1.1",
+                "name": "read_file",
+                "target": "app/x.py",
+                "outcome": screen.ACTION_STARTED,
+                "progress": "3.1s",
+            }
+        )
+        with_progress = comp.running_action_lines(100, 20)
+        self.assertEqual(len(with_progress), screen.RUNNING_AREA_ROWS)
+        self.assertIn("3.1s", "\n".join(with_progress))
+        comp.report_action(
+            {
+                "id": "r-1.2",
+                "name": "search_files",
+                "target": "app",
+                "outcome": screen.ACTION_STARTED,
+            }
+        )
+        two = comp.running_action_lines(100, 20)
+        self.assertEqual(len(two), screen.RUNNING_AREA_ROWS)
+        self.assertIn("read_file", "\n".join(two))
+        self.assertIn("search_files", "\n".join(two))
+        # At the tiniest window every running action still keeps its own row.
+        tiny = comp.running_action_lines(100, 2)
+        self.assertEqual(len(tiny), 2)
+        self.assertIn("read_file", tiny[0])
+        self.assertIn("search_files", tiny[1])
+        comp.report_action({"id": "r-1.1", "outcome": screen.ACTION_DONE})
+        comp.report_action({"id": "r-1.2", "outcome": screen.ACTION_DONE})
+        settled = comp.running_action_lines(100, 20)
+        self.assertEqual(len(settled), screen.RUNNING_AREA_ROWS)
+        self.assertTrue(all(row == "" for row in settled))
+
+
+class EngineStepActivityTest(FeedCase):
+    def test_engine_step_actions_show_while_running_and_settle_once(self) -> None:
+        def step(target, action, state, detail="", ok=None):
+            event = {
+                "kind": "step",
+                "event": "step",
+                "request": "r-1",
+                "step": "r-1.%s" % action,
+                "actor": "project agent",
+                "stage": "intake and control",
+                "action": action,
+                "target": target,
+                "state": state,
+            }
+            if ok is not None:
+                event["ok"] = ok
+            if detail:
+                event["detail"] = detail
+            return {"action": event}
+
+        state = {
+            "project": "acme",
+            "tasks": [
+                {"id": "t-1", "state": "running", "title": "open the entry point"}
+            ],
+            "release": {"version": "0.9.0", "state": "running"},
+            "say": [
+                step("app/x.py", "read_file", "running"),
+                {"sleep": 0.4},
+                step(
+                    "app/x.py",
+                    "read_file",
+                    "completed",
+                    "read 3 lines",
+                    ok=True,
+                ),
+                step("app/locked.py", "edit", "running"),
+                {"sleep": 0.1},
+                step(
+                    "app/locked.py",
+                    "edit",
+                    "failed",
+                    "the file is locked",
+                    ok=False,
+                ),
+                {"text": "all done"},
+                {"final": {"ok": True}},
+            ],
+        }
+        session = self.start(state, project="acme", drawn=True, size=(100, 34))
+        session.submit("do the work")
+        self.assertTrue(
+            wait_for(
+                lambda: any(
+                    "app/x.py" in entry
+                    and entry.splitlines()[0].endswith("running")
+                    for entry in self.drawn_actions()
+                ),
+                timeout=5.0,
+            ),
+            self.drawn(),
+        )
+        self.assertTrue(session.wait_for_idle(15.0), self.drawn())
+        time.sleep(0.1)
+        done = [
+            entry for entry in self.drawn_actions() if "app/x.py" in entry
+        ]
+        self.assertEqual(len(done), 1, self.drawn())
+        self.assertTrue(done[0].splitlines()[0].endswith("done"), done[0])
+        for fragment in (
+            "read_file",
+            "project agent",
+            "stage intake and control",
+            "read 3 lines",
+        ):
+            self.assertIn(fragment, done[0])
+        self.assertIn("all done", self.drawn())
+        self.assertNotIn("not completed", self.drawn())
+        failed = [
+            entry
+            for entry in self.drawn_actions()
+            if "app/locked.py" in entry
+        ]
+        self.assertEqual(len(failed), 1, self.drawn())
+        self.assertTrue(failed[0].splitlines()[0].endswith("failed"), failed[0])
+        self.assertIn("the file is locked", failed[0])
+
+    def test_a_task_status_letter_names_the_task_and_both_states(self) -> None:
+        state = {
+            "project": "acme",
+            "tasks": [
+                {"id": "t-1", "state": "running", "title": "open the entry point"}
+            ],
+            "release": {"version": "0.9.0", "state": "running"},
+        }
+        session = self.start(state, project="acme")
+        session.start_work_feed()
+        self.drain_until(
+            session,
+            lambda: any("in progress: t-1" in row for row in session.section),
+            "the opening snapshot never arrived",
+        )
+        # The engine reports the task's new status in its own status field.
+        self.daemon.push_event(
+            "progress",
+            project="acme",
+            work="task",
+            id="t-1",
+            work_id="t-1",
+            title="open the entry point",
+            status="done",
+            task_stage="done",
+            final=True,
+        )
+        self.drain_until(
+            session,
+            lambda: "task t-1 open the entry point: running → done"
+            in self.dialog(session),
+            "the task status change never appeared",
+        )
+        self.daemon.push_event(
+            "progress",
+            project="acme",
+            work="release",
+            release="0.9.0",
+            release_stage="finalization",
+        )
+        self.drain_until(
+            session,
+            lambda: "release stage: finalization · release 0.9.0"
+            in self.dialog(session),
+            "the release stage change never named its release",
+        )
+
+    def test_typing_keeps_its_row_while_live_actions_arrive(self) -> None:
+        def step(index, state, detail="", ok=None):
+            event = {
+                "kind": "step",
+                "event": "step",
+                "request": "r-1",
+                "step": "r-1.%d" % index,
+                "actor": "project agent",
+                "stage": "intake and control",
+                "action": "read_file",
+                "target": "app/x.py",
+                "state": state,
+            }
+            if ok is not None:
+                event["ok"] = ok
+            if detail:
+                event["detail"] = detail
+            return {"action": event}
+
+        steps = []
+        for index in range(1, 5):
+            steps.append(step(index, "running"))
+            steps.append({"sleep": 0.3})
+            steps.append(step(index, "completed", "read", ok=True))
+        steps.extend([{"sleep": 2.0}, {"text": "done"}, {"final": {"ok": True}}])
+        state = {
+            "project": "acme",
+            "tasks": [
+                {"id": "t-1", "state": "running", "title": "open the entry point"}
+            ],
+            "release": {"version": "0.9.0", "state": "running"},
+            "say": steps,
+        }
+        session = self.start(state, project="acme", drawn=True, size=(100, 30))
+        session.submit("do the work")
+        self.assertTrue(
+            wait_for(lambda: "read_file" in self.drawn(), timeout=5.0),
+            self.drawn(),
+        )
+        rows = [row.rstrip() for row in self.drawn().splitlines()]
+        prompt = max(
+            index for index, row in enumerate(rows) if "forgel>" in row
+        )
+        typed = "TypingWhileWorkRuns"
+        for index, character in enumerate(typed, 1):
+            session.dispatch(Key("char", character))
+            row = "".join(self.screen.display.rows[prompt]).rstrip()
+            self.assertIn(typed[:index], row)
+            time.sleep(0.005)
+        self.assertTrue(session.wait_for_idle(15.0), self.drawn())
+
+
 if __name__ == "__main__":
     unittest.main()

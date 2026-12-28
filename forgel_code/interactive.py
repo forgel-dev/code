@@ -4402,6 +4402,11 @@ def feed_task_update(
         if task_key(existing) == key:
             merged = dict(existing)
             merged.update(entry)
+            if entry.get("status"):
+                # The progress report's status is the task's state now; an
+                # older alias beside it must not keep naming the state it left.
+                merged.pop("state", None)
+                merged.pop("phase", None)
             updated[index] = merged
             return updated
     updated.append(entry)
@@ -4413,12 +4418,18 @@ def feed_progress_task(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     if str(payload.get("work") or "") != "task":
         return None
     entry: Dict[str, Any] = {}
-    identifier = payload.get("id") or payload.get("task")
+    identifier = (
+        payload.get("id") or payload.get("work_id") or payload.get("task")
+    )
     if isinstance(identifier, str) and identifier.strip():
         entry["id"] = identifier.strip()
     elif identifier not in (None, ""):
         entry["id"] = str(identifier)
-    status = payload.get("stage")
+    status = payload.get("status")
+    if status in (None, ""):
+        status = payload.get("state")
+    if status in (None, ""):
+        status = payload.get("stage")
     if isinstance(status, str) and status.strip():
         entry["status"] = status.strip()
     stage = payload.get(TASK_STAGE_FIELD)
@@ -4587,6 +4598,8 @@ class InteractiveSession:
         # screen; it is removed as soon as the turn ends.
         self.indicator_on = False
         self.indicator_action: Optional[str] = None
+        # Whether the running-action area keeps its fixed rows for this request.
+        self.action_pin = False
         # The state-read failure stated last, so one outage is stated once
         # instead of on every read.
         self.state_failure: Optional[str] = None
@@ -5681,6 +5694,25 @@ class InteractiveSession:
         with self.input_lock:
             return self.composer.text(), PROMPT, self.composer.caret()
 
+    def refresh_running_pin(self) -> None:
+        """Hold the running-action area steady while a request reports actions.
+
+        The area stays held for as long as the request runs and while the owner
+        has text in the input window, so a work entry arriving or settling never
+        moves the input row a keystroke lands on.
+        """
+        running = bool(self.composition.running_actions())
+        active = self.active or (
+            self.worker is not None and self.worker.running()
+        )
+        with self.input_lock:
+            typing = bool(self.composer.text())
+        if running:
+            self.action_pin = True
+        elif not active and not typing:
+            self.action_pin = False
+        self.composition.running_pin = bool(self.action_pin)
+
     def paint(self, echo: bool = False) -> None:
         """Draw what changed, on whichever surface the session writes to.
 
@@ -5695,6 +5727,7 @@ class InteractiveSession:
         """
         self.show_question()
         self.sync_suggestions()
+        self.refresh_running_pin()
         # A proposal waiting for the owner's decision is on the screen already:
         # while it waits, report arriving from the work never draws the screen
         # again, so the session settles and writes nothing until the decision.
@@ -5705,6 +5738,7 @@ class InteractiveSession:
             marker = (
                 str(proposal.get("id") or ""),
                 len(proposal.get("files") or []),
+                self.terminal.size(),
             )
             if self.proposal_shown == marker:
                 return
@@ -7478,7 +7512,9 @@ class InteractiveSession:
                 concrete = _feed_text(raw.get(TASK_STAGE_FIELD))
                 if not concrete and isinstance(raw.get("task"), dict):
                     concrete = task_stage(raw["task"])
-                state_text = _feed_text(raw.get("stage"))
+                state_text = _feed_text(raw.get("status"))
+                if not state_text:
+                    state_text = _feed_text(raw.get("stage"))
                 base = _message("action_task", self.lang) % shown
                 if concrete:
                     base += ": " + concrete
@@ -8360,6 +8396,10 @@ class InteractiveSession:
             if identifier:
                 item = self.feed_action_items.get(identifier) or (
                     self.stream_action_items.get(identifier)
+                )
+            if item is None and not identifier:
+                item = self.stream_action_keys.get(
+                    self.action_key(data, self.project or "")
                 )
             if item is not None and item.kind == ACTION:
                 # The live feed already opened this action's entry: settle the
