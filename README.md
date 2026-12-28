@@ -473,9 +473,12 @@ shown on every drawing of the screen while the session runs. The first line
 names the current project and the current release, the stage that release has
 reached and how many of its tasks are finished out of the total number of its
 tasks; the second line names the current task with the concrete stage the work
-of that task is passing through at that moment. The block states only what the
-engine reported: a part the engine reports nothing about is left out rather
-than filled in, and when the engine reports no release and no task in progress
+of that task is passing through at that moment. The stage on either line reads as
+words that say what the work is doing at that moment rather than as an internal
+identifier. The block states only what the engine reported — the stage the
+engine reported, never the recorded status beside it — and a part the engine
+reports nothing about is left out rather than filled in, and when the engine
+reports no release and no task in progress
 the block says plainly that nothing is under way instead of keeping a release, a
 task, a stage or a count that the work has moved past. With no project selected
 the block says so and names no release, task, stage or count of any project. It

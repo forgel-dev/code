@@ -1797,7 +1797,7 @@ class DaemonServer:
             }
             stage = str(entry.get("stage") or entry.get("step") or "")
             if stage:
-                item["stage"] = stage
+                item["task_stage"] = stage
             tasks.append(item)
         release = status_payload.get("release")
         raw_releases: List[Any] = []
@@ -1806,12 +1806,16 @@ class DaemonServer:
         elif isinstance(release, list):
             raw_releases = [item for item in release if isinstance(item, dict)]
         releases: List[Dict[str, Any]] = []
-        stage = ""
+        release_stage = ""
+        status = ""
         active_release = ""
         for item in raw_releases:
             value = item.get("stage") or item.get("step") or ""
             if value:
-                stage = str(value)
+                release_stage = str(value)
+            state = str(item.get("status") or item.get("state") or "")
+            if state and not status:
+                status = state
             identifier = str(
                 item.get("id") or item.get("version") or item.get("tag") or "release"
             )
@@ -1820,9 +1824,7 @@ class DaemonServer:
             record: Dict[str, Any] = {
                 "id": identifier,
                 "title": str(item.get("title") or item.get("name") or ""),
-                "status": str(
-                    item.get("status") or value or item.get("state") or ""
-                ),
+                "status": state,
             }
             for field in ("finished", "total", "tasks_finished", "tasks_total"):
                 if field in item:
@@ -1854,7 +1856,10 @@ class DaemonServer:
             "name": name,
             "release": release_id,
             "task": task_id,
-            "stage": stage,
+            # The recorded status of the work is not the release's stage; the
+            # concrete stage the release reached has a field of its own.
+            "stage": status,
+            "release_stage": release_stage,
             "work": work,
             "tasks": tasks,
             "releases": releases,
@@ -1934,6 +1939,7 @@ class DaemonServer:
                 previous[snapshot["project"]] = {
                     "tasks": snapshot.get("tasks") or [],
                     "stage": snapshot.get("stage") or "",
+                    "release_stage": snapshot.get("release_stage") or "",
                     "releases": snapshot.get("releases") or [],
                     "release": snapshot.get("release") or "",
                 }
@@ -1951,13 +1957,15 @@ class DaemonServer:
                         previous[key] = {
                             "tasks": snapshot.get("tasks") or [],
                             "stage": snapshot.get("stage") or "",
+                            "release_stage": snapshot.get("release_stage") or "",
                             "releases": snapshot.get("releases") or [],
                             "release": snapshot.get("release") or "",
                         }
                         continue
                     old = previous[key]
                     tasks = snapshot.get("tasks") or []
-                    stage = snapshot.get("stage") or ""
+                    status = snapshot.get("stage") or ""
+                    release_stage = snapshot.get("release_stage") or ""
                     releases = snapshot.get("releases") or []
                     before: Dict[str, Any] = {}
                     for entry in old.get("tasks") or []:
@@ -1986,6 +1994,7 @@ class DaemonServer:
                             entry.get("status") or entry.get("state") or ""
                         )
                         title = str(entry.get("title") or "")
+                        task_stage = str(entry.get("task_stage") or "")
                         with self._event_write_lock:
                             self._write_event_frame(
                                 connection,
@@ -2001,6 +2010,7 @@ class DaemonServer:
                                     ),
                                     task=identity,
                                     stage=status,
+                                    task_stage=task_stage,
                                     work="task",
                                     id=identity,
                                     title=title,
@@ -2010,7 +2020,7 @@ class DaemonServer:
                                     text="%s: %s" % (title or identity, status),
                                 ),
                             )
-                    if stage != old.get("stage"):
+                    if release_stage != old.get("release_stage"):
                         release = releases[0] if releases else {}
                         release_id = str(
                             snapshot.get("release")
@@ -2027,7 +2037,8 @@ class DaemonServer:
                                     project=key,
                                     release=release_id,
                                     task="",
-                                    stage=stage,
+                                    stage=status,
+                                    release_stage=release_stage,
                                     work="release",
                                     id=release_id,
                                     title=str(
@@ -2036,15 +2047,18 @@ class DaemonServer:
                                         else ""
                                     ),
                                     activity=(
-                                        "release stage %s" % stage if stage else ""
+                                        "release stage %s" % release_stage
+                                        if release_stage
+                                        else ""
                                     ),
                                     final=False,
-                                    text=str(stage),
+                                    text=str(release_stage),
                                 ),
                             )
                     previous[key] = {
                         "tasks": tasks,
-                        "stage": stage,
+                        "stage": status,
+                        "release_stage": release_stage,
                         "releases": releases,
                         "release": snapshot.get("release") or "",
                     }

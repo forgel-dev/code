@@ -272,6 +272,83 @@ class BlockShapeTest(unittest.TestCase):
         self.assertNotIn("no release under way", russian[0])
         self.assertIn("проект", russian[0])
 
+    def test_the_stages_read_as_ordinary_words(self) -> None:
+        self.assertEqual(interactive.stage_wording("execution", "en"), "carrying out the work")
+        self.assertEqual(interactive.stage_wording("verification", "en"), "quality verification")
+        self.assertEqual(interactive.stage_wording("audit", "en"), "auditing the release")
+        self.assertEqual(interactive.stage_wording("requirements", "en"), "writing the requirements")
+        # A stage the client does not know still reads as words, never as a code.
+        self.assertEqual(
+            interactive.stage_wording("a_new_stage", "en"), "a new stage"
+        )
+        # The engine's own wording passes through unchanged.
+        self.assertEqual(
+            interactive.stage_wording("implementing the change", "en"),
+            "implementing the change",
+        )
+        rows = interactive.work_block(
+            "acme",
+            "ru",
+            release="0.16.0",
+            stage="execution",
+            entries=[{"id": "t-1", "state": "running", "task_stage": "review"}],
+            task={"id": "t-1", "state": "running", "task_stage": "review"},
+        )
+        self.assertIn("выполнение работы", rows[0])
+        self.assertIn("рецензирование", rows[1])
+        self.assertNotIn("execution", "\n".join(rows))
+        self.assertNotIn("review", "\n".join(rows))
+
+    def test_a_snapshot_and_progress_report_carry_the_stage_in_its_own_field(
+        self,
+    ) -> None:
+        snapshot = {
+            "event": "snapshot",
+            "project": "acme",
+            "stage": "running",
+            "release_stage": "execution",
+            "release": "0.16.0",
+            "tasks": [
+                {
+                    "id": "t-1",
+                    "status": "running",
+                    "task_stage": "verification",
+                    "title": "the work",
+                }
+            ],
+        }
+        self.assertEqual(interactive.feed_stage(snapshot), (True, "execution"))
+        release_progress = {
+            "event": "progress",
+            "project": "acme",
+            "work": "release",
+            "stage": "running",
+            "release_stage": "audit",
+        }
+        self.assertEqual(interactive.feed_stage(release_progress), (True, "audit"))
+        # A report of a task never moves the release stage.
+        task_progress = {
+            "event": "progress",
+            "project": "acme",
+            "work": "task",
+            "id": "t-1",
+            "stage": "review",
+            "task_stage": "review",
+        }
+        self.assertEqual(interactive.feed_stage(task_progress), (False, None))
+        entry = interactive.feed_progress_task(task_progress)
+        self.assertEqual(entry.get("status"), "review")
+        self.assertEqual(entry.get("task_stage"), "review")
+        self.assertEqual(interactive.task_stage(entry), "review")
+        self.assertEqual(interactive.task_stage(snapshot["tasks"][0]), "verification")
+        # A report that states no concrete stage leaves the release stage alone.
+        self.assertEqual(
+            interactive.feed_stage(
+                {"event": "progress", "work": "release", "stage": "running"}
+            ),
+            (False, None),
+        )
+
 
 class BlockScreenTest(unittest.TestCase):
     """Where the block stands, and how it reads on every surface."""
@@ -715,11 +792,12 @@ class LiveBlockTest(SectionCase):
             "tasks_total": 3,
             "tasks": [
                 {"id": "t-1", "status": "done", "release": identifier},
-                {"id": "t-2", "status": "running", "stage": "coding",
+                {"id": "t-2", "status": "running", "task_stage": "coding",
                  "release": identifier, "title": "write the docs"},
                 {"id": "t-3", "status": "ready", "release": identifier},
             ],
-            "stage": "coding",
+            "stage": "open",
+            "release_stage": "coding",
         }
         self.session.apply_feed_snapshot(snapshot)
         self.session.sync_work()
@@ -727,6 +805,9 @@ class LiveBlockTest(SectionCase):
         rows = self.block_rows()
         self.assertIn("release: " + title, rows[0])
         self.assertIn("tasks: 1 of 3 finished", rows[0])
+        self.assertIn("stage: coding", rows[0])
+        self.assertIn("stage: coding", rows[1])
+        self.assertNotIn("stage: open", "\n".join(rows))
 
         self.session.apply_feed_event(
             {
@@ -735,7 +816,8 @@ class LiveBlockTest(SectionCase):
                 "work": "release",
                 "release": identifier,
                 "id": identifier,
-                "stage": "review",
+                "stage": "open",
+                "release_stage": "review",
                 "final": False,
             }
         )
@@ -746,6 +828,125 @@ class LiveBlockTest(SectionCase):
         self.assertNotIn(identifier, rows[0])
         self.assertIn("stage: review", rows[0])
         self.assertIn("tasks: 1 of 3 finished", rows[0])
+
+    def test_while_a_request_runs_the_block_follows_the_reported_stages(
+        self,
+    ) -> None:
+        self.size = (100, 20)
+        identifier = "20261227170451_make-forgel-code-and-the-engine-report-w"
+        title = "Report work"
+        self.open(
+            self.reported(
+                [
+                    {"id": "t-1", "state": "done", "release": identifier},
+                    {"id": "t-2", "state": "running", "stage": "coding",
+                     "release": identifier, "title": "write the docs"},
+                    {"id": "t-3", "state": "ready", "release": identifier},
+                ],
+                stage="coding",
+                release={"id": identifier, "title": title, "state": "open"},
+            )
+        )
+        # A request of the owner's is in flight, so nothing beside the input
+        # is read: the block follows the work the engine's own feed reports.
+        self.session.active = True
+        self.session.apply_feed_snapshot(
+            {
+                "event": "snapshot",
+                "project": "acme",
+                "name": "acme",
+                "release": identifier,
+                "releases": [
+                    {"id": identifier, "title": title, "status": "running",
+                     "finished": 1, "total": 3}
+                ],
+                "task": "t-2",
+                "tasks": [
+                    {"id": "t-1", "status": "done", "release": identifier},
+                    {"id": "t-2", "status": "running", "task_stage": "coding",
+                     "release": identifier, "title": "write the docs"},
+                    {"id": "t-3", "status": "ready", "release": identifier},
+                ],
+                "stage": "running",
+                "release_stage": "execution",
+                "work": "task",
+            }
+        )
+        self.session.sync_work()
+        self.session.paint()
+        rows = self.block_rows()
+        self.assertEqual(len(rows), screen.BLOCK_ROWS, rows)
+        self.assertIn("release: " + title, rows[0])
+        self.assertIn("stage: carrying out the work", rows[0])
+        self.assertIn("tasks: 1 of 3 finished", rows[0])
+        self.assertNotIn("running", "\n".join(rows))
+        self.assertIn("task: t-2 write the docs", rows[1])
+        self.assertIn("stage: coding", rows[1])
+
+        # The task moves to verification while the request is still running.
+        self.session.apply_feed_event(
+            {
+                "event": "progress",
+                "project": "acme",
+                "work": "task",
+                "release": identifier,
+                "task": "t-2",
+                "id": "t-2",
+                "title": "write the docs",
+                "stage": "running",
+                "task_stage": "verification",
+                "final": False,
+            }
+        )
+        self.session.sync_work()
+        self.session.paint()
+        rows = self.block_rows()
+        self.assertIn("task: t-2 write the docs", rows[1])
+        self.assertIn("stage: quality verification", rows[1])
+        self.assertNotIn("coding", rows[1])
+
+        # The release moves on to its audit while the task is still running.
+        self.session.apply_feed_event(
+            {
+                "event": "progress",
+                "project": "acme",
+                "work": "release",
+                "release": identifier,
+                "id": identifier,
+                "stage": "running",
+                "release_stage": "audit",
+                "final": False,
+            }
+        )
+        self.session.sync_work()
+        self.session.paint()
+        rows = self.block_rows()
+        self.assertIn("stage: auditing the release", rows[0])
+        self.assertNotIn("carrying out the work", rows[0])
+        self.assertIn("stage: quality verification", rows[1])
+
+        # The task finishes: the lower line says nothing is under way and no
+        # stage or name the task left stays on it.
+        self.session.apply_feed_event(
+            {
+                "event": "progress",
+                "project": "acme",
+                "work": "task",
+                "release": identifier,
+                "task": "t-2",
+                "id": "t-2",
+                "title": "write the docs",
+                "stage": "done",
+                "task_stage": "done",
+                "final": True,
+            }
+        )
+        self.session.sync_work()
+        self.session.paint()
+        rows = self.block_rows()
+        self.assertIn("no task under way", rows[1])
+        self.assertNotIn("t-2", rows[1])
+        self.assertNotIn("quality verification", rows[1])
 
 
 if __name__ == "__main__":

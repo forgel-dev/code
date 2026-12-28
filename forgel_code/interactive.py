@@ -204,7 +204,18 @@ REPLY_KEYS = ("reply", "answer", "text", "message")
 RELEASE_KEYS = ("release", "milestone", "status")
 
 # The fields a release answer may use for the stage the release has reached.
-RELEASE_STAGE_KEYS = ("stage", "step")
+RELEASE_STAGE_KEYS = ("release_stage", "stage", "step")
+
+# The field a project snapshot and a release progress report carry the release's
+# concrete stage in. The stage field beside it carries the recorded status of
+# the work, which is not the stage the release has reached.
+RELEASE_STAGE_FIELD = "release_stage"
+
+# The fields a task entry and a task progress report carry the concrete stage
+# the task is passing through in. The state fields beside them carry the task's
+# coarse state, which is never stated as its stage.
+TASK_STAGE_FIELD = "task_stage"
+TASK_STAGE_FIELDS = (TASK_STAGE_FIELD, "stage", "step")
 
 # How many tasks of a release are finished out of how many it has, as the
 # engine reports it on the release record and on a project snapshot.
@@ -1287,6 +1298,54 @@ MESSAGES = {
         "ru": "нет задачи в работе, ничего не завершено и ничего не в очереди",
         "fr": "aucune tâche en cours, rien de terminé et rien en attente",
         "es": "ninguna tarea en curso, nada completado y nada en cola",
+    },
+    "stage_planning": {
+        "en": "planning the work",
+        "ru": "планирование работы",
+        "fr": "planification du travail",
+        "es": "planificación del trabajo",
+    },
+    "stage_requirements": {
+        "en": "writing the requirements",
+        "ru": "написание требований",
+        "fr": "rédaction des exigences",
+        "es": "redacción de los requisitos",
+    },
+    "stage_coding": {
+        "en": "coding",
+        "ru": "написание кода",
+        "fr": "écriture du code",
+        "es": "escritura del código",
+    },
+    "stage_verification": {
+        "en": "quality verification",
+        "ru": "проверка качества",
+        "fr": "vérification de la qualité",
+        "es": "verificación de la calidad",
+    },
+    "stage_review": {
+        "en": "review",
+        "ru": "рецензирование",
+        "fr": "revue",
+        "es": "revisión",
+    },
+    "stage_execution": {
+        "en": "carrying out the work",
+        "ru": "выполнение работы",
+        "fr": "réalisation du travail",
+        "es": "realización del trabajo",
+    },
+    "stage_audit": {
+        "en": "auditing the release",
+        "ru": "аудит релиза",
+        "fr": "audit de la publication",
+        "es": "auditoría de la publicación",
+    },
+    "stage_finalization": {
+        "en": "finalizing the release",
+        "ru": "завершение релиза",
+        "fr": "finalisation de la publication",
+        "es": "finalización de la publicación",
     },
     "block_project": {
         "en": "project: %s",
@@ -3352,12 +3411,48 @@ def task_stage(entry: Dict[str, Any]) -> str:
     field of its own; a report that carries only the task's coarse state names
     no stage, so the block never states a state as if it were a stage.
     """
-    return _field(entry, ("stage", "step")) or ""
+    return _field(entry, TASK_STAGE_FIELDS) or ""
 
 
-def stage_wording(stage: str) -> str:
+# How the stage identifiers the engine reports read as the words that say what
+# the work is doing. A stage the engine reports by an identifier reads as its
+# words; any other stage reads as the engine reported it with the separators of
+# an identifier turned into spaces, so a stage the engine adds later still
+# reads as words and never as a code.
+STAGE_PHRASE_KEYS = {
+    "plan": "stage_planning",
+    "planning": "stage_planning",
+    "requirements": "stage_requirements",
+    "requirement": "stage_requirements",
+    "code": "stage_coding",
+    "coding": "stage_coding",
+    "developer": "stage_coding",
+    "implementation": "stage_coding",
+    "quality": "stage_verification",
+    "quality_verification": "stage_verification",
+    "verification": "stage_verification",
+    "review": "stage_review",
+    "reviewing": "stage_review",
+    "execution": "stage_execution",
+    "executing": "stage_execution",
+    "audit": "stage_audit",
+    "auditing": "stage_audit",
+    "finalization": "stage_finalization",
+    "finalize": "stage_finalization",
+    "finalizing": "stage_finalization",
+}
+
+
+def stage_wording(stage: str, lang: str = "en") -> str:
     """One stage as the owner reads it; the same stage reads the same way."""
-    return " ".join(str(stage or "").replace("_", " ").split())
+    text = str(stage or "").strip()
+    if not text:
+        return ""
+    key = text.lower().replace("-", "_").replace(" ", "_")
+    phrase = STAGE_PHRASE_KEYS.get(key)
+    if phrase:
+        return _message(phrase, lang)
+    return " ".join(text.replace("_", " ").replace("-", " ").split())
 
 
 def task_in_progress(entry: Dict[str, Any]) -> bool:
@@ -3440,7 +3535,7 @@ def work_block(
     parts: List[str] = []
     if release:
         parts.append(_message("block_release", lang) % release)
-    stage_text = stage_wording(stage or "")
+    stage_text = stage_wording(stage or "", lang)
     if stage_text:
         parts.append(_message("block_stage", lang) % stage_text)
     if parts:
@@ -3460,7 +3555,7 @@ def work_block(
         task_row = _message("block_no_task", lang)
     else:
         task_parts = [_message("block_task", lang) % task_name(task)]
-        task_stage_text = stage_wording(task_stage(task))
+        task_stage_text = stage_wording(task_stage(task), lang)
         if task_stage_text:
             task_parts.append(_message("block_stage", lang) % task_stage_text)
         task_row = SECTION_SEPARATOR.join(task_parts)
@@ -4147,39 +4242,46 @@ def _flatten_history(value: Any, out: List[Any]) -> None:
             _flatten_history(item, out)
 
 
+def _feed_stage_text(raw: Any) -> Optional[str]:
+    text = str(raw).strip() if raw not in (None, "") else ""
+    return text or None
+
+
 def _feed_release_stage(value: Any) -> Tuple[bool, Optional[str]]:
     """The stage one release object names, if it carries one."""
     if isinstance(value, dict):
         for name in RELEASE_STAGE_KEYS:
             if name in value:
-                raw = value.get(name)
-                text = str(raw).strip() if raw not in (None, "") else ""
-                return True, text or None
+                return True, _feed_stage_text(value.get(name))
     return False, None
 
 
 def feed_stage(payload: Any) -> Tuple[bool, Optional[str]]:
-    """The release stage a snapshot or event names, and whether it names one."""
+    """The concrete release stage a snapshot or event names, if it names one.
+
+    A snapshot and a release progress report carry the concrete stage the
+    release has reached in a field of its own; the stage field beside it is the
+    recorded status of the work, so it never stands in for the release stage.
+    """
     if not isinstance(payload, dict):
         return False, None
     event = str(payload.get("event") or "")
     if event in ACTIVITY_EVENT_KINDS:
         return False, None
     if event == "progress":
-        # A progress event carries the new status of the work it names: a
-        # task's status is not the release stage.
+        # A task's progress report never moves the release stage.
         if str(payload.get("work") or "") != "release":
             return False, None
-        raw = payload.get("stage")
-        text = str(raw).strip() if raw not in (None, "") else ""
-        return True, text or None
+        if RELEASE_STAGE_FIELD in payload:
+            return True, _feed_stage_text(payload.get(RELEASE_STAGE_FIELD))
+        found, stage = _feed_release_stage(payload.get("release"))
+        if found:
+            return True, stage
+        return False, None
     if event and event != "snapshot":
         return False, None
-    for name in RELEASE_STAGE_KEYS:
-        if name in payload:
-            raw = payload.get(name)
-            text = str(raw).strip() if raw not in (None, "") else ""
-            return True, text or None
+    if RELEASE_STAGE_FIELD in payload:
+        return True, _feed_stage_text(payload.get(RELEASE_STAGE_FIELD))
     if "release" in payload:
         value = payload.get("release")
         found, stage = _feed_release_stage(value)
@@ -4283,6 +4385,9 @@ def feed_progress_task(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     status = payload.get("stage")
     if isinstance(status, str) and status.strip():
         entry["status"] = status.strip()
+    stage = payload.get(TASK_STAGE_FIELD)
+    if isinstance(stage, str) and stage.strip():
+        entry[TASK_STAGE_FIELD] = stage.strip()
     title = payload.get("title")
     if isinstance(title, str) and title.strip():
         entry["title"] = title.strip()
@@ -6499,7 +6604,7 @@ class InteractiveSession:
                 "state": task_state(entry),
                 "shown": _field(entry, ("state", "status", "phase")) or "",
                 "name": task_name(entry),
-                "stage": _field(entry, ("stage", "step")) or "",
+                "stage": task_stage(entry),
                 "release": _field(entry, ("release", "release_id")) or release,
             }
             order.append(key)

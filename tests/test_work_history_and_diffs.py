@@ -439,7 +439,8 @@ class ReportedHistoryTest(FeedCase):
                 {"id": "t-1", "state": "running", "title": "open the entry point"}
             ],
             "release": {"version": "0.9.0", "state": "running"},
-            "stage": "finalize",
+            "stage": "running",
+            "release_stage": "finalize",
             "history": [
                 {
                     "event": "progress",
@@ -510,7 +511,8 @@ class ReportedHistoryTest(FeedCase):
                     "project": "acme",
                     "tasks": state["tasks"],
                     "release": state["release"],
-                    "stage": "finalize",
+                    "stage": "running",
+                    "release_stage": "finalize",
                     "history": history,
                 }
             )
