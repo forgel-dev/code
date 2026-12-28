@@ -901,11 +901,15 @@ class LiveBlockTest(SectionCase):
         self.session.sync_work()
         self.session.paint()
         rows = self.block_rows()
+        # The task title the report names is the task's, never the project's.
+        self.assertIn("project: acme", rows[0])
+        self.assertNotIn("project: write the docs", rows[0])
         self.assertIn("task: t-2 write the docs", rows[1])
         self.assertIn("stage: quality verification", rows[1])
         self.assertNotIn("coding", rows[1])
 
-        # The release moves on to its audit while the task is still running.
+        # The release moves on to its audit and one more of its tasks is
+        # reported finished while the task is still running.
         self.session.apply_feed_event(
             {
                 "event": "progress",
@@ -915,6 +919,8 @@ class LiveBlockTest(SectionCase):
                 "id": identifier,
                 "stage": "running",
                 "release_stage": "audit",
+                "tasks_finished": 2,
+                "tasks_total": 3,
                 "final": False,
             }
         )
@@ -923,6 +929,8 @@ class LiveBlockTest(SectionCase):
         rows = self.block_rows()
         self.assertIn("stage: auditing the release", rows[0])
         self.assertNotIn("carrying out the work", rows[0])
+        self.assertIn("tasks: 2 of 3 finished", rows[0])
+        self.assertNotIn("tasks: 1 of 3 finished", rows[0])
         self.assertIn("stage: quality verification", rows[1])
 
         # The task finishes: the lower line says nothing is under way and no

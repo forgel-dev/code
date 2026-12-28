@@ -4346,7 +4346,10 @@ def feed_project_name(payload: Any, key: str) -> str:
                 value = project.get(name)
                 if isinstance(value, str) and value.strip():
                     return value.strip()
-        for name in ("name", "title"):
+        # A work event carries the title of the task or release it moves, so
+        # that title is never read as the project's name.
+        names = ("name",) if payload.get("work") else ("name", "title")
+        for name in names:
             value = payload.get(name)
             if isinstance(value, str) and value.strip():
                 return value.strip()
