@@ -1815,5 +1815,91 @@ class FeedDetailTest(unittest.TestCase):
         self.assertNotIn("reason", progress)
 
 
+class EntryWrapTest(unittest.TestCase):
+    def test_a_long_work_entry_breaks_between_words_not_inside_a_word(
+        self,
+    ) -> None:
+        text = (
+            "task 20260101000104_tern-task · retry of answer the owner "
+            "terminal e2e · handle the owner message for the owner"
+        )
+        rows = screen.entry_lines(text, 40)
+        self.assertGreater(len(rows), 1)
+        for row in rows:
+            self.assertLessEqual(screen.cell_width(row), 40, row)
+        # Every word the entry carries stays whole on one row.
+        for word in text.split():
+            self.assertTrue(any(word in row for row in rows), word)
+        # A word longer than a whole row is still cut to the row's width.
+        long_word = "x" * 90
+        rows = screen.entry_lines(long_word, 40)
+        self.assertEqual(rows, ["x" * 40, "x" * 40, "x" * 10])
+
+
+class DecisionWaitTest(FeedCase):
+    def test_a_decision_that_waits_writes_nothing_while_work_reports(
+        self,
+    ) -> None:
+        state = {
+            "project": "acme",
+            "tasks": [
+                {"id": "t-1", "state": "running", "title": "open the entry point"}
+            ],
+            "release": {"version": "0.9.0", "state": "running", "stage": "audit"},
+        }
+        session = self.start(state, project="acme", drawn=True, size=(96, 34))
+        session.start_work_feed()
+        self.drain_until(
+            session,
+            lambda: any("in progress: t-1" in row for row in session.section),
+            "the opening snapshot never arrived",
+        )
+        session.offer_proposal(
+            {
+                "id": "p-1",
+                "files": [
+                    {
+                        "name": "app/greeting.py",
+                        "rows": [["+", "return 'hello there'"], ["-", "return 'hello'"]],
+                    }
+                ],
+            }
+        )
+        settled = self.drawn()
+        self.assertIn("app/greeting.py", settled)
+        # Work keeps reporting while the owner decides: a new progress report
+        # and a running action reach the model but write nothing on the screen.
+        self.daemon.push_event(
+            "progress",
+            project="acme",
+            work="task",
+            id="t-1",
+            title="open the entry point",
+            stage="done",
+        )
+        self.daemon.push_event(
+            "activity",
+            id="a-1",
+            project="acme",
+            state="running",
+            actor="coder",
+            action="edit",
+            target="src/app.py",
+        )
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            session.drain_work_feed()
+            if "src/app.py" in self.dialog(session):
+                break
+            time.sleep(0.02)
+        self.assertIn("src/app.py", self.dialog(session))
+        self.assertEqual(self.drawn(), settled)
+
+        # The decision ends the wait: the screen follows the work again.
+        session.decide(True)
+        session.paint()
+        self.assertNotEqual(self.drawn(), settled)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -274,6 +274,53 @@ def plain_lines(text: str, width: int) -> List[str]:
     return out
 
 
+def word_rows(line: str, width: int) -> List[str]:
+    """One line as display rows, breaking at a space where a row would end.
+
+    A word that does not fit moves whole to the next row, so a word a reader
+    recognises is never split across two rows; only a word longer than a whole
+    row is cut at the row's width. Every row stays within ``width`` cells.
+    """
+    room = max(1, width)
+    if cell_width(line) <= room:
+        return [line]
+    rows: List[str] = []
+    rest = line
+    while cell_width(rest) > room:
+        used = 0
+        cut = 0
+        last_space = -1
+        for index, character in enumerate(rest):
+            size = cell_width(character)
+            if used + size > room:
+                break
+            used += size
+            cut = index + 1
+            if character == " ":
+                last_space = index
+        if cut <= 0:
+            cut = 1
+        if last_space > 0:
+            rows.append(rest[:last_space].rstrip())
+            rest = rest[last_space + 1 :].lstrip()
+        else:
+            rows.append(rest[:cut])
+            rest = rest[cut:]
+        if not rest:
+            break
+    if rest or not rows:
+        rows.append(rest)
+    return rows
+
+
+def entry_lines(text: str, width: int) -> List[str]:
+    """Text as display rows of a work entry, wrapped at word boundaries."""
+    out: List[str] = []
+    for line in text.split("\n"):
+        out.extend(word_rows(line, width))
+    return out
+
+
 def _input_head(width: int, prompt: str) -> int:
     """The cells the prompt heads the first row of the input window with, or none.
 
@@ -1243,7 +1290,7 @@ class Composition:
         if item.kind == ACTION:
             return self.action_lines(item, width)
         if item.kind == ACTIVITY:
-            return plain_lines(
+            return entry_lines(
                 ACTIVITY_MARKER + " " + str(item.data.get("text") or ""), width
             )
         if item.kind == PROPOSAL:
@@ -1369,7 +1416,7 @@ class Composition:
             return []
         indent = "    "
         room = max(8, width - len(indent))
-        rows = plain_lines(" · ".join(parts), room)
+        rows = word_rows(" · ".join(parts), room)
         return [indent + row for row in rows]
 
     def action_detail_lines(
@@ -1404,7 +1451,8 @@ class Composition:
         if retry_of:
             extra.append(self.labels.get("action_retry", "retry of %s") % retry_of)
         if extra:
-            lines.extend(plain_lines("    " + "; ".join(extra), width))
+            room = max(8, width - 4)
+            lines.extend("    " + row for row in word_rows("; ".join(extra), room))
         if progress:
             lines.extend(self.field_lines("action_progress", progress, width))
         if target:
@@ -1417,7 +1465,7 @@ class Composition:
         """One labelled field of an expanded entry, wrapped under its label."""
         prefix = "    " + self.labels.get(key, key) + " "
         room = max(8, width - cell_width(prefix))
-        rows = plain_lines(value, room)
+        rows = word_rows(value, room)
         out = [prefix + rows[0]]
         for row in rows[1:]:
             out.append(" " * cell_width(prefix) + row)

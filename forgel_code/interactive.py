@@ -4651,6 +4651,10 @@ class InteractiveSession:
         self.proposal: Optional[Dict[str, Any]] = None
         self.proposal_lock = threading.Lock()
         self.decided = False
+        # The proposal the screen already shows while it waits for the owner's
+        # decision: while nothing about it changes the screen is not drawn
+        # again, so waiting for the decision writes nothing to the terminal.
+        self.proposal_shown: Optional[tuple] = None
         # The questions the agent put and is waiting to hear about, in the order
         # it asked them, the answer being given to the first of them, the
         # questions already answered — each by what it asked and offered, so a
@@ -5691,6 +5695,20 @@ class InteractiveSession:
         """
         self.show_question()
         self.sync_suggestions()
+        # A proposal waiting for the owner's decision is on the screen already:
+        # while it waits, report arriving from the work never draws the screen
+        # again, so the session settles and writes nothing until the decision.
+        proposal = self.pending_proposal()
+        if proposal is None:
+            self.proposal_shown = None
+        elif not echo:
+            marker = (
+                str(proposal.get("id") or ""),
+                len(proposal.get("files") or []),
+            )
+            if self.proposal_shown == marker:
+                return
+            self.proposal_shown = marker
         if self.terminal.is_tty():
             width, height = self.terminal.size()
             painter = self.screen_painter
@@ -8087,6 +8105,9 @@ class InteractiveSession:
             # answer that is still arriving.
             self.composition.finish(DONE)
         self.keep()
+        # The owner asked for more of what the screen holds: the screen is
+        # drawn again even while a proposal waits for the decision.
+        self.proposal_shown = None
         self.paint()
 
     def submit(self, text: str) -> None:
