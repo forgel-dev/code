@@ -3778,5 +3778,218 @@ class OpeningStateAfterFirstPaintTest(unittest.TestCase):
         self.assertNotIn("release stage:", visible)
 
 
+class RequestStreamWorkProgressRegressionTest(FeedCase):
+    """The request's own stream moves the work without stalling the request."""
+
+    def test_a_task_progress_on_the_request_stream_does_not_stall_the_request(
+        self,
+    ) -> None:
+        task_id = "20260101000104_tern-task"
+        state = {
+            "project": "acme",
+            "tasks": [
+                {
+                    "id": task_id,
+                    "state": "running",
+                    "title": "tern",
+                    "stage": "implementing the change",
+                }
+            ],
+            "release": {"version": "0.9.0", "state": "running", "stage": "audit"},
+            "say": [
+                {"sleep": 0.1},
+                {
+                    "action": {
+                        "kind": "progress",
+                        "event": "progress",
+                        "project": "acme",
+                        "release": "0.9.0",
+                        "task": task_id,
+                        "id": task_id,
+                        "title": "tern",
+                        "stage": "done",
+                        "task_stage": "running the quality checks",
+                        "work": "task",
+                        "final": True,
+                    }
+                },
+                {"sleep": 0.1},
+                {"text": "the answer"},
+                {"final": {"ok": True}},
+            ],
+        }
+        session = self.start(state, project="acme", drawn=True, size=(100, 40))
+        session.start_work_feed()
+        self.drain_until(
+            session,
+            lambda: any("in progress: %s" % task_id in row for row in session.section),
+            "the opening snapshot never arrived",
+        )
+        session.submit("look at the work")
+        self.assertTrue(
+            session.wait_for_idle(10.0),
+            "the request stalled behind the work it reported:\n%s" % self.drawn(),
+        )
+        self.assertIn("the answer", self.drawn())
+        # The task listing still reports the state the task left: the change
+        # the work reported stands and adds no reverse entry.
+        session.refresh(quiet=True)
+        session.paint()
+        rows = [row.rstrip() for row in self.drawn().splitlines()]
+        task_rows = [row for row in rows if row.lstrip().startswith("▸ task")]
+        self.assertEqual(len(task_rows), 1, self.drawn())
+        self.assertIn(task_id, task_rows[0])
+        self.assertIn("tern", task_rows[0])
+        self.assertIn("running → done", task_rows[0])
+        self.assertEqual(session.composition.running_actions(), [], self.drawn())
+
+
+class LiveTextRowOrderTest(FeedCase):
+    """A settled action never jumps ahead of the answer row already written."""
+
+    def test_a_styled_answer_ending_its_line_is_written_before_its_action(
+        self,
+    ) -> None:
+        state = {
+            "project": "acme",
+            "tasks": [
+                {"id": "t-1", "state": "running", "title": "the checks task"}
+            ],
+            "release": {"version": "0.9.0", "state": "running"},
+        }
+        session = self.start(state, project="acme", drawn=True, size=(100, 34))
+        session.composition.style = screen.markup.COLOUR
+        session.composition.add_answer(screen.LIVE)
+        session.on_event(
+            stream.Event(
+                stream.ACTION,
+                {
+                    "id": "say.1",
+                    "name": "answer the owner",
+                    "target": "the owner terminal",
+                    "outcome": screen.ACTION_STARTED,
+                },
+            )
+        )
+        session.composition.append_text("first line\nlast line\n")
+        session.paint()
+        session.on_event(
+            stream.Event(
+                stream.ACTION,
+                {
+                    "id": "say.1",
+                    "outcome": screen.ACTION_DONE,
+                },
+            )
+        )
+        shown = self.drawn()
+        self.assertEqual(shown.count("answer the owner"), 1, shown)
+        self.assertLess(
+            shown.index("last line"), shown.index("answer the owner"), shown
+        )
+        session.composition.finish(screen.DONE)
+        session.paint()
+        self.assertEqual(self.drawn(), shown)
+
+
+class VisibleWorkScreenTest(FeedCase):
+    """The final visible screen carries the actions and the task change."""
+
+    def test_the_final_40_row_screen_shows_the_actions_and_the_task_change(
+        self,
+    ) -> None:
+        task_id = "20260102000004_checks-task"
+        target = (
+            "app/fixture_notes/for_the_owner/written_for_the_activity_view/"
+            "and_kept_for_reading.txt"
+        )
+
+        def record(kind, ident, tool, state, detail=""):
+            payload = {
+                "kind": kind,
+                "id": ident,
+                "tool": tool,
+                "state": state,
+                "target": target,
+            }
+            if detail:
+                payload["detail"] = detail
+            return {"action": payload}
+
+        say = []
+        for index, name in enumerate(("read_file", "search_files", "list_files"), 1):
+            say.append(record("tool_call", "say.%d" % index, name, "started"))
+            say.append({"sleep": 0.05})
+            say.append(
+                record(
+                    "tool_result",
+                    "say.%d" % index,
+                    name,
+                    "completed",
+                    "did " + name,
+                )
+            )
+            say.append({"sleep": 0.05})
+        say.extend([{"text": "I read the notes."}, {"final": {"ok": True}}])
+        state = {
+            "project": "acme",
+            "tasks": [
+                {
+                    "id": task_id,
+                    "state": "running",
+                    "title": "the checks task",
+                    "stage": "implementing the change",
+                }
+            ],
+            "release": {"version": "0.9.0", "state": "running", "stage": "audit"},
+            "say": say,
+        }
+        session = self.start(state, project="acme", drawn=True, size=(100, 40))
+        session.start_work_feed()
+        self.drain_until(
+            session,
+            lambda: any("in progress: %s" % task_id in row for row in session.section),
+            "the opening snapshot never arrived",
+        )
+        session.submit("look at the notes")
+        self.assertTrue(session.wait_for_idle(10.0), self.drawn())
+        # The work reports the task's status change while the request runs;
+        # the listing the session already read still names the state it left.
+        session.apply_feed_event(
+            {
+                "event": "progress",
+                "project": "acme",
+                "release": "0.9.0",
+                "task": task_id,
+                "id": task_id,
+                "title": "the checks task",
+                "stage": "done",
+                "task_stage": "running the quality checks",
+                "work": "task",
+                "final": True,
+            }
+        )
+        session.paint()
+        rows = ["".join(row).rstrip() for row in self.screen.display.rows]
+        entries = [
+            match.groupdict()
+            for match in (ACTION_ENTRY_ROW.match(row) for row in rows)
+            if match
+        ]
+        self.assertEqual(
+            [entry["tool"] for entry in entries],
+            ["read_file", "search_files", "list_files"],
+            "\n".join(rows),
+        )
+        for entry in entries:
+            self.assertTrue(entry["target"], "\n".join(rows))
+            self.assertEqual(entry["state"], "done")
+        task_rows = [row for row in rows if row.lstrip().startswith("▸ task")]
+        self.assertEqual(len(task_rows), 1, "\n".join(rows))
+        self.assertIn(task_id, task_rows[0])
+        self.assertIn("the checks task", task_rows[0])
+        self.assertIn("running → done", task_rows[0])
+
+
 if __name__ == "__main__":
     unittest.main()

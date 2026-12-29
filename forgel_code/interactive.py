@@ -4824,6 +4824,12 @@ class InteractiveSession:
         self.interrupt_pending = False
         self.queued: List[Dict[str, Any]] = []
         self.leave_requested = False
+        # The work progress reports the request's own stream delivered while a
+        # request runs: they are applied on the thread that holds the work state
+        # and never on the stream's reader thread, so the request keeps reading
+        # its answer while the work state it reports is applied.
+        self.pending_work_reports: List[Dict[str, Any]] = []
+        self.work_reports_lock = threading.Lock()
         # The read beside the input, and the moment of the last one.
         self.state_reader: Optional[threading.Thread] = None
         self.state_read_lock = threading.Lock()
@@ -6964,17 +6970,46 @@ class InteractiveSession:
                 continue
             old_state = before.get("shown") or before.get("state") or ""
             new_state = now.get("shown") or now.get("state") or ""
-            if before.get("state") != now.get("state") or old_state != new_state:
+            if (
+                not from_event
+                and before.get("event_from")
+                and new_state.lower() == str(before.get("event_from")).lower()
+            ):
+                # A listing read that still reports the state the work moved the
+                # task from is older than the change the work itself reported,
+                # so the change stands and no reverse entry is written.
+                current[key] = before
+                continue
+            stale_stage = (
+                not from_event
+                and bool(before.get("event_from_stage"))
+                and str(now.get("stage") or "").lower()
+                == str(before.get("event_from_stage")).lower()
+            )
+            if stale_stage:
+                kept = dict(now)
+                kept["stage"] = before.get("stage", "")
+                kept["event_from_stage"] = before.get("event_from_stage")
+                current[key] = kept
+                now = kept
+            changed_state = (
+                before.get("state") != now.get("state") or old_state != new_state
+            )
+            changed_stage = (
+                before.get("stage", "") != now.get("stage", "") and now.get("stage")
+            )
+            if changed_state:
                 base = _message("activity_task_change", self.lang) % (
                     now["name"],
                     old_state or before.get("stage") or "-",
                     new_state or now.get("stage") or "-",
                 )
                 reported.append(base + self.activity_attribution(label, base))
-            elif (
-                before.get("stage", "") != now.get("stage", "")
-                and now.get("stage")
-            ):
+                if from_event:
+                    now["event_from"] = old_state
+                elif now.get("event_from"):
+                    now.pop("event_from", None)
+            elif changed_stage:
                 old_stage = before.get("stage") or old_state or ""
                 base = _message("activity_task_change", self.lang) % (
                     now["name"],
@@ -6982,6 +7017,14 @@ class InteractiveSession:
                     now["stage"],
                 )
                 reported.append(base + self.activity_attribution(label, base))
+                if from_event:
+                    now["event_from_stage"] = before.get("stage", "")
+                elif now.get("event_from_stage"):
+                    now.pop("event_from_stage", None)
+            elif not from_event and not stale_stage:
+                # The listing read agrees with the change the event reported.
+                now.pop("event_from", None)
+                now.pop("event_from_stage", None)
         for key in order:
             history[key] = current[key]
         return reported
@@ -8725,6 +8768,8 @@ class InteractiveSession:
             self.on_finish,
         )
         self.result = None
+        with self.work_reports_lock:
+            self.pending_work_reports = []
         self.worker = runner
         # A question this request asked keeps it alive: the engine may have
         # printed its answer and still be listening for the owner's decision.
@@ -8744,7 +8789,11 @@ class InteractiveSession:
         # back by a second read of the work.
         while runner.running():
             runner.join(LIVE_STATE_INTERVAL)
+            if self.drain_work_reports():
+                self.paint()
             self.drain_work_feed()
+        if self.drain_work_reports():
+            self.paint()
         self.drain_work_feed()
         runner.join()
         result = self.result
@@ -8878,10 +8927,35 @@ class InteractiveSession:
             self.report_question(event.data, event.projects)
             return
         elif event.kind == stream.WORK:
-            if self.apply_work_report(event.data):
-                self.paint()
+            worker = self.worker_thread
+            if (
+                worker is None
+                or worker is threading.current_thread()
+                or not worker.is_alive()
+            ):
+                if self.apply_work_report(event.data):
+                    self.paint()
+            else:
+                # The stream's reader thread never takes the work state: the
+                # request's own thread applies the report on its next turn, so
+                # reading the answer is never blocked behind the work state.
+                with self.work_reports_lock:
+                    self.pending_work_reports.append(dict(event.data))
             return
         self.paint()
+
+    def drain_work_reports(self) -> bool:
+        """Apply the work progress the request's stream delivered."""
+        with self.work_reports_lock:
+            if not self.pending_work_reports:
+                return False
+            reports = self.pending_work_reports
+            self.pending_work_reports = []
+        changed = False
+        for report in reports:
+            if self.apply_work_report(report):
+                changed = True
+        return changed
 
     def apply_work_report(self, payload: Dict[str, Any]) -> bool:
         """Apply one progress report of the work the request stream carries.
@@ -8896,8 +8970,7 @@ class InteractiveSession:
         if not name or name == stream.WORK:
             name = str(report.get("kind") or report.get("type") or "").strip().lower()
         report["event"] = name if name and name != stream.WORK else "progress"
-        with self.state_lock:
-            return self.apply_feed_event(report)
+        return self.apply_feed_event(report)
 
     def action_text(self, event: stream.Event) -> Dict[str, Any]:
         """One action report as the session keeps it, its text masked.

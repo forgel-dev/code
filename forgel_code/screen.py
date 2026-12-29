@@ -2732,10 +2732,14 @@ class LogPainter:
         self.text = text
         self.style = style
         self.rendered = rendered
-        finished = rendered[:-1] if live else rendered
+        # Only a row the text is still writing may yet grow; a text that ends
+        # its line has every row complete, so its last row is written where it
+        # stands instead of being held behind the entries that follow it.
+        growing = live and bool(rendered) and not text.endswith("\n")
+        finished = rendered[:-1] if growing else rendered
         while self.lines < len(finished):
             self._finish_row(finished[self.lines])
-        if live and rendered and not text.endswith("\n"):
+        if growing:
             self._grow_row(rendered[-1])
 
     def _write_text(self, text: str) -> None:
