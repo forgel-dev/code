@@ -609,6 +609,28 @@ class SettledOutcomeTest(LiveCase):
         self.assertIn("failed: the engine did not complete the request.", shown)
         self.assertIn("the engine said:", shown)
 
+    def test_a_report_of_no_work_before_the_failure_keeps_the_failed_task_named(
+        self,
+    ) -> None:
+        self.open()
+        self.session.apply_feed_snapshot(
+            {
+                "project": "acme",
+                "tasks": [
+                    {"id": "t-3", "state": "running", "title": "publish the release"}
+                ],
+            }
+        )
+        self.assertIn("in progress: t-3 publish the release", self.section())
+        # The work is reported as no longer in progress before the request
+        # settles on its failure.
+        self.session.apply_feed_snapshot({"project": "acme", "tasks": []})
+        self.assertNotIn("in progress: t-3", "\n".join(self.section()))
+        self.session.settle_section(screen.FAILED)
+        rows = self.section()
+        self.assertTrue(rows[0].startswith("failed: t-3 publish the release"), rows)
+        self.assertNotIn("in progress", "\n".join(rows))
+
     def test_work_that_is_interrupted_is_shown_as_interrupted(self) -> None:
         self.open()
         self.send("hang on")

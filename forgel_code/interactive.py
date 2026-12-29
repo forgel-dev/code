@@ -4734,6 +4734,11 @@ class InteractiveSession:
         # when the work ends, and they are cleared when the next work starts.
         self.running_task: Optional[str] = None
         self.work_outcome: Optional[str] = None
+        # The task the session watched in progress during the current work, kept
+        # so that work which ends in failure or interruption still names what it
+        # was doing when a report of the work that arrived before the end no
+        # longer names a task in progress.
+        self.worked_task: Optional[str] = None
         # The live work-event subscription and the state it last reported, per
         # project, as a snapshot established it and later events moved it.
         self.work_feed: Optional[WorkFeed] = None
@@ -5160,6 +5165,7 @@ class InteractiveSession:
         self.project_stages = {}
         self.running_task = None
         self.work_outcome = None
+        self.worked_task = None
         self.section = [""] * MAX_SECTION_ROWS
         self.block = [""] * BLOCK_ROWS
         self.sync_work()
@@ -6836,16 +6842,57 @@ class InteractiveSession:
         self.sync_work()
         self.paint()
 
+    def working_task_name(self) -> Optional[str]:
+        """The name of the task the session holds as in progress, if any.
+
+        The task the section names as being worked on comes from the work the
+        session last read or from the work the live feed last reported for the
+        project it is on; a session without a project reads the work it shows.
+        """
+        if self.running_task:
+            return self.running_task
+        working = next(
+            (
+                entry
+                for entry in self.work_entries
+                if task_state(entry) in TASK_WORKING_STATES
+            ),
+            None,
+        )
+        if working is not None:
+            return task_name(working)
+        if not self.project:
+            return None
+        state = self.feed_project_state()
+        if not isinstance(state, dict):
+            return None
+        working = next(
+            (
+                entry
+                for entry in state.get("tasks") or []
+                if isinstance(entry, dict)
+                and task_state(entry) in TASK_WORKING_STATES
+            ),
+            None,
+        )
+        return task_name(working) if working is not None else None
+
     def settle_section(self, state: str) -> None:
         """Settle the section on the outcome the work actually reached.
 
         Work that failed or was interrupted keeps the name of what it was doing
         and states how it ended; work that ended successfully leaves the state
-        it produced, which the read that follows shows.
+        it produced, which the read that follows shows. A report of the work
+        that arrived before the end and named no task in progress never takes
+        away the name of the task the session watched while the work ran, nor
+        the name of the task the work last showed as in progress.
         """
+        if state in (FAILED, INTERRUPTED) and not self.running_task:
+            self.running_task = self.worked_task or self.working_task_name()
         self.work_outcome = state if state in (FAILED, INTERRUPTED) else None
         if self.work_outcome is None:
             self.running_task = None
+        self.worked_task = None
         self.show_section()
 
     def update_section(self) -> bool:
@@ -7172,6 +7219,7 @@ class InteractiveSession:
         if working is not None:
             # Work that started takes the place of what the work area showed.
             self.running_task = task_name(working)
+            self.worked_task = self.running_task
             self.work_outcome = None
         elif self.work_outcome is None:
             self.running_task = None
@@ -7217,6 +7265,7 @@ class InteractiveSession:
         )
         if working is not None:
             self.running_task = task_name(working)
+            self.worked_task = self.running_task
         self.remember_release_names(status)
         self.work_entries = entries
         self.release_stage = release_stage(status)
@@ -8202,6 +8251,7 @@ class InteractiveSession:
             )
             if working is not None:
                 self.running_task = task_name(working)
+                self.worked_task = self.running_task
                 self.work_outcome = None
             elif self.work_outcome is None:
                 self.running_task = None
@@ -8790,6 +8840,7 @@ class InteractiveSession:
         self.feed_action_list = {}
         self.running_task = None
         self.work_outcome = None
+        self.worked_task = None
         earlier = list(self.composition.blocks)
         self.composition.add_answer(LIVE)
         request, left_out = self.composed(earlier, text)
@@ -9146,6 +9197,7 @@ class InteractiveSession:
         self.release_row_stage_driven = False
         self.running_task = None
         self.work_outcome = None
+        self.worked_task = None
         self.section = [""] * MAX_SECTION_ROWS
         self.block = [""] * BLOCK_ROWS
         self.composition.set_task_view(None)
@@ -9195,6 +9247,7 @@ class InteractiveSession:
         self.release_row_stage_driven = False
         self.running_task = None
         self.work_outcome = None
+        self.worked_task = None
         self.section = [""] * MAX_SECTION_ROWS
         self.composition.set_task_view(None)
         self.forget_daemon_messages()
@@ -9436,6 +9489,7 @@ class InteractiveSession:
         # The work starting now replaces what the previous one settled on.
         self.running_task = None
         self.work_outcome = None
+        self.worked_task = None
         self.show_section()
         owner_block = intent.get("owner_block")
         if owner_block is not None and owner_block in self.composition.blocks:
