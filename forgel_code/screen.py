@@ -502,6 +502,47 @@ def reply_lines(text: str, width: int, style: str = markup.RAW) -> List[str]:
     return out
 
 
+def arriving_lines(text: str, width: int, style: str = markup.RAW) -> List[str]:
+    """A reply still being written as the rows that have settled so far.
+
+    Rows the arriving text can still change are held back until they settle
+    or the turn ends: the closing border of a block whose fence has not
+    arrived yet, the rows of a table whose column widths the next row can
+    still change, and the last line of a paragraph that the next line can
+    turn into a table or a change. The rows already written keep their place
+    and no row is written twice.
+    """
+    rows = reply_lines(text, width, style)
+    if not rows or style == markup.RAW:
+        return rows
+    blocks = markup.parse(text)
+    if not blocks:
+        return rows
+    drop = _unstable_rows(blocks[-1], max(MIN_ROOM, width), style)
+    if drop:
+        return rows[: max(0, len(rows) - drop)]
+    return rows
+
+
+def _unstable_rows(
+    block: "markup.Block", width: int, style: str
+) -> int:
+    """How many trailing rows of ``block`` the arriving text can still change."""
+    if block.kind == markup.TABLE:
+        return len(block_lines(block, width, style))
+    if block.kind in (markup.FENCE, markup.DIFF):
+        return 0 if block.closed else 1
+    if block.kind == markup.PARAGRAPH and block.lines:
+        last = plain_spans(block.lines[-1])
+        if "|" in last or last.startswith("--- "):
+            return len(span_lines(block.lines[-1], width, style))
+        return 0
+    if block.kind == markup.QUOTE and block.blocks:
+        inner = max(1, width - cell_width(QUOTE_MARK) - 1)
+        return _unstable_rows(block.blocks[-1], inner, style)
+    return 0
+
+
 def block_lines(block: "markup.Block", width: int, style: str) -> List[str]:
     """One construct of a reply as the rows it takes."""
     if block.kind == markup.HEADING:
@@ -2458,6 +2499,9 @@ class LogPainter:
         self.text = ""
         self.style = markup.RAW
         self.rendered: List[str] = []
+        # Whether the text is still arriving, so a border whose block has not
+        # closed yet is held back from the rows already written.
+        self.arriving = False
         # The height of the window the live part is laid out for, so a diff
         # takes at most one visible page of the main area.
         self.height: Optional[int] = None
@@ -2611,7 +2655,11 @@ class LogPainter:
         self.width = width
         if not self.rendered:
             return
-        rows = reply_lines(self.text, width, self.style)
+        rows = (
+            arriving_lines(self.text, width, self.style)
+            if self.arriving
+            else reply_lines(self.text, width, self.style)
+        )
         kept, at, partial = 0, 0, ""
         for index, row in enumerate(rows):
             shared, at = _matched_prefix(row, shown, at)
@@ -2753,7 +2801,11 @@ class LogPainter:
         if self.drawn:
             self._rows(text, live, style)
             return
-        rendered = reply_lines(text, self.width, style)
+        rendered = (
+            arriving_lines(text, self.width, style)
+            if live
+            else reply_lines(text, self.width, style)
+        )
         settled = rendered[:-1] if live else rendered
         if self.lines < len(settled):
             if self.tail:
@@ -2789,9 +2841,14 @@ class LogPainter:
         is written once the text has moved past it, because what ended may yet
         turn out to be part of a construct that is drawn as a whole.
         """
-        rendered = reply_lines(text, self.width, style)
+        rendered = (
+            arriving_lines(text, self.width, style)
+            if live
+            else reply_lines(text, self.width, style)
+        )
         self.text = text
         self.style = style
+        self.arriving = live
         self.rendered = rendered
         # Only a row the text is still writing may yet grow; a text that ends
         # its line has every row complete, so its last row is written where it

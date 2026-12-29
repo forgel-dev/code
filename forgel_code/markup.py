@@ -275,6 +275,7 @@ def _fence(lines: Sequence[str], index: int, match: "re.Match[str]") -> Tuple[Bl
     if change is not None:
         # A block that declares itself a change, or whose own lines are one,
         # is a diff rather than code, from the fence that opens it.
+        change.closed = closed
         return change, index
     return Block(FENCE, code=code, language=language, closed=closed), index
 
@@ -392,6 +393,9 @@ def _change_block(lines: Sequence[str], index: int) -> Tuple[Block, int]:
         end += 1
     block = read_change(lines[index:end])
     if block is not None:
+        # A change written in the reply itself ends where the change lines
+        # end, so its border is not settled while the answer is still arriving.
+        block.closed = False
         return block, end
     # The markers of a change that is not one stay the text they were written
     # as, so nothing the answer said is dropped.

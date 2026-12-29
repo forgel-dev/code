@@ -4326,5 +4326,50 @@ class FullScreenAnchorTest(unittest.TestCase):
         self.assertGreaterEqual(prompt, 24, "\n".join(rows))
 
 
+class StreamedConstructTest(unittest.TestCase):
+    """A block still arriving holds back the rows the next piece can change."""
+
+    def test_a_streamed_code_block_and_table_are_drawn_whole_and_once(self) -> None:
+        labels = interactive._screen_labels("en")
+        comp = screen.Composition(labels, screen.markup.MARKUP)
+        comp.add_answer(screen.LIVE)
+        display = Display(100, 30)
+        painter = screen.ScreenPainter(lambda text: display.write(text), 100)
+        pieces = [
+            "```python\n",
+            "def greet(name):\n",
+            "    return 'hello ' + name\n",
+            "```\n\n",
+            "| name | kind  |\n",
+            "|:-----|------:|\n",
+            "| a    | first |\n",
+            "| b    | second |\n\n",
+        ]
+        for piece in pieces:
+            comp.append_text(piece)
+            painter.paint(comp, 100, 30, "", "forgel> ", 0)
+        comp.finish(screen.DONE)
+        painter.paint(comp, 100, 30, "", "forgel> ", 0)
+        rows = ["".join(row).rstrip() for row in display.rows]
+        shown = "\n".join(rows)
+        content = rows[
+            : next(
+                index
+                for index, row in enumerate(rows)
+                if row.startswith(screen.INPUT_TOP_LEFT)
+                and row.endswith(screen.INPUT_TOP_RIGHT)
+            )
+        ]
+        self.assertIn("  def greet(name):", shown)
+        self.assertIn("      return 'hello ' + name", shown)
+        self.assertEqual(
+            sum(1 for row in content if row.startswith(screen.FENCE_CLOSE)), 1, shown
+        )
+        self.assertTrue(
+            any(screen.TABLE_BAR in row and "kind" in row for row in rows), shown
+        )
+        self.assertNotIn("| name | kind", shown)
+
+
 if __name__ == "__main__":
     unittest.main()
