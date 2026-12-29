@@ -860,6 +860,50 @@ class DiffPageTest(unittest.TestCase):
         # Asking for the same turn again shows nothing twice.
         self.assertIsNone(comp.details_item())
 
+    def test_a_grown_turn_never_shows_the_same_change_twice(self) -> None:
+        comp = self.composition()
+        rows = [["+", "line %d" % index] for index in range(80)]
+        comp.add_answer()
+        comp.add(self.proposal(rows))
+        details = comp.details_item()
+        self.assertIsNotNone(details)
+        comp.add(details)
+        once = "\n".join(comp.conversation(80, 24))
+        self.assertEqual(once.count("line 79"), 1)
+
+        # The same turn keeps growing: answer text and a further action join
+        # the block that already showed its whole change.
+        comp.append_text("more of the answer")
+        comp.report_action(
+            {
+                "id": "a-2",
+                "name": "edit",
+                "target": "src/app.py",
+                "outcome": screen.ACTION_DONE,
+            }
+        )
+        self.assertIsNone(comp.details_item())
+        after = "\n".join(comp.conversation(80, 24))
+        self.assertEqual(after.count("line 79"), 1)
+
+        # A further shortened entry of the same turn is offered on its own,
+        # without repeating the change shown before it.
+        long_target = "src/" + "very/" * 40 + "deep.py"
+        comp.report_action(
+            {
+                "id": "a-3",
+                "name": "read_file",
+                "target": long_target,
+                "outcome": screen.ACTION_DONE,
+            }
+        )
+        again = comp.details_item()
+        self.assertIsNotNone(again)
+        self.assertEqual(len(again.data["proposals"]), 0)
+        self.assertIn("a-3", [action["id"] for action in again.data["actions"]])
+        self.assertIsNone(comp.details_item())
+
+
 class ReportedChangeTest(FeedCase):
     def test_a_reported_code_change_is_shown_as_a_diff_with_the_rest_on_request(
         self,

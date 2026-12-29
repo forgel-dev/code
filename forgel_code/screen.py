@@ -799,6 +799,38 @@ class Item:
         self.data: Dict[str, Any] = dict(data or {})
 
 
+def detail_signature(item: Item) -> str:
+    """What one action or code change shows when it is asked for whole.
+
+    The mark of an entry already shown whole covers only the content of that
+    entry: text, another action or a further turn joining the same block never
+    makes the same change eligible to be shown a second time. A new report for
+    the same action that changes what it says makes its whole content reachable
+    again.
+    """
+    if item.kind == PROPOSAL:
+        return repr(item.data.get("files"))
+    return repr(
+        tuple(
+            str(item.data.get(field) or "")
+            for field in (
+                "name",
+                "target",
+                "reason",
+                "outcome",
+                "result",
+                "progress",
+                "actor",
+                "stage",
+                "release",
+                "task",
+                "retry_of",
+                "project",
+            )
+        )
+    )
+
+
 class Block:
     """One turn of the dialog: the owner's message or the agent's answer.
 
@@ -868,11 +900,11 @@ class Composition:
         # The structured task list of the current release, the task detail the
         # owner selected, or nothing when the view is closed.
         self.task_view: Optional[Dict[str, Any]] = None
-        # The turns whose shortened content was already shown whole, so the
-        # owner asking for one of them again does not show it twice. Reported
-        # work adds one entry per action or code change, so every such entry
-        # keeps its own mark and stays reachable on request.
-        self.detailed: set = set()
+        # What was already shown whole, per action or code change entry: the
+        # mark of an entry is the content it showed, so the owner asking for
+        # the same change again never shows it twice while any other shortened
+        # entry stays reachable on request.
+        self.detailed: Dict[int, str] = {}
         # Whether the running-action area keeps its fixed rows, so entries
         # arriving and settling while the owner types never move the input.
         self.running_pin = False
@@ -1301,40 +1333,43 @@ class Composition:
         entry of its own, and the same entry is never shown whole twice. Each
         reported action and code change keeps its own entry, so a shortened
         change stays reachable on request even after later entries arrived: the
-        newest shortened entry is offered first, then any other entry not yet
-        shown.
+        newest shortened entry not yet shown whole is offered first, and once
+        every one of them was shown nothing is offered again.
         """
         candidates = []
         for block in reversed(self.blocks):
             if getattr(block, "waiting", False) or block.role == "owner":
                 continue
-            actions = [item.data for item in block.items if item.kind == ACTION]
-            proposals = [
-                item.data for item in block.items if item.kind == PROPOSAL
-            ]
+            actions = []
+            proposals = []
+            shown = []
+            for item in block.items:
+                if item.kind not in (ACTION, PROPOSAL):
+                    continue
+                signature = detail_signature(item)
+                if self.detailed.get(id(item)) == signature:
+                    continue
+                if item.kind == ACTION:
+                    actions.append(item.data)
+                else:
+                    proposals.append(item.data)
+                shown.append((id(item), signature))
             if not actions and not proposals:
                 continue
-            marker = (
-                id(block),
-                len([item for item in block.items if item.kind != DETAIL]),
-            )
-            if marker in self.detailed:
+            if not (
+                any(
+                    self.proposal_shortened(data, width, height)
+                    for data in proposals
+                )
+                or any(self.action_shortened(data, width) for data in actions)
+            ):
                 continue
-            candidates.append((marker, actions, proposals))
+            candidates.append((actions, proposals, shown))
         if not candidates:
             return None
-        chosen = None
-        for marker, actions, proposals in candidates:
-            if any(
-                self.proposal_shortened(data, width, height)
-                for data in proposals
-            ) or any(self.action_shortened(data, width) for data in actions):
-                chosen = (marker, actions, proposals)
-                break
-        if chosen is None:
-            chosen = candidates[0]
-        marker, actions, proposals = chosen
-        self.detailed.add(marker)
+        actions, proposals, shown = candidates[0]
+        for key, signature in shown:
+            self.detailed[key] = signature
         return Item(DETAIL, {"actions": actions, "proposals": proposals})
 
     # -- proposals ------------------------------------------------------
