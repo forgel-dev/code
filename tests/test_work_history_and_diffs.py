@@ -329,8 +329,8 @@ class ConcreteActionTest(FeedCase):
         self.assertEqual(len(self.actions(session)), 2)
         failed_entry = self.actions(session)[-1]
         self.assertIn("failed", failed_entry)
-        # The failed entry keeps the same compact row: the reason never follows
-        # the outcome, which stays the final word of the row.
+        # The entry's own row names the action and its target and ends with the
+        # outcome; the failure reason and the reporting stage stand beneath it.
         failed_head = failed_entry.splitlines()[0]
         match = re.match(
             r"^\s*•\s*(?P<tool>\S+)\s+(?P<target>.*?)\s{2,}"
@@ -341,8 +341,15 @@ class ConcreteActionTest(FeedCase):
         self.assertEqual(match.group("tool"), "edit")
         self.assertEqual(match.group("state"), "failed")
         self.assertIn("src/app.py", match.group("target"))
-        self.assertIn("the file is locked", failed_head)
+        self.assertNotIn("the file is locked", failed_head)
         self.assertTrue(failed_head.endswith("failed"))
+        beneath = failed_entry.splitlines()[1:]
+        self.assertTrue(
+            any("the file is locked" in row for row in beneath), failed_entry
+        )
+        self.assertTrue(
+            any("stage developer" in row for row in beneath), failed_entry
+        )
 
     def test_quiet_reports_add_nothing_and_project_scope_holds(self) -> None:
         state = {
@@ -1083,9 +1090,153 @@ class DrawnScreenTest(FeedCase):
             entry for entry in self.drawn_actions() if "src/gone.py" in entry
         ]
         self.assertEqual(len(failed_entry), 1, self.drawn())
-        self.assertIn("the file is locked", failed_entry[0])
-        self.assertTrue(failed_entry[0].splitlines()[0].endswith("failed"))
+        failed_rows = failed_entry[0].splitlines()
+        self.assertNotIn("the file is locked", failed_rows[0])
+        self.assertTrue(failed_rows[0].endswith("failed"))
+        self.assertTrue(
+            any("the file is locked" in row for row in failed_rows[1:]),
+            failed_entry[0],
+        )
+        self.assertTrue(
+            any("stage developer" in row for row in failed_rows[1:]),
+            failed_entry[0],
+        )
         self.assertEqual(self.drawn().count("src/gone.py"), 1, self.drawn())
+
+
+class FailedActionReasonTest(FeedCase):
+    """A settled action carries its reason and reporting stage beneath its row."""
+
+    def shared(self, **extra):
+        return dict(
+            {
+                "project": "acme",
+                "release": "0.9.0",
+                "task": "t-1",
+                "stage": "developer",
+                "work": "task",
+                "actor": "coder",
+                "action": "write_file",
+                "target": "src/gone.py",
+            },
+            **extra,
+        )
+
+    def start_feed(self, size=(96, 34)):
+        state = {
+            "project": "acme",
+            "tasks": [
+                {"id": "t-1", "state": "running", "title": "open the entry point"}
+            ],
+            "release": {"version": "0.9.0", "state": "running", "stage": "audit"},
+        }
+        session = self.start(state, project="acme", drawn=True, size=size)
+        session.start_work_feed()
+        self.drain_until(
+            session,
+            lambda: any("in progress: t-1" in row for row in session.section),
+            "the opening snapshot never arrived",
+        )
+        return session
+
+    def settled(self, outcome):
+        return any(
+            entry.splitlines()[0].startswith("• write_file src/gone.py")
+            and entry.splitlines()[0].endswith(outcome)
+            for entry in self.drawn_actions()
+        )
+
+    def entry_rows(self, outcome):
+        entries = [
+            entry for entry in self.drawn_actions() if "src/gone.py" in entry
+        ]
+        self.assertEqual(len(entries), 1, self.drawn())
+        rows = entries[0].splitlines()
+        self.assertTrue(rows[0].endswith(outcome), rows[0])
+        return entries[0], rows
+
+    def test_a_failed_action_carries_its_reason_and_stage_beneath_its_row(self):
+        session = self.start_feed()
+        shared = self.shared()
+        self.daemon.push_event("activity", id="a-1", state="running", **shared)
+        self.drain_until(
+            session,
+            lambda: self.settled("running"),
+            "the running action never reached the drawn screen",
+        )
+        self.daemon.push_event(
+            "activity",
+            id="a-1",
+            state="failed",
+            detail="the file is locked",
+            **shared,
+        )
+        self.drain_until(
+            session,
+            lambda: self.settled("failed"),
+            "the failed action never reached the drawn screen:\n%s" % self.drawn(),
+        )
+        entry, rows = self.entry_rows("failed")
+        # The row naming the action and its target ends with the state word and
+        # carries neither the reason nor the reporting stage.
+        self.assertNotIn("the file is locked", rows[0])
+        self.assertNotIn("stage developer", rows[0])
+        self.assertTrue(
+            any("the file is locked" in row for row in rows[1:]), entry
+        )
+        self.assertTrue(any("stage developer" in row for row in rows[1:]), entry)
+
+    def test_an_action_without_a_final_state_carries_its_reason_beneath(self):
+        session = self.start_feed()
+        self.daemon.push_event(
+            "activity",
+            id="a-2",
+            state="cancelled",
+            detail="the owner stopped the run",
+            **self.shared(),
+        )
+        self.drain_until(
+            session,
+            lambda: self.settled("not completed"),
+            "the unfinished action never reached the drawn screen:\n%s"
+            % self.drawn(),
+        )
+        entry, rows = self.entry_rows("not completed")
+        self.assertNotIn("the owner stopped the run", rows[0])
+        self.assertTrue(
+            any("the owner stopped the run" in row for row in rows[1:]), entry
+        )
+        self.assertTrue(any("stage developer" in row for row in rows[1:]), entry)
+
+    def test_a_long_failure_reason_is_marked_shortened_and_whole_on_request(self):
+        reason = "the file is locked by another process: " + " ".join(
+            "reason%d" % index for index in range(1, 30)
+        )
+        session = self.start_feed(size=(72, 30))
+        shared = self.shared()
+        self.daemon.push_event("activity", id="a-3", state="running", **shared)
+        self.daemon.push_event(
+            "activity", id="a-3", state="failed", detail=reason, **shared
+        )
+        self.drain_until(
+            session,
+            lambda: self.settled("failed"),
+            "the failed action never reached the drawn screen:\n%s" % self.drawn(),
+        )
+        entry, rows = self.entry_rows("failed")
+        attribution = rows[1]
+        self.assertIn("the file is locked", attribution)
+        self.assertTrue(attribution.rstrip().endswith("…"), attribution)
+        self.assertLessEqual(screen.visible_width(attribution), 72, attribution)
+        self.assertNotIn(reason, self.drawn())
+        # Asking once shows the whole reason without running the work again.
+        session.dispatch(Key("action-details"))
+        shown = "".join(self.drawn().split())
+        self.assertIn("".join(reason.split()), shown)
+        self.assertEqual(
+            [entry for entry in self.daemon.requests if entry["operation"] == "say"],
+            [],
+        )
 
 
 class DrawnShortDiffTest(FeedCase):

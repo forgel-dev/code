@@ -564,7 +564,7 @@ performs appears as its own entry while the request is still running, in the
 order the actions happen: the entry names the action, what it acted on and how
 it ended. A started action settles into its final outcome in the same entry
 when it finishes, so no line is shown twice; a failed or refused one states the
-short reason the run gave and the session keeps running. An action the request
+reason the run gave beneath its own row and the session keeps running. An action the request
 never finished — the answer was interrupted, the daemon failed, the call timed
 out or the answer could not be read — is marked as not completed, and the
 session says what happened and what to do next. The entries stay in the

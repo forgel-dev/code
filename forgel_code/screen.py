@@ -1323,45 +1323,38 @@ class Composition:
         return False
 
     def action_shortened(self, data: Dict[str, Any], width: int) -> bool:
-        """Whether a compact action row cuts its target or its reason."""
+        """Whether a compact action entry cuts its target or its attribution."""
         name = row_text(data.get("name")) or self.labels.get(
             "action_unknown", "?"
         )
         target = row_text(data.get("target") or "")
-        reason = row_text(data.get("reason") or "")
         outcome = row_text(self.action_outcome(data))
         head = ACTION_MARKER + " " + name
         tail = "  " + outcome
-        reason_part = ""
-        shortened = False
-        if reason and data.get("outcome") in (ACTION_FAILED, ACTION_NOT_COMPLETED):
-            shown_reason = shorten(reason, max(8, width // 3))
-            shortened = shown_reason != reason
-            reason_part = "  " + shown_reason
-        room = self.action_row_room(width, head, tail, reason_part)
-        if target:
-            shortened = shortened or shorten(target, room) != target
-        return shortened
+        room = self.action_row_room(width, head, tail)
+        if target and shorten(target, room) != target:
+            return True
+        attribution = self.action_attribution_text(data)
+        if not attribution:
+            return False
+        return shorten(attribution, self.action_attribution_room(width)) != attribution
 
     @staticmethod
-    def action_row_room(
-        width: int, head: str, tail: str, reason_part: str = ""
-    ) -> int:
+    def action_row_room(width: int, head: str, tail: str) -> int:
         """The cells an action row gives its target, keeping one cell free.
 
         An entry's own row is one row of the main area: the target is cut to
-        what is left beside the action, the reason and the state word, and one
-        cell stays free at the end so the row never fills the display and is
-        never laid out again as a wrapped row.
+        what is left beside the action and the state word, and one cell stays
+        free at the end so the row never fills the display and is never laid
+        out again as a wrapped row.
         """
-        room = (
-            width
-            - cell_width(head)
-            - cell_width(tail)
-            - cell_width(reason_part)
-            - 2
-        )
+        room = width - cell_width(head) - cell_width(tail) - 2
         return max(1, room)
+
+    @staticmethod
+    def action_attribution_room(width: int) -> int:
+        """The cells an attribution row has, keeping one cell free."""
+        return max(1, width - cell_width("    ") - 1)
 
     def details_item(
         self, width: int = 80, height: Optional[int] = None
@@ -1475,6 +1468,7 @@ class Composition:
                     retry_of=str(data.get("retry_of") or ""),
                     progress=str(data.get("progress") or ""),
                     project=str(data.get("project") or ""),
+                    result=str(data.get("result") or ""),
                 )
             )
         for data in item.data.get("proposals") or []:
@@ -1505,32 +1499,29 @@ class Composition:
             "action_unknown", "?"
         )
         target = row_text(data.get("target") or "")
-        reason = row_text(data.get("reason") or "")
         outcome = row_text(self.action_outcome(data))
         head = ACTION_MARKER + " " + name
         tail = "  " + outcome
-        reason_part = ""
-        if reason and data.get("outcome") in (ACTION_FAILED, ACTION_NOT_COMPLETED):
-            # A failed action states why before its outcome, so the outcome
-            # stays the last word of the row and the compact shape holds.
-            reason_part = "  " + shorten(reason, max(8, width // 3))
-        room = self.action_row_room(width, head, tail, reason_part)
+        room = self.action_row_room(width, head, tail)
         # The target is shortened to what fits beside the action name and the
-        # state word, so the entry stays one row with its state word last.
+        # state word, so the entry stays one row with its state word last and
+        # nothing else after it.
         shown = shorten(target, room) if target else ""
-        row = head + (" " + shown if shown else "") + reason_part + tail
+        row = head + (" " + shown if shown else "") + tail
         lines = word_rows(row, width)
         lines.extend(self.action_attribution_lines(data, width))
         return lines
 
-    def action_attribution_lines(
-        self, data: Dict[str, Any], width: int
-    ) -> List[str]:
-        """What the work reported about one action, as rows under its entry.
+    def action_attribution_text(self, data: Dict[str, Any]) -> str:
+        """What the work reported about one action, as one row of text."""
+        return row_text(" · ".join(self.action_attribution_parts(data)))
 
-        The attribution stays under the entry's own row so the entry itself
-        keeps the one shape every action has: its name, its target and its
-        outcome. A surface that shows no colour reads the same rows.
+    def action_attribution_parts(self, data: Dict[str, Any]) -> List[str]:
+        """What the work reported about one action, in the order it is read.
+
+        The result the action gave, or the reason it failed or never
+        completed, is part of the attribution beside the role and stage that
+        reported it, never squeezed into the row naming the action.
         """
         parts: List[str] = []
         project = str(data.get("project") or "")
@@ -1541,6 +1532,7 @@ class Composition:
         retry_of = str(data.get("retry_of") or "")
         progress = str(data.get("progress") or "")
         result = str(data.get("result") or "")
+        reason = str(data.get("reason") or "")
         outcome = data.get("outcome")
         if project:
             parts.append("[" + project + "]")
@@ -1548,8 +1540,12 @@ class Composition:
             parts.append(actor)
         if stage:
             parts.append(self.labels.get("action_stage", "stage %s") % stage)
-        if result and outcome not in (ACTION_FAILED, ACTION_NOT_COMPLETED):
-            parts.append(result)
+        if outcome in (ACTION_FAILED, ACTION_NOT_COMPLETED):
+            carried = reason or result
+        else:
+            carried = result
+        if carried:
+            parts.append(carried)
         if progress and outcome == ACTION_STARTED:
             parts.append(progress)
         if retry_of:
@@ -1558,14 +1554,25 @@ class Composition:
             parts.append(self.labels.get("action_release", "release %s") % release)
         if task:
             parts.append(self.labels.get("action_task", "task %s") % task)
-        if not parts:
+        return parts
+
+    def action_attribution_lines(
+        self, data: Dict[str, Any], width: int
+    ) -> List[str]:
+        """What the work reported about one action, as rows under its entry.
+
+        The attribution stays under the entry's own row so the entry itself
+        keeps the one shape every action has: its name, its target and its
+        outcome. A surface that shows no colour reads the same rows.
+        """
+        attribution = self.action_attribution_text(data)
+        if not attribution:
             return []
-        indent = "    "
-        room = max(1, width - cell_width(indent) - 1)
         # The attribution keeps one row, the result it carries kept before the
         # details a reader can look up elsewhere, so an entry takes no more of
         # the main area than its own row and the line under it.
-        return [indent + shorten(row_text(" · ".join(parts)), room)]
+        room = self.action_attribution_room(width)
+        return ["    " + shorten(attribution, room)]
 
     def action_detail_lines(
         self,
@@ -1581,11 +1588,13 @@ class Composition:
         retry_of: str = "",
         progress: str = "",
         project: str = "",
+        result: str = "",
     ) -> List[str]:
         """One action entry with its whole target, result and attribution."""
         name = row_text(name)
         target = row_text(target)
         reason = row_text(reason)
+        result = row_text(result)
         outcome = row_text(outcome)
         head = ACTION_MARKER + " " + name + "  " + outcome
         lines = word_rows(head, width)
@@ -1611,6 +1620,8 @@ class Composition:
             lines.extend(self.field_lines("action_target", target, width))
         if reason:
             lines.extend(self.field_lines("result", reason, width))
+        if result and result != reason:
+            lines.extend(self.field_lines("result", result, width))
         return lines
 
     def field_lines(self, key: str, value: str, width: int) -> List[str]:

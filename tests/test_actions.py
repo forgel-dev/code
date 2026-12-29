@@ -137,12 +137,18 @@ class EntryTest(unittest.TestCase):
         )
         items = [item for item in comp.blocks[-1].items if item.kind == screen.ACTION]
         self.assertEqual(len(items), 1)
-        lines = [line for line in comp.conversation(80) if "src/app.py" in line]
+        conversation = comp.conversation(80)
+        lines = [line for line in conversation if "src/app.py" in line]
         self.assertEqual(len(lines), 1)
         self.assertIn("read_file", lines[0])
-        self.assertIn("failed", lines[0])
-        self.assertIn("no such file", lines[0])
-        self.assertNotIn("running", "\n".join(comp.conversation(80)))
+        self.assertTrue(lines[0].rstrip().endswith("failed"), lines[0])
+        self.assertNotIn("no such file", lines[0])
+        beneath = conversation[conversation.index(lines[0]) + 1:]
+        beneath = [line for line in beneath if line.startswith("    ")]
+        self.assertTrue(
+            any("no such file" in line for line in beneath), conversation
+        )
+        self.assertNotIn("running", "\n".join(conversation))
 
     def test_a_request_without_actions_shows_no_entry(self) -> None:
         comp = composition()
@@ -492,9 +498,12 @@ class LiveActionTest(StreamCase):
         self.assertLess(drawn.index("second.py"), drawn.index("the whole suite"))
         for target in ("first.py", "second.py", "the whole suite"):
             self.assertEqual(drawn.count(target), 1, drawn)
-        failed = [line for line in drawn.split("\n") if "second.py" in line][0]
-        self.assertIn("failed", failed)
-        self.assertIn("permission denied", failed)
+        rows = drawn.split("\n")
+        failed_index = [index for index, row in enumerate(rows) if "second.py" in row][0]
+        failed = rows[failed_index]
+        self.assertTrue(failed.rstrip().endswith("failed"), failed)
+        self.assertNotIn("permission denied", failed)
+        self.assertIn("permission denied", rows[failed_index + 1])
 
     def test_a_failed_action_leaves_the_session_usable(self) -> None:
         self.script(
