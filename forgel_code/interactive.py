@@ -4552,11 +4552,19 @@ def feed_progress_task(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     if identifier is not None and not entry.get("id"):
         entry["id"] = str(identifier).strip()
     status = None
-    for name in ("status", "state", "phase"):
-        value = payload.get(name)
+    if work == "task":
+        # A task progress report carries the task's new status in its stage
+        # field and the concrete stage it passes through in task_stage; the
+        # other state fields beside it do not name the status it entered.
+        value = payload.get("stage")
         if isinstance(value, str) and value.strip():
             status = value.strip()
-            break
+    if status is None:
+        for name in ("status", "state", "phase"):
+            value = payload.get(name)
+            if isinstance(value, str) and value.strip():
+                status = value.strip()
+                break
     if status is None and not entry.get("state") and not entry.get("status"):
         value = payload.get("stage")
         if isinstance(value, str) and value.strip():
@@ -4566,7 +4574,11 @@ def feed_progress_task(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     stage = payload.get(TASK_STAGE_FIELD)
     if isinstance(stage, str) and stage.strip():
         entry[TASK_STAGE_FIELD] = stage.strip()
-    elif isinstance(payload.get("stage"), str) and payload["stage"].strip():
+    elif (
+        work != "task"
+        and isinstance(payload.get("stage"), str)
+        and payload["stage"].strip()
+    ):
         entry["stage"] = payload["stage"].strip()
     title = payload.get("title")
     if title is None:
@@ -4581,10 +4593,19 @@ def feed_progress_task(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 def feed_event_tasks(
     current: Sequence[Dict[str, Any]], payload: Dict[str, Any]
 ) -> List[Dict[str, Any]]:
-    """The tasks an event leaves a project with, from what it names."""
+    """The tasks an event leaves a project with, from what it names.
+
+    A progress report may carry the release's task counts under the same
+    ``tasks`` field a snapshot lists its tasks in; a count is not a task list,
+    so it never replaces the tasks the project already has.
+    """
     if "tasks" in payload:
         value = payload.get("tasks")
-        return task_entries({"tasks": value}) if value is not None else []
+        if value is None:
+            return []
+        listed = task_entries({"tasks": value})
+        if listed or isinstance(value, list):
+            return listed
     event = str(payload.get("event") or "").strip().lower()
     if event in ACTIVITY_EVENT_KINDS or event in stream.ACTION_KINDS:
         # An action's state belongs to the action, not to a task.
@@ -4729,6 +4750,11 @@ class InteractiveSession:
         self.stream_action_ids: set = set()
         self.stream_action_items: Dict[str, Item] = {}
         self.stream_action_keys: Dict[tuple, Item] = {}
+        # The actions each source reported in order, so a request action and
+        # the live work feed's report of the same action — each with its own
+        # identifier — are paired and shown once.
+        self.stream_action_list: Dict[tuple, List[Item]] = {}
+        self.feed_action_list: Dict[tuple, List[Item]] = {}
         # Whether the release row of the work state follows the release stage,
         # and the value it states before the stage is named on it.
         self.release_row_stage_driven = False
@@ -6860,6 +6886,7 @@ class InteractiveSession:
         release: str = "",
         project_label: str = "",
         from_event: bool = False,
+        silent: bool = False,
     ) -> List[str]:
         """The entries for the task states that changed since the last read.
 
@@ -6898,7 +6925,7 @@ class InteractiveSession:
         for key, value in (previous or {}).items():
             known[key] = value
         self.activity_tasks[scope] = current
-        if previous is None and (not from_event or not known):
+        if silent or (previous is None and (not from_event or not known)):
             for key in order:
                 history[key] = current[key]
             return []
@@ -6910,7 +6937,7 @@ class InteractiveSession:
             if before is None:
                 if not from_event:
                     continue
-                entered = now.get("stage") or now["shown"] or now["state"]
+                entered = now["shown"] or now["state"] or now.get("stage")
                 if not entered:
                     continue
                 base = _message("activity_task_state", self.lang) % (
@@ -6949,6 +6976,7 @@ class InteractiveSession:
         scope: str,
         release: str = "",
         project_label: str = "",
+        silent: bool = False,
     ) -> Optional[str]:
         """The entry for a release stage that changed since the last read.
 
@@ -6958,7 +6986,7 @@ class InteractiveSession:
         is not a stage the client may invent, so no entry is written for it;
         the section still follows the engine's report.
         """
-        if scope not in self.activity_stages:
+        if silent or scope not in self.activity_stages:
             self.activity_stages[scope] = stage
             return None
         if self.activity_stages[scope] == stage:
@@ -7317,6 +7345,16 @@ class InteractiveSession:
                 key = ""
         if self.project and key and not self.in_project_scope(key):
             return False
+        if (
+            self.project
+            and key
+            and key not in self.feed_projects
+            and self.project in self.feed_projects
+            and self.in_project_scope(key)
+        ):
+            # A report naming the project by another of its names still
+            # belongs to the state the session follows for it.
+            key = self.project
         label = self.project_label(key, feed_project_name(payload, ""))
         if feed_activity_event(payload, event):
             if event == "idle":
@@ -7474,6 +7512,47 @@ class InteractiveSession:
                 return False
         return True
 
+    @staticmethod
+    def names_action(data: Dict[str, Any]) -> bool:
+        """Whether a report names its action or its target on its own.
+
+        A report that carries only an identifier, or repeats that identifier
+        as its name, is a later state of the action that identifier names.
+        """
+        identifier = str(data.get("id") or "").strip()
+        name = str(data.get("name") or "").strip()
+        target = str(data.get("target") or "").strip()
+        return bool(target) or bool(name and name != identifier)
+
+    def pair_action(
+        self, items: Sequence[Item], data: Dict[str, Any]
+    ) -> Optional[Item]:
+        """Take the oldest unpaired action of another source for this report.
+
+        The two sources report one action each in its own report, in the order
+        the action happened; the first report of a further action on the same
+        target pairs with the next unpaired report instead of the settled one.
+        """
+        started = data.get("outcome") == ACTION_STARTED
+        final_states = (ACTION_DONE, ACTION_FAILED, ACTION_NOT_COMPLETED)
+        for item in list(items):
+            if item.kind != ACTION or not self.same_action(item.data, data):
+                continue
+            if started and str(item.data.get("outcome") or "") in final_states:
+                continue
+            if item in items:
+                items.remove(item)
+            return item
+        return None
+
+    @staticmethod
+    def remember_action(
+        groups: Dict[tuple, List[Item]], key: tuple, item: Item
+    ) -> None:
+        group = groups.setdefault(key, [])
+        if item not in group:
+            group.append(item)
+
     def _add_new_feed_action_item(self, data: Dict[str, Any]) -> Item:
         data = mask_action_data(data)
         if self.composition.live() is not None:
@@ -7508,12 +7587,24 @@ class InteractiveSession:
                 continue
             if isinstance(value, str):
                 value = redact(value)
+            if (
+                field == "name"
+                and str(value).strip() == str(data.get("id") or "").strip()
+                and str(data.get("id") or "").strip()
+            ):
+                # An identifier repeated as a name names no action of its own.
+                continue
             if item.data.get(field) != value:
                 item.data[field] = value
                 changed = True
         if data.get("outcome") and item.data.get("outcome") != data["outcome"]:
-            item.data["outcome"] = data["outcome"]
-            changed = True
+            if not (
+                item.data.get("outcome") in final_states
+                and data["outcome"] == ACTION_STARTED
+            ):
+                # A settled entry is never reopened by a stale running report.
+                item.data["outcome"] = data["outcome"]
+                changed = True
         if data.get("outcome") in final_states and item.data.get("progress"):
             item.data["progress"] = ""
             changed = True
@@ -7535,35 +7626,46 @@ class InteractiveSession:
         identifier = str(data.get("id") or "")
         scope = self.project or str(data.get("project") or "")
         key = self.action_key(data, scope)
-        if identifier and identifier in self.stream_action_ids:
-            item = self.stream_action_items.get(identifier)
-            if item is not None:
-                return self.merge_action_item(item, data)
-            return False
-        stream_item = self.stream_action_keys.get(key)
-        if stream_item is not None:
-            return self.merge_action_item(stream_item, data)
         retry_ref = str(data.get("retry_of") or "")
-        item = self.feed_action_items.get(identifier) if identifier else None
-        explicit = bool(str(data.get("target") or "").strip()) or (
-            str(data.get("name") or "").strip() not in ("", identifier)
-        )
-        if item is not None and explicit and not self.same_action(item.data, data):
-            # A reused identifier naming another action is that action's entry.
-            item = None
+        item = None
+        if identifier:
+            candidate = self.feed_action_items.get(identifier)
+            if candidate is None:
+                candidate = self.stream_action_items.get(identifier)
+            if candidate is not None and candidate.kind == ACTION:
+                if not self.names_action(data) or self.same_action(
+                    candidate.data, data
+                ):
+                    item = candidate
+            elif identifier in self.stream_action_ids:
+                return False
+        if item is None and not retry_ref:
+            item = self.pair_action(self.stream_action_list.get(key, []), data)
         if item is None and not retry_ref:
             matched = self.feed_action_by_key.get(key)
-            if matched is not None:
+            if matched is not None and self.same_action(matched.data, data):
                 held = str(matched.data.get("id") or "")
                 if not identifier or not held or held == identifier:
                     item = matched
+        final_states = (ACTION_DONE, ACTION_FAILED, ACTION_NOT_COMPLETED)
+        if (
+            item is None
+            and not retry_ref
+            and data.get("outcome") == ACTION_STARTED
+        ):
+            settled = self.feed_action_by_key.get(key)
+            if (
+                settled is not None
+                and settled.kind == ACTION
+                and self.same_action(settled.data, data)
+                and settled.data.get("outcome") in final_states
+            ):
+                # A running report that repeats an action already settled is
+                # a stale repeat, never a new entry.
+                return False
         if item is not None:
             previous_outcome = str(item.data.get("outcome") or "")
-            final_states = (ACTION_DONE, ACTION_FAILED, ACTION_NOT_COMPLETED)
-            retried = bool(retry_ref) or (
-                previous_outcome in final_states
-                and data.get("outcome") == ACTION_STARTED
-            )
+            retried = bool(retry_ref)
             if retried:
                 reference = self.retry_reference(retry_ref, item, identifier)
                 fresh = dict(data)
@@ -7578,6 +7680,9 @@ class InteractiveSession:
                 self.feed_action_by_key[key] = retry_item
                 return True
             changed = self.merge_action_item(item, data)
+            if identifier:
+                self.feed_action_items.setdefault(identifier, item)
+            self.feed_action_by_key[key] = item
             if data.get("outcome") in final_states:
                 self.keep()
             return changed
@@ -7604,6 +7709,8 @@ class InteractiveSession:
         item = self._add_new_feed_action_item(data)
         self.feed_action_items[identifier] = item
         self.feed_action_by_key[key] = item
+        if data.get("name") or data.get("target"):
+            self.remember_action(self.feed_action_list, key, item)
         return True
 
     def add_feed_proposal(
@@ -7642,6 +7749,12 @@ class InteractiveSession:
             action["project_key"] = key
             if self.add_feed_action(action):
                 changed = True
+            if self.indicator_on and action.get("outcome") == ACTION_STARTED:
+                # The work reported beside the request names the action under
+                # way, so the in-flight indicator follows that action too.
+                shown = indicator_action_text(action)
+                if shown:
+                    self.update_indicator(shown)
         fallback = str(action.get("target") or "") if action else ""
         change = feed_change_data(payload, event, fallback)
         if change is not None and self.add_feed_proposal(change, key, label):
@@ -7928,8 +8041,8 @@ class InteractiveSession:
             if snapshot:
                 # A snapshot is the state the session joins, never a replayed
                 # transition: it sets the baseline and the display.
-                self.observe_tasks(tasks, self.project, release)
-                self.observe_stage(stage, self.project, release)
+                self.observe_tasks(tasks, self.project, release, silent=True)
+                self.observe_stage(stage, self.project, release, silent=True)
             else:
                 activity = self.observe_tasks(
                     tasks, self.project, release, from_event=True
@@ -7978,8 +8091,8 @@ class InteractiveSession:
                 key, str(state.get("name") or state.get("label") or key)
             )
             if snapshot:
-                self.observe_tasks(tasks, key, release, label)
-                self.observe_stage(stage, key, release, label)
+                self.observe_tasks(tasks, key, release, label, silent=True)
+                self.observe_stage(stage, key, release, label, silent=True)
             else:
                 activity = self.observe_tasks(
                     tasks, key, release, label, from_event=True
@@ -8533,6 +8646,8 @@ class InteractiveSession:
         self.stream_action_ids = set()
         self.stream_action_items = {}
         self.stream_action_keys = {}
+        self.stream_action_list = {}
+        self.feed_action_list = {}
         self.running_task = None
         self.work_outcome = None
         earlier = list(self.composition.blocks)
@@ -8587,6 +8702,13 @@ class InteractiveSession:
             self.drain_work_feed()
         self.drain_work_feed()
         runner.join()
+        result = self.result
+        if (
+            result is not None
+            and not result.failed()
+            and not result.interrupted
+        ):
+            self.wait_for_stream_actions()
         return self.result
 
     def message_shown(self, event: stream.Event) -> bool:
@@ -8665,24 +8787,36 @@ class InteractiveSession:
             if item is None and not retry_ref:
                 matched = self.stream_action_keys.get(key)
                 if matched is not None and matched.kind == ACTION:
-                    held = str(matched.data.get("id") or "")
-                    if not identifier or not held:
-                        # A report that names no identifier, or one whose entry
-                        # was opened without one, is the same action.
-                        item = matched
+                    if self.same_action(matched.data, data):
+                        held = str(matched.data.get("id") or "")
+                        if not identifier or not held or held == identifier:
+                            item = matched
+            if item is None and not retry_ref:
+                item = self.pair_action(self.feed_action_list.get(key, []), data)
+            created = False
             if item is not None and item.kind == ACTION:
                 # The same action reported again settles that one entry; a new
                 # action, even on the same target, opens its own entry.
                 self.merge_action_item(item, data)
                 if identifier and not item.data.get("id"):
                     item.data["id"] = identifier
-            else:
+            elif data.get("name") or data.get("target") or retry_ref:
                 item = self.composition.report_action(data)
+                created = True
+            else:
+                # An update naming only an identifier of an action the session
+                # never showed names no action to show.
+                if identifier:
+                    self.stream_action_ids.add(identifier)
+                self.paint()
+                return
             if identifier:
                 self.stream_action_ids.add(identifier)
                 self.stream_action_items[identifier] = item
             if data.get("name") or data.get("target"):
                 self.stream_action_keys[key] = item
+            if created and (data.get("name") or data.get("target")):
+                self.remember_action(self.stream_action_list, key, item)
             action = indicator_action_text(data)
             if action:
                 self.update_indicator(action)
@@ -8706,6 +8840,38 @@ class InteractiveSession:
                 data[field] = redact(str(data[field]))
         return data
 
+    def pending_stream_actions(self) -> List[Item]:
+        """The actions the request reported that have no final state yet."""
+        seen: set = set()
+        pending: List[Item] = []
+        for item in list(self.stream_action_items.values()):
+            if id(item) in seen:
+                continue
+            seen.add(id(item))
+            if item.kind == ACTION and item.data.get("outcome") == ACTION_STARTED:
+                pending.append(item)
+        return pending
+
+    def wait_for_stream_actions(self, timeout: float = 1.0) -> None:
+        """Give the live work feed a moment to settle the request's actions.
+
+        The engine's live follower may report the outcome of an action a
+        moment after the request's own stream ended; the action is not ended
+        until that report or the wait runs out, so the settled entry reaches
+        the screen as it settles and not after the answer has ended.
+        """
+        deadline = time.monotonic() + max(0.0, timeout)
+        while (
+            not self.stopped
+            and self.pending_stream_actions()
+            and time.monotonic() < deadline
+        ):
+            self.drain_work_feed()
+            if not self.pending_stream_actions():
+                break
+            time.sleep(0.05)
+        self.drain_work_feed()
+
     def finish_actions(self) -> None:
         """Mark the actions the request never finished, and say what happened.
 
@@ -8715,7 +8881,9 @@ class InteractiveSession:
         Actions the live feed reported keep their own outcome: they belong to
         the work reported beside the request, not to the request itself.
         """
-        feed_items = list(self.feed_action_items.values())
+        feed_items = list(self.feed_action_items.values()) + list(
+            self.feed_action_by_key.values()
+        )
         if self.composition.abandon_actions(feed_items):
             self.notice(_message("actions_unfinished", self.lang), masked=False)
 
@@ -8777,6 +8945,8 @@ class InteractiveSession:
         self.stream_action_ids = set()
         self.stream_action_items = {}
         self.stream_action_keys = {}
+        self.stream_action_list = {}
+        self.feed_action_list = {}
         self.release_row_stage_driven = False
         self.running_task = None
         self.work_outcome = None
@@ -8824,6 +8994,8 @@ class InteractiveSession:
         self.stream_action_ids = set()
         self.stream_action_items = {}
         self.stream_action_keys = {}
+        self.stream_action_list = {}
+        self.feed_action_list = {}
         self.release_row_stage_driven = False
         self.running_task = None
         self.work_outcome = None
@@ -9059,6 +9231,8 @@ class InteractiveSession:
         self.stream_action_ids = set()
         self.stream_action_items = {}
         self.stream_action_keys = {}
+        self.stream_action_list = {}
+        self.feed_action_list = {}
         self.forget_proposal()
         # A question still waiting for the owner keeps its place while the next
         # request starts: the owner may be answering it as that request is sent,

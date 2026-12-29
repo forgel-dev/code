@@ -16,6 +16,7 @@ import json
 import os
 import re
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -3077,6 +3078,444 @@ class OpeningScreenTopTest(unittest.TestCase):
         raw = out.getvalue()
         for region in ("project", "tasks", "work", "input"):
             self.assertIn("\x1b[%sm" % screen.REGION_CODES[region], raw, region)
+
+
+class TaskProgressShapeTest(FeedCase):
+    def test_task_progress_counts_and_stage_show_the_task_transition(self) -> None:
+        state = {
+            "project": "acme",
+            "tasks": [
+                {"id": "t-1", "state": "running", "title": "the checks task"},
+                {"id": "t-2", "state": "queued", "title": "tern"},
+            ],
+            "release": {"version": "0.9.0", "state": "running", "stage": "audit"},
+        }
+        session = self.start(state, project="acme")
+        session.start_work_feed()
+        self.drain_until(
+            session,
+            lambda: any("in progress: t-1" in row for row in session.section),
+            "the opening snapshot never arrived",
+        )
+        self.daemon.push_event(
+            "progress",
+            project="acme",
+            work="task",
+            id="t-2",
+            task="t-2",
+            title="tern",
+            stage="done",
+            task_stage="implementing the change",
+            tasks={"finished": 1, "total": 4},
+        )
+        self.drain_until(
+            session,
+            lambda: "task t-2 tern: queued → done" in self.dialog(session),
+            "the task status change never appeared with the new status in stage",
+        )
+        # The count object under ``tasks`` never replaced the project's task
+        # list, so the two-line section keeps naming its work.
+        keys = [interactive.task_key(entry) for entry in session.work_entries]
+        self.assertIn("t-1", keys)
+        self.assertIn("t-2", keys)
+
+    def test_task_progress_with_old_status_and_new_stage_reads_stage(self) -> None:
+        state = {
+            "project": "acme",
+            "tasks": [
+                {"id": "t-1", "state": "running", "title": "the checks task"},
+                {"id": "t-2", "state": "running", "title": "tern"},
+            ],
+            "release": {"version": "0.9.0", "state": "running", "stage": "audit"},
+        }
+        session = self.start(state, project="acme")
+        session.start_work_feed()
+        self.drain_until(
+            session,
+            lambda: any("in progress: t-1" in row for row in session.section),
+            "the opening snapshot never arrived",
+        )
+        self.daemon.push_event(
+            "progress",
+            project="acme",
+            work="task",
+            id="t-2",
+            task="t-2",
+            title="tern",
+            status="running",
+            stage="done",
+            task_stage="implementing the change",
+        )
+        self.drain_until(
+            session,
+            lambda: "task t-2 tern: running → done" in self.dialog(session),
+            "the new status in stage never reached the task transition",
+        )
+
+
+class PairedActionTest(FeedCase):
+    @staticmethod
+    def feed(ident, action, state, detail="", target="app/notes.txt"):
+        return {
+            "id": ident,
+            "state": state,
+            "project": "acme",
+            "actor": "project agent",
+            "stage": "intake and control",
+            "action": action,
+            "target": target,
+            "detail": detail,
+            "work": "task",
+            "work_id": "t-1",
+        }
+
+    def test_request_start_and_feed_completion_settle_one_entry(self) -> None:
+        state = {
+            "project": "acme",
+            "tasks": [
+                {"id": "t-1", "state": "running", "title": "the checks task"}
+            ],
+            "release": {"version": "0.9.0", "state": "running", "stage": "audit"},
+        }
+        session = self.start(state, project="acme", drawn=True, size=(100, 34))
+        session.composition.add_answer(screen.LIVE)
+        session.on_event(
+            stream.Event(
+                stream.ACTION,
+                {
+                    "id": "say.1",
+                    "name": "read_file",
+                    "target": "app/notes.txt",
+                    "outcome": screen.ACTION_STARTED,
+                },
+            )
+        )
+        session.paint()
+        session.apply_feed_activity(
+            self.feed("a-1", "read_file", "running", "opening"),
+            "activity",
+            "acme",
+            "acme",
+        )
+        session.paint()
+        entries = [
+            entry
+            for entry in self.drawn_actions()
+            if "app/notes.txt" in entry
+        ]
+        self.assertEqual(len(entries), 1, self.drawn())
+        self.assertTrue(entries[0].splitlines()[0].endswith("running"))
+        # The completion arrives only on the live feed, under its own id.
+        session.apply_feed_activity(
+            self.feed("a-1", "read_file", "completed", "read 4 lines"),
+            "activity",
+            "acme",
+            "acme",
+        )
+        session.composition.finish(screen.DONE)
+        session.paint()
+        entries = [
+            entry
+            for entry in self.drawn_actions()
+            if "app/notes.txt" in entry
+        ]
+        self.assertEqual(len(entries), 1, self.drawn())
+        head = entries[0].splitlines()[0]
+        self.assertTrue(head.endswith("done"), head)
+        self.assertIn("read 4 lines", entries[0])
+        self.assertNotIn("not completed", self.drawn())
+
+    def test_feed_start_and_request_completion_settle_one_entry(self) -> None:
+        state = {
+            "project": "acme",
+            "tasks": [
+                {"id": "t-1", "state": "running", "title": "the checks task"}
+            ],
+            "release": {"version": "0.9.0", "state": "running", "stage": "audit"},
+        }
+        session = self.start(state, project="acme", drawn=True, size=(100, 34))
+        session.composition.add_answer(screen.LIVE)
+        session.apply_feed_activity(
+            self.feed("a-2", "search_files", "running", "searching"),
+            "activity",
+            "acme",
+            "acme",
+        )
+        session.on_event(
+            stream.Event(
+                stream.ACTION,
+                {
+                    "id": "say.2",
+                    "name": "search_files",
+                    "target": "app/notes.txt",
+                    "outcome": screen.ACTION_STARTED,
+                },
+            )
+        )
+        # A progress record naming only the action's identifier settles it.
+        event = stream.classify(
+            {
+                "kind": "progress",
+                "step": "say.2",
+                "state": "completed",
+                "detail": "found 2 files",
+            }
+        )
+        self.assertIsNotNone(event)
+        session.on_event(event)
+        session.composition.finish(screen.DONE)
+        session.paint()
+        entries = [
+            entry
+            for entry in self.drawn_actions()
+            if "app/notes.txt" in entry
+        ]
+        self.assertEqual(len(entries), 1, self.drawn())
+        head = entries[0].splitlines()[0]
+        self.assertTrue(head.endswith("done"), head)
+        self.assertIn("found 2 files", entries[0])
+
+
+class SettledDuringTextTest(FeedCase):
+    def test_a_settling_action_enters_the_journal_at_once_while_text_grows(
+        self,
+    ) -> None:
+        state = {
+            "project": "acme",
+            "tasks": [
+                {"id": "t-1", "state": "running", "title": "the checks task"}
+            ],
+            "release": {"version": "0.9.0", "state": "running", "stage": "audit"},
+        }
+        session = self.start(state, project="acme", drawn=True, size=(100, 34))
+        session.composition.add_answer(screen.LIVE)
+        session.composition.append_text("the answer starts here ")
+        session.on_event(
+            stream.Event(
+                stream.ACTION,
+                {
+                    "id": "say.5",
+                    "name": "edit",
+                    "target": "src/live.py",
+                    "outcome": screen.ACTION_STARTED,
+                },
+            )
+        )
+        session.composition.append_text("and keeps growing")
+        session.paint()
+        session.on_event(
+            stream.Event(
+                stream.ACTION,
+                {
+                    "id": "say.5",
+                    "outcome": screen.ACTION_DONE,
+                    "result": "edited 3 lines",
+                },
+            )
+        )
+        session.paint()
+        shown = self.drawn()
+        entries = [
+            entry for entry in self.drawn_actions() if "src/live.py" in entry
+        ]
+        self.assertEqual(len(entries), 1, shown)
+        self.assertTrue(entries[0].splitlines()[0].endswith("done"), shown)
+        self.assertIn("edited 3 lines", entries[0])
+        self.assertIn("the answer starts here", shown)
+        self.assertIn("and keeps growing", shown)
+        self.assertLess(
+            shown.index("and keeps growing"),
+            shown.index("src/live.py"),
+        )
+        self.assertEqual(session.composition.running_actions(), [], shown)
+        session.composition.append_text(" and then ends")
+        session.composition.finish(screen.DONE)
+        session.paint()
+        final = self.drawn()
+        self.assertEqual(final.count("src/live.py"), 1, final)
+        self.assertLess(
+            final.index("and keeps growing"),
+            final.index("src/live.py"),
+        )
+        self.assertLess(
+            final.index("src/live.py"),
+            final.index("and then ends"),
+        )
+
+    def test_a_stale_running_repeat_of_a_settled_action_adds_nothing(self) -> None:
+        state = {
+            "project": "acme",
+            "tasks": [
+                {"id": "t-1", "state": "running", "title": "the checks task"}
+            ],
+            "release": {"version": "0.9.0", "state": "running", "stage": "audit"},
+        }
+        session = self.start(state, project="acme", drawn=True, size=(100, 34))
+        session.start_work_feed()
+        self.drain_until(
+            session,
+            lambda: any("in progress: t-1" in row for row in session.section),
+            "the opening snapshot never arrived",
+        )
+        shared = {
+            "project": "acme",
+            "actor": "project agent",
+            "stage": "intake and control",
+            "action": "read_file",
+            "target": "app/notes.txt",
+            "work": "task",
+            "work_id": "t-1",
+        }
+        self.daemon.push_event("activity", id="a-1", state="running", **shared)
+        self.daemon.push_event(
+            "activity", id="a-1", state="completed", detail="read 2 lines", **shared
+        )
+        self.drain_until(
+            session,
+            lambda: any(
+                "app/notes.txt" in entry
+                and entry.splitlines()[0].endswith("done")
+                for entry in self.drawn_actions()
+            ),
+            "the action never settled",
+        )
+        before = self.drawn()
+        # A stale running report of the settled action under another identifier
+        # changes nothing and opens no retry entry.
+        self.daemon.push_event(
+            "activity", id="a-1-late", state="running", **shared
+        )
+        for _ in range(20):
+            session.drain_work_feed()
+            time.sleep(0.02)
+        self.assertEqual(self.drawn(), before)
+        self.assertEqual(len(self.drawn_actions()), 1, self.drawn())
+        self.assertNotIn("retry of", self.drawn())
+
+
+class LateFeedCompletionTest(FeedCase):
+    def test_a_feed_completion_after_the_result_settles_its_action_once(self):
+        holder: dict = {}
+
+        def handler(request):
+            name = request.name
+            if name == "project-for":
+                request.result(
+                    {"ok": True, "project": {"id": "acme", "name": "acme"}}
+                )
+            elif name == "tasks":
+                request.result(
+                    {
+                        "ok": True,
+                        "tasks": [
+                            {
+                                "id": "t-1",
+                                "status": "running",
+                                "title": "the checks task",
+                                "stage": "coding",
+                            }
+                        ],
+                    }
+                )
+            elif name == "status":
+                request.result(
+                    {
+                        "ok": True,
+                        "release": {
+                            "version": "0.9.0",
+                            "title": "the release",
+                            "status": "running",
+                            "stage": "execution",
+                        },
+                    }
+                )
+            elif name == "projects":
+                request.result({"ok": True, "projects": [], "text": ""})
+            elif name == "session":
+                request.result({"ok": True, "project": "acme", "questions": []})
+            elif name == "say":
+                request.output(
+                    {
+                        "kind": "step",
+                        "event": "step",
+                        "step": "say.1",
+                        "actor": "project agent",
+                        "stage": "intake and control",
+                        "action": "read_file",
+                        "target": "app/notes.txt",
+                        "state": "started",
+                    }
+                )
+
+                def report_outcome() -> None:
+                    time.sleep(0.2)
+                    shared = {
+                        "id": "a-1",
+                        "project": "acme",
+                        "actor": "project agent",
+                        "stage": "intake and control",
+                        "action": "read_file",
+                        "target": "app/notes.txt",
+                        "work": "task",
+                        "work_id": "t-1",
+                    }
+                    holder["daemon"].push_event(
+                        "activity", state="running", detail="opening", **shared
+                    )
+                    holder["daemon"].push_event(
+                        "activity",
+                        state="completed",
+                        detail="read 5 lines",
+                        **shared,
+                    )
+
+                threading.Thread(target=report_outcome, daemon=True).start()
+                request.output(
+                    {"kind": "text", "text": "the answer", "project": "acme"}
+                )
+                request.result({"ok": True})
+            else:
+                request.result({"ok": True})
+            return True
+
+        self.daemon = start_daemon(
+            self, self.home / "engine-home", handler=handler
+        )
+        holder["daemon"] = self.daemon
+        os.environ.clear()
+        os.environ.update(self.previous)
+        os.environ.update(
+            {
+                "NO_COLOR": "1",
+                "FORGEL_HOME": str(self.daemon.home),
+                "FORGEL_CODE_HOME": str(self.home / "session"),
+                "FORGEL_CODE_NO_DAEMON": "1",
+            }
+        )
+        self.screen = Screen(100, 40)
+        session = interactive.InteractiveSession(
+            Engine("forgel"),
+            Session(self.home / "session" / "session.json"),
+            self.screen,
+            self.screen,
+            terminal=Terminal(self.screen, self.screen, size=(100, 40)),
+        )
+        self.addCleanup(close_session, session)
+        session.project = "acme"
+        session.origin = interactive.SELECTION
+        session.engine_version = "0.24.0"
+        session.submit("read the notes")
+        self.assertTrue(session.wait_for_idle(15.0), self.drawn())
+        time.sleep(0.15)
+        session.paint()
+        shown = self.drawn()
+        entries = [
+            entry for entry in self.drawn_actions() if "app/notes.txt" in entry
+        ]
+        self.assertEqual(len(entries), 1, shown)
+        self.assertTrue(entries[0].splitlines()[0].endswith("done"), shown)
+        self.assertIn("read 5 lines", entries[0])
+        self.assertNotIn("not completed", shown)
 
 
 if __name__ == "__main__":

@@ -438,7 +438,7 @@ action appears with what was done, what it acted on, the role or runtime that
 did it, the stage it belongs to, whether it is running, finished or failed, its
 result or the reason it failed, and the progress reported while it runs; the
 action, its target and its state stand on the entry's own row and that
-attribution follows on the rows beneath it. While an action runs its entry
+attribution follows on the row beneath it. While an action runs its entry
 stands in the main area reading as running with the latest progress reported
 for it, and each progress report changes that same entry instead of adding
 another; entries reported after it appear at once, in the order the work

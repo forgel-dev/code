@@ -605,6 +605,33 @@ def _event_of(payload: Dict[str, Any]) -> Optional[Event]:
         kind not in TEXT_KINDS and _first(payload, ACTION_NAME_FIELDS) is not None
     ):
         return _action_event(payload)
+    if (
+        kind not in TEXT_KINDS
+        and kind not in PROPOSAL_KINDS
+        and kind not in QUESTION_KINDS
+        and not any(field in payload for field in TEXT_FIELDS)
+        and "work" not in payload
+        and _first(payload, ACTION_ID_FIELDS) is not None
+        and any(
+            field in payload
+            for field in (
+                "state",
+                "status",
+                "phase",
+                "outcome",
+                "ok",
+                "result",
+                "detail",
+                "error",
+                "reason",
+                "progress",
+                "elapsed",
+            )
+        )
+    ):
+        # A progress record that settles or advances an action already named
+        # by its identifier is that action's later report.
+        return _action_event(payload)
     if kind in TEXT_KINDS or any(field in payload for field in TEXT_FIELDS):
         text = _first(payload, TEXT_FIELDS)
         if text is None:
