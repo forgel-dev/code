@@ -1739,7 +1739,7 @@ class Composition:
             lines.extend(drawn)
             if len(drawn) > diff_page_rows(height):
                 lines.extend(
-                    plain_lines(self.labels["proposal_all_shown"] % len(drawn), width)
+                    plain_lines(self.labels["proposal_all_shown"] % len(rows), width)
                 )
             return lines
         units = self.proposal_file_units(entry, width)

@@ -1683,10 +1683,10 @@ MESSAGES = {
         "es": "… %d línea(s) más sin mostrar (Ctrl+O las muestra)",
     },
     "proposal_all_shown": {
-        "en": "… all %d line(s) shown (Ctrl+O hides them again)",
-        "ru": "… показаны все строки: %d (Ctrl+O снова свернёт)",
-        "fr": "… toutes les %d ligne(s) sont affichées (Ctrl+O les replie)",
-        "es": "… se muestran las %d línea(s) (Ctrl+O las pliega)",
+        "en": "… all %d line(s) shown",
+        "ru": "… показаны все строки: %d",
+        "fr": "… toutes les %d ligne(s) sont affichées",
+        "es": "… se muestran las %d línea(s)",
     },
     "proposal_missing": {
         "en": "(this file's change cannot be shown: %s)",

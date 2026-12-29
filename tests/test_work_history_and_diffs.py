@@ -972,6 +972,19 @@ class DiffPageTest(unittest.TestCase):
         # Asking for the same turn again shows nothing twice.
         self.assertIsNone(comp.details_item())
 
+    def test_the_whole_diff_notice_counts_diff_lines_and_promises_nothing_more(
+        self,
+    ) -> None:
+        comp = self.composition()
+        rows = [["+", "long line %d " % index + "x" * 200] for index in range(3)]
+        entry = {"name": "big.py", "rows": rows}
+        whole = comp.proposal_file_lines(entry, 40, whole=True, height=10)
+        notice = [line for line in whole if "shown" in line]
+        self.assertEqual(len(notice), 1, whole)
+        # Three diff lines, however many display rows their wrapping takes.
+        self.assertIn("all 3 line(s) shown", notice[0])
+        self.assertNotIn("hide", notice[0])
+
     def test_a_grown_turn_never_shows_the_same_change_twice(self) -> None:
         comp = self.composition()
         rows = [["+", "line %d" % index] for index in range(80)]
@@ -1046,12 +1059,20 @@ class ReportedChangeTest(FeedCase):
         self.assertNotIn("+ added 79", compact)
         self.assertIn("not shown", compact)
         session.dispatch(Key("action-details"))
-        shown = "\n".join(session.composition.conversation(80, 24))
+        shown_lines = session.composition.conversation(80, 24)
+        shown = "\n".join(shown_lines)
         self.assertIn("+ added 79", shown)
+        # The entry states only what the owner can do: the whole diff is shown,
+        # counted in diff lines rather than wrapped display rows.
+        self.assertIn("all 80 line(s) shown", shown)
+        self.assertNotIn("hide", shown)
         self.assertEqual(
             [entry for entry in self.daemon.requests if entry["operation"] == "say"],
             [],
         )
+        # Asking again for the same change shows nothing twice.
+        session.dispatch(Key("action-details"))
+        self.assertEqual(session.composition.conversation(80, 24), shown_lines)
 
 
 class DrawnScreenTest(FeedCase):
