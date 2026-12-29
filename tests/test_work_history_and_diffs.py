@@ -351,6 +351,111 @@ class ConcreteActionTest(FeedCase):
             any("stage developer" in row for row in beneath), failed_entry
         )
 
+    def test_a_retry_whose_finish_repeats_retry_of_settles_once(self) -> None:
+        state = {
+            "project": "acme",
+            "tasks": [
+                {"id": "t-1", "state": "running", "title": "open the entry point"}
+            ],
+            "release": {"version": "0.9.0", "state": "running", "stage": "audit"},
+        }
+        session = self.start(state, project="acme", drawn=True, size=(110, 40))
+        session.start_work_feed()
+        self.drain_until(
+            session,
+            lambda: any("in progress: t-1" in row for row in session.section),
+            "the opening snapshot never arrived",
+        )
+        shared = {
+            "project": "acme",
+            "release": "0.9.0",
+            "task": "t-1",
+            "stage": "developer",
+            "work": "task",
+            "actor": "coder",
+            "action": "edit",
+            "target": "src/app.py",
+        }
+        self.daemon.push_event("activity", id="a-1", state="running", **shared)
+        self.drain_until(
+            session,
+            lambda: any(
+                "src/app.py" in entry.splitlines()[0]
+                and entry.splitlines()[0].endswith("running")
+                for entry in self.drawn_actions()
+            ),
+            "the first action never reached the drawn screen",
+        )
+        self.daemon.push_event(
+            "activity",
+            id="a-1",
+            state="failed",
+            detail="the file is locked",
+            **shared,
+        )
+        self.drain_until(
+            session,
+            lambda: any(
+                "src/app.py" in entry.splitlines()[0]
+                and entry.splitlines()[0].endswith("failed")
+                for entry in self.drawn_actions()
+            ),
+            "the first action never failed",
+        )
+        # The engine reports a retry under its own identifier and keeps the
+        # identifier of the action it repeats on every report of that retry.
+        self.daemon.push_event(
+            "activity", id="a-2", state="running", retry_of="a-1", **shared
+        )
+        self.drain_until(
+            session,
+            lambda: any(
+                "retry of" in entry for entry in self.drawn_actions()
+            ),
+            "the retry never reached the drawn screen",
+        )
+        running = [
+            entry
+            for entry in self.drawn_actions()
+            if "retry of" in entry
+        ]
+        self.assertEqual(len(running), 1, self.drawn())
+        self.assertIn("retry of edit src/app.py", running[0])
+        self.assertNotIn("a-1", running[0])
+        self.assertTrue(running[0].splitlines()[0].endswith("running"), running[0])
+        # The retry's own finish carries retry_of again; it settles the one
+        # entry the retry already has instead of opening a second one.
+        self.daemon.push_event(
+            "activity",
+            id="a-2",
+            state="completed",
+            result="the edit landed",
+            retry_of="a-1",
+            **shared,
+        )
+        self.drain_until(
+            session,
+            lambda: any(
+                "retry of" in entry
+                and entry.splitlines()[0].endswith("done")
+                for entry in self.drawn_actions()
+            ),
+            "the retry never settled on the drawn screen",
+        )
+        entries = [
+            entry for entry in self.drawn_actions() if "src/app.py" in entry
+        ]
+        self.assertEqual(len(entries), 2, self.drawn())
+        self.assertTrue(entries[0].splitlines()[0].endswith("failed"), entries[0])
+        retried = entries[1]
+        self.assertTrue(retried.splitlines()[0].endswith("done"), retried)
+        self.assertIn("retry of edit src/app.py", retried)
+        self.assertIn("the edit landed", retried)
+        self.assertNotIn("a-1", retried)
+        self.assertNotIn("a-2", retried)
+        self.assertNotIn("running", retried)
+        self.assertNotIn("not completed", "\n".join(entries))
+
     def test_quiet_reports_add_nothing_and_project_scope_holds(self) -> None:
         state = {
             "project": "acme",

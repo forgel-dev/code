@@ -7765,7 +7765,17 @@ class InteractiveSession:
                 if not self.names_action(data) or self.same_action(
                     candidate.data, data
                 ):
-                    item = candidate
+                    if (
+                        retry_ref
+                        and not candidate.data.get("retry_of")
+                        and str(candidate.data.get("id") or "") == retry_ref
+                    ):
+                        # A retry is its own entry, never a rewrite of the
+                        # action it repeats; a later report of the retry itself
+                        # settles the entry the retry already has.
+                        item = None
+                    else:
+                        item = candidate
             elif identifier in self.stream_action_ids:
                 return False
         if item is None and not retry_ref:
@@ -7801,21 +7811,14 @@ class InteractiveSession:
                 # same name and target is a further action of its own.
                 return False
         if item is not None:
-            previous_outcome = str(item.data.get("outcome") or "")
-            retried = bool(retry_ref)
-            if retried:
+            if retry_ref:
+                # A later report of the retry itself keeps naming the action it
+                # repeats by what the owner saw, never by its identifier.
                 reference = self.retry_reference(retry_ref, item, identifier)
-                fresh = dict(data)
-                fresh["retry_of"] = reference
-                self.feed_sequence += 1
-                new_id = "%s#%d" % (identifier or "activity", self.feed_sequence)
-                fresh["id"] = new_id
-                retry_item = self._add_new_feed_action_item(fresh)
-                self.feed_action_items[new_id] = retry_item
-                if identifier:
-                    self.feed_action_items[identifier] = retry_item
-                self.feed_action_by_key[key] = retry_item
-                return True
+                if reference:
+                    data["retry_of"] = reference
+                else:
+                    data.pop("retry_of", None)
             changed = self.merge_action_item(item, data)
             if identifier:
                 self.feed_action_items.setdefault(identifier, item)
