@@ -22,7 +22,17 @@ import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
-from .screen import DONE, FAILED, INTERRUPTED, LIVE, Block, Item
+from .screen import (
+    ACTION,
+    ACTION_NOT_COMPLETED,
+    ACTION_STARTED,
+    DONE,
+    FAILED,
+    INTERRUPTED,
+    LIVE,
+    Block,
+    Item,
+)
 
 # The roles a kept line carries. ``PLACE`` is the header naming the working
 # place the file belongs to; the other two are the turns of the dialogue.
@@ -143,6 +153,15 @@ class Transcript:
             kind = entry.get("kind")
             data = entry.get("data")
             if isinstance(kind, str) and isinstance(data, dict):
+                if (
+                    kind == ACTION
+                    and data.get("outcome") == ACTION_STARTED
+                ):
+                    # The work that reported the action ended with the session
+                    # it was kept in; a kept action that never reported its
+                    # outcome is shown as not completed, never as running.
+                    data = dict(data)
+                    data["outcome"] = ACTION_NOT_COMPLETED
                 items.append(Item(kind, data))
         state = record.get("state")
         return Block(AGENT, items=items, state=state if state in STATES else DONE)

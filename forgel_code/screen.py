@@ -252,6 +252,22 @@ def cell_width(text: str) -> int:
     return total
 
 
+# Control characters a drawn row never carries: a row is one line of the
+# screen, so a line break or an escape inside text shown on one row reads as a
+# space instead of moving the cursor or changing the screen.
+ROW_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def row_clean(text: Any) -> str:
+    """Text with every control character replaced by a space."""
+    return ROW_CONTROL.sub(" ", str(text or ""))
+
+
+def row_text(text: Any) -> str:
+    """One field of a row: one line, no control character, single spacing."""
+    return " ".join(ROW_CONTROL.sub(" ", str(text or "")).split())
+
+
 def cell_rows(line: str, width: int) -> List[Tuple[int, str]]:
     """Split one line into its rows, each with where it starts.
 
@@ -293,6 +309,7 @@ def word_rows(line: str, width: int) -> List[str]:
     recognises is never split across two rows; only a word longer than a whole
     row is cut at the row's width. Every row stays within ``width`` cells.
     """
+    line = row_clean(line)
     room = max(1, width)
     if cell_width(line) <= room:
         return [line]
@@ -382,6 +399,7 @@ def shorten(text: str, room: int) -> str:
     A compact entry keeps what it shows inside its own line; the text it did
     not show is kept whole in the entry, so shortening loses nothing.
     """
+    text = row_clean(text)
     if room <= 0:
         return ""
     if cell_width(text) <= room:
@@ -1233,10 +1251,12 @@ class Composition:
 
     def action_shortened(self, data: Dict[str, Any], width: int) -> bool:
         """Whether a compact action row cuts its target or its reason."""
-        name = str(data.get("name") or "") or self.labels.get("action_unknown", "?")
-        target = str(data.get("target") or "")
-        reason = str(data.get("reason") or "")
-        outcome = self.action_outcome(data)
+        name = row_text(data.get("name")) or self.labels.get(
+            "action_unknown", "?"
+        )
+        target = row_text(data.get("target") or "")
+        reason = row_text(data.get("reason") or "")
+        outcome = row_text(self.action_outcome(data))
         head = ACTION_MARKER + " " + name
         tail = "  " + outcome
         reason_part = ""
@@ -1405,10 +1425,12 @@ class Composition:
         of details.
         """
         data = item.data
-        name = str(data.get("name") or "") or self.labels.get("action_unknown", "?")
-        target = str(data.get("target") or "")
-        reason = str(data.get("reason") or "")
-        outcome = self.action_outcome(data)
+        name = row_text(data.get("name")) or self.labels.get(
+            "action_unknown", "?"
+        )
+        target = row_text(data.get("target") or "")
+        reason = row_text(data.get("reason") or "")
+        outcome = row_text(self.action_outcome(data))
         head = ACTION_MARKER + " " + name
         tail = "  " + outcome
         reason_part = ""
@@ -1467,7 +1489,7 @@ class Composition:
         # The attribution keeps one row, the result it carries kept before the
         # details a reader can look up elsewhere, so an entry takes no more of
         # the main area than its own row and the line under it.
-        return [indent + shorten(" · ".join(parts), room)]
+        return [indent + shorten(row_text(" · ".join(parts)), room)]
 
     def action_detail_lines(
         self,
@@ -1485,6 +1507,10 @@ class Composition:
         project: str = "",
     ) -> List[str]:
         """One action entry with its whole target, result and attribution."""
+        name = row_text(name)
+        target = row_text(target)
+        reason = row_text(reason)
+        outcome = row_text(outcome)
         head = ACTION_MARKER + " " + name + "  " + outcome
         lines = word_rows(head, width)
         extra: List[str] = []
@@ -2861,6 +2887,12 @@ class ScreenPainter:
         # state that lands as the session opens fills them without scrolling
         # the identity off the top of the screen.
         self.startup_tail = 0
+        # How many journal rows were written and how tall the live part stands,
+        # so once the content fills the window the live part stays anchored at
+        # its bottom instead of leaving blank rows under it when it gets
+        # shorter.
+        self.journal_rows = 0
+        self.live_rows = 0
 
     def _collect(self, text: str) -> None:
         self._staged.append(text)
@@ -3122,6 +3154,40 @@ class ScreenPainter:
         )
         return region, place, last
 
+    def _anchored_region(
+        self,
+        region: List[str],
+        place: Tuple[int, int],
+        last: int,
+        resized: bool,
+        height: int,
+        pending_rows: int,
+    ) -> Tuple[List[str], Tuple[int, int], int]:
+        """Keep the live part's bottom at the window's bottom once it is full.
+
+        A live part that gets shorter while the content already fills the
+        window would otherwise leave blank rows under it, so the input window
+        would no longer stand at the bottom and a scrolled view would show it
+        before the view reached the live part. The rows it gives up stay above
+        it, where the next journal rows take their place, so the bottom stays
+        where it was.
+        """
+        self.journal_rows += max(0, pending_rows)
+        if resized:
+            self.live_rows = len(region)
+            return region, place, last
+        if self.journal_rows + len(region) >= height:
+            # New journal rows take the rows the live part gave up, so the
+            # reserved rows above it shrink as those rows fill them.
+            target = max(len(region), self.live_rows - max(0, pending_rows))
+            pad = target - len(region)
+            if pad:
+                region = [""] * pad + list(region)
+                place = (place[0] + pad, place[1])
+                last += pad
+        self.live_rows = len(region)
+        return region, place, last
+
     def _paint_echo(
         self,
         composition: "Composition",
@@ -3138,6 +3204,9 @@ class ScreenPainter:
                 text, prompt, caret = input_state()
             region, place, last = self._build_region(
                 composition, width, height, text, prompt, caret
+            )
+            region, place, last = self._anchored_region(
+                region, place, last, self.size != (width, height), height, 0
             )
             if region == self.region and place == self.caret:
                 return
@@ -3189,6 +3258,7 @@ class ScreenPainter:
                 self.journal.paint(composition, height)
                 self.journal_revision = revision
             pending = preface + "".join(staged)
+            pending_rows = pending.count("\n")
             with self.paint_lock:
                 if input_state is not None:
                     text, prompt, caret = input_state()
@@ -3196,6 +3266,9 @@ class ScreenPainter:
                 self.size = (width, height)
                 region, place, last = self._build_region(
                     composition, width, height, text, prompt, caret
+                )
+                region, place, last = self._anchored_region(
+                    region, place, last, resized, height, pending_rows
                 )
                 if not self.started:
                     self.started = True

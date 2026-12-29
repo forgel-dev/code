@@ -3380,10 +3380,10 @@ class SettledDuringTextTest(FeedCase):
             "the action never settled",
         )
         before = self.drawn()
-        # A stale running report of the settled action under another identifier
-        # changes nothing and opens no retry entry.
+        # A stale running report of the same settled action changes nothing and
+        # opens no further entry.
         self.daemon.push_event(
-            "activity", id="a-1-late", state="running", **shared
+            "activity", id="a-1", state="running", **shared
         )
         for _ in range(20):
             session.drain_work_feed()
@@ -3391,6 +3391,58 @@ class SettledDuringTextTest(FeedCase):
         self.assertEqual(self.drawn(), before)
         self.assertEqual(len(self.drawn_actions()), 1, self.drawn())
         self.assertNotIn("retry of", self.drawn())
+
+    def test_a_further_action_with_a_new_identifier_opens_its_own_entry(self):
+        state = {
+            "project": "acme",
+            "tasks": [
+                {"id": "t-1", "state": "running", "title": "the checks task"}
+            ],
+            "release": {"version": "0.9.0", "state": "running", "stage": "audit"},
+        }
+        session = self.start(state, project="acme", drawn=True, size=(100, 34))
+        session.start_work_feed()
+        self.drain_until(
+            session,
+            lambda: any("in progress: t-1" in row for row in session.section),
+            "the opening snapshot never arrived",
+        )
+        shared = {
+            "project": "acme",
+            "actor": "project agent",
+            "stage": "intake and control",
+            "action": "answer the owner",
+            "target": "terminal e2e",
+            "work": "task",
+            "work_id": "t-1",
+        }
+        self.daemon.push_event("activity", id="a-1", state="running", **shared)
+        self.daemon.push_event("activity", id="a-1", state="completed", **shared)
+        self.drain_until(
+            session,
+            lambda: len(self.drawn_actions()) == 1,
+            "the first action never reached the drawn screen",
+        )
+        self.daemon.push_event("activity", id="a-2", state="running", **shared)
+        self.drain_until(
+            session,
+            lambda: any(
+                entry.splitlines()[0].endswith("running")
+                for entry in self.drawn_actions()
+            ),
+            "the further action never appeared as running",
+        )
+        self.daemon.push_event("activity", id="a-2", state="completed", **shared)
+        self.drain_until(
+            session,
+            lambda: len(self.drawn_actions()) == 2
+            and all(
+                entry.splitlines()[0].endswith("done")
+                for entry in self.drawn_actions()
+            ),
+            "the further action never settled as its own entry",
+        )
+        self.assertEqual(len(self.drawn_actions()), 2, self.drawn())
 
 
 class LateFeedCompletionTest(FeedCase):
@@ -3989,6 +4041,245 @@ class VisibleWorkScreenTest(FeedCase):
         self.assertIn(task_id, task_rows[0])
         self.assertIn("the checks task", task_rows[0])
         self.assertIn("running → done", task_rows[0])
+
+
+class MultiLineActionRowTest(FeedCase):
+    """An action whose work reports a multi-line target stays one clean row."""
+
+    def test_a_multiline_target_stays_one_row_through_progress_and_settling(
+        self,
+    ) -> None:
+        state = {
+            "project": "acme",
+            "tasks": [
+                {"id": "t-1", "state": "running", "title": "the checks task"}
+            ],
+            "release": {"version": "0.9.0", "state": "running", "stage": "audit"},
+        }
+        session = self.start(state, project="acme", drawn=True, size=(100, 40))
+        session.start_work_feed()
+        self.drain_until(
+            session,
+            lambda: any("in progress: t-1" in row for row in session.section),
+            "the opening snapshot never arrived",
+        )
+        shared = {
+            "project": "acme",
+            "actor": "runtime",
+            "stage": "intake and control",
+            "action": "handle the owner message",
+            "target": (
+                "Read the fixture notes and search the greeting module.\n\n"
+                "Earlier turns of this conversation, in order:\n"
+                "agent: action: serve the client operation use [done]"
+            ),
+            "work": "task",
+            "work_id": "t-1",
+        }
+        self.daemon.push_event("activity", id="a-1", state="running", **shared)
+        for elapsed in (1.1, 2.2, 3.3):
+            self.daemon.push_event(
+                "activity_progress",
+                id="a-1",
+                state="running",
+                elapsed=elapsed,
+                text="runtime: handle the owner message — still in progress",
+                **shared,
+            )
+        self.drain_until(
+            session,
+            lambda: any(
+                ACTION_ENTRY_ROW.match(row)
+                and ACTION_ENTRY_ROW.match(row).group("state") == "running"
+                for row in self.drawn().splitlines()
+            ),
+            "the running action never reached the drawn screen:\n%s" % self.drawn(),
+        )
+        rows = [row.rstrip() for row in self.drawn().splitlines()]
+        running = [
+            row
+            for row in rows
+            if row.lstrip().startswith("• ") and "handle the owner message" in row
+        ]
+        self.assertEqual(len(running), 1, "\n".join(rows))
+        match = ACTION_ENTRY_ROW.match(running[0])
+        self.assertIsNotNone(match, "\n".join(rows))
+        self.assertEqual(match.group("state"), "running")
+        self.assertTrue(match.group("target"))
+        self.assertNotIn("Earlier turns", "\n".join(rows))
+        self.daemon.push_event("activity", id="a-1", state="completed", **shared)
+        self.drain_until(
+            session,
+            lambda: any(
+                ACTION_ENTRY_ROW.match(row)
+                and ACTION_ENTRY_ROW.match(row).group("state") == "done"
+                and "handle the owner message" in row
+                for row in self.drawn().splitlines()
+            ),
+            "the settled action never reached the drawn screen:\n%s" % self.drawn(),
+        )
+        rows = [row.rstrip() for row in self.drawn().splitlines()]
+        self.assertEqual(
+            len([row for row in rows if "handle the owner message" in row]),
+            1,
+            "\n".join(rows),
+        )
+        self.assertFalse(
+            any(
+                ACTION_ENTRY_ROW.match(row)
+                and ACTION_ENTRY_ROW.match(row).group("state") == "running"
+                for row in rows
+            ),
+            "\n".join(rows),
+        )
+
+
+class RestoredActionStateTest(FeedCase):
+    """A kept action that never reported its outcome is shown as not completed."""
+
+    def test_a_restored_started_action_reads_not_completed_and_never_running(
+        self,
+    ) -> None:
+        from forgel_code.transcript import Transcript
+
+        directory = self.home / "restored" / "conversations"
+        transcript = Transcript(directory, str(self.home))
+        transcript.sync(
+            [
+                screen.Block("owner", text="read the notes"),
+                screen.Block(
+                    "agent",
+                    state=screen.DONE,
+                    items=[
+                        screen.Item(
+                            screen.ACTION,
+                            {
+                                "id": "a-1",
+                                "name": "answer the owner",
+                                "target": "the project",
+                                "actor": "project agent",
+                                "outcome": screen.ACTION_STARTED,
+                            },
+                        ),
+                        screen.Item(screen.TEXT, {"text": "the answer"}),
+                    ],
+                ),
+            ]
+        )
+        restored = transcript.load()
+        self.assertEqual(len(restored), 2)
+        action = restored[1].items[0]
+        self.assertEqual(action.data.get("outcome"), screen.ACTION_NOT_COMPLETED)
+        state = {
+            "project": "acme",
+            "tasks": [],
+            "release": {"version": "0.9.0", "state": "running"},
+        }
+        session = self.start(state, project="acme", drawn=True, size=(100, 30))
+        session.composition.blocks.extend(restored)
+        session.restored_count = len(restored)
+        session.composition.journal_touch()
+        session.paint()
+        shown = self.drawn()
+        self.assertIn("answer the owner", shown)
+        self.assertIn("not completed", shown)
+        self.assertEqual(session.composition.running_actions(), [], shown)
+        for row in shown.splitlines():
+            if "answer the owner" in row:
+                self.assertFalse(row.rstrip().endswith("running"), shown)
+
+
+class ReportedActionHistoryTest(FeedCase):
+    """The actions reported when joining work are bounded, ordered and shown once."""
+
+    def test_reported_recent_actions_are_bounded_to_one_page_and_repeat_adds_nothing(
+        self,
+    ) -> None:
+        state = {
+            "project": "acme",
+            "tasks": [
+                {"id": "t-1", "state": "running", "title": "the checks task"}
+            ],
+            "release": {"version": "0.9.0", "state": "running", "stage": "audit"},
+        }
+        session = self.start(state, project="acme", drawn=True, size=(100, 24))
+        session.start_work_feed()
+        self.drain_until(
+            session,
+            lambda: any("in progress: t-1" in row for row in session.section),
+            "the opening snapshot never arrived",
+        )
+        events = []
+        for index in range(1, 21):
+            events.append(
+                {
+                    "id": "hist-%d" % index,
+                    "actor": "project agent",
+                    "stage": "intake and control",
+                    "action": "step %02d" % index,
+                    "target": "the project",
+                    "state": "completed",
+                    "history": True,
+                }
+            )
+        for event in events:
+            self.daemon.push_event("activity", project="acme", **event)
+        time.sleep(0.3)
+        session.drain_work_feed()
+        session.paint()
+        shown = self.drawn()
+        self.assertIn("step 20", shown)
+        lines = [
+            row
+            for row in shown.splitlines()
+            if ACTION_ENTRY_ROW.match(row) and "step " in row
+        ]
+        page = screen.diff_page_rows(24)
+        self.assertGreater(len(lines), 0, shown)
+        self.assertLessEqual(len(lines), page, shown)
+        self.assertNotIn("step 01", shown)
+        before = shown
+        for event in events:
+            self.daemon.push_event("activity", project="acme", **event)
+        time.sleep(0.3)
+        session.drain_work_feed()
+        session.paint()
+        self.assertEqual(self.drawn(), before)
+
+
+class FullScreenAnchorTest(unittest.TestCase):
+    """Once the content fills the window the live part stays at its bottom."""
+
+    def test_the_live_part_stays_at_the_bottom_when_it_gets_shorter(self) -> None:
+        labels = interactive._screen_labels("en")
+        comp = screen.Composition(labels)
+        comp.set_work(["state: ready for the next message"], ["project: acme"])
+        comp.set_section(["in progress: t-1 the work", "completed 1, last: t-0"])
+        comp.set_block(["project: acme · no release under way", "no task under way"])
+        comp.add_owner("write the long report")
+        comp.add_answer(screen.LIVE)
+        comp.append_text(
+            "\n\n".join(
+                "Section %03d of the report, written to be read on a terminal "
+                "that scrolls." % index
+                for index in range(120)
+            )
+            + "\n\nReport end."
+        )
+        display = Display(100, 30)
+        writer = lambda text: display.write(text)
+        painter = screen.ScreenPainter(writer, 100, identity=["IDENTITY"])
+        painter.paint(comp, 100, 30, "", "forgel> ", 0)
+        # The request ends: the live part loses rows it no longer needs.
+        comp.set_indicator(None)
+        comp.set_section([])
+        painter.paint(comp, 100, 30, "", "forgel> ", 0)
+        rows = ["".join(row).rstrip() for row in display.rows]
+        self.assertEqual(rows[-1], "no task under way", "\n".join(rows))
+        prompt = next(
+            index for index, row in enumerate(rows) if "forgel>" in row
+        )
+        self.assertGreaterEqual(prompt, 24, "\n".join(rows))
 
 
 if __name__ == "__main__":

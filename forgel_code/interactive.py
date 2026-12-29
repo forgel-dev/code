@@ -61,6 +61,7 @@ from .screen import (
     cell_width,
     input_room,
     plain_lines,
+    row_text,
 )
 from .session import Session
 from .terminal import READ_TIMEOUT, Terminal
@@ -2946,10 +2947,7 @@ def indicator_action_text(data: Dict[str, Any]) -> str:
     target names no action the indicator may show, and the indicator keeps the
     last one the engine did report — or the clear in-progress label before any.
     """
-    parts = [
-        str(data.get(field) or "").strip()
-        for field in ("name", "target")
-    ]
+    parts = [row_text(data.get(field)) for field in ("name", "target")]
     return " ".join(part for part in parts if part)
 
 
@@ -7317,7 +7315,22 @@ class InteractiveSession:
         changed = False
         failure: Optional[EngineError] = None
         with self.state_lock:
+            # The recent actions a subscription reports when it joins work
+            # already under way are shown together, so the whole reported
+            # history is bounded to one page rather than each entry its own.
+            recent: List[Dict[str, Any]] = []
             for kind, payload in items:
+                if (
+                    kind == EVENT
+                    and isinstance(payload, dict)
+                    and payload.get("history")
+                ):
+                    recent.append(payload)
+                    continue
+                if recent:
+                    if self.apply_feed_history_batch(recent):
+                        changed = True
+                    recent = []
                 if kind == RESET:
                     # A fresh subscription starts from its own snapshot; the
                     # actions of the subscription before it report nothing more.
@@ -7332,11 +7345,36 @@ class InteractiveSession:
                         changed = True
                 elif kind == FAILURE and isinstance(payload, EngineError):
                     failure = payload
+            if recent:
+                if self.apply_feed_history_batch(recent):
+                    changed = True
             if failure is not None:
                 self.report_feed_failure(failure)
             if changed:
                 self.sync_work()
                 self.paint()
+        return changed
+
+    def apply_feed_history_batch(
+        self, payloads: Sequence[Dict[str, Any]]
+    ) -> bool:
+        """Show the recent actions one subscription reported, bounded once.
+
+        The actions are shown in the order the work reported them, the newest
+        entries kept when they do not all fit one visible page, and each once:
+        a later subscription that reports the same history adds nothing.
+        """
+        groups: Dict[str, List[Dict[str, Any]]] = {}
+        for payload in payloads:
+            key = project_key(payload) or str(payload.get("project") or "")
+            groups.setdefault(key, []).append(payload)
+        changed = False
+        for key, group in groups.items():
+            if self.project and key and not self.in_project_scope(key):
+                continue
+            label = self.project_label(key, feed_project_name(group[0], ""))
+            if self.apply_feed_history({"history": group}, key, label):
+                changed = True
         return changed
 
     def report_feed_failure(self, exc: EngineError) -> None:
@@ -7415,6 +7453,11 @@ class InteractiveSession:
             # belongs to the state the session follows for it.
             key = self.project
         label = self.project_label(key, feed_project_name(payload, ""))
+        if payload.get("history") and feed_activity_event(payload, event):
+            # A recent action the engine reports when a subscription joins
+            # work already under way is history: it is shown once, bounded to
+            # the page the main area gives it, and never replayed as new work.
+            return self.apply_feed_history({"history": [payload]}, key, label)
         if feed_activity_event(payload, event):
             if event == "idle":
                 # A quiet report says nothing of that project is running any
@@ -7747,9 +7790,15 @@ class InteractiveSession:
                 and settled.kind == ACTION
                 and self.same_action(settled.data, data)
                 and settled.data.get("outcome") in final_states
+                and (
+                    not identifier
+                    or not str(settled.data.get("id") or "")
+                    or str(settled.data.get("id") or "") == identifier
+                )
             ):
                 # A running report that repeats an action already settled is
-                # a stale repeat, never a new entry.
+                # a stale repeat, never a new entry; another identifier of the
+                # same name and target is a further action of its own.
                 return False
         if item is not None:
             previous_outcome = str(item.data.get("outcome") or "")
