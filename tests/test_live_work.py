@@ -631,6 +631,98 @@ class SettledOutcomeTest(LiveCase):
         self.assertTrue(rows[0].startswith("failed: t-3 publish the release"), rows)
         self.assertNotIn("in progress", "\n".join(rows))
 
+    def test_a_report_of_the_ended_task_keeps_the_interrupted_outcome(
+        self,
+    ) -> None:
+        self.open()
+        self.session.apply_feed_snapshot(
+            {
+                "project": "acme",
+                "tasks": [
+                    {"id": "t-4", "state": "running", "title": "wait for the lock"}
+                ],
+            }
+        )
+        self.assertIn("in progress: t-4 wait for the lock", self.section())
+        self.session.settle_section(screen.INTERRUPTED)
+        self.assertTrue(
+            self.section()[0].startswith("interrupted: t-4 wait for the lock"),
+            self.section(),
+        )
+        # A report read before the interruption still names the task as
+        # running; arriving after the settlement it changes nothing.
+        self.session.apply_feed_snapshot(
+            {
+                "project": "acme",
+                "tasks": [
+                    {"id": "t-4", "state": "running", "title": "wait for the lock"},
+                    {"id": "t-5", "state": "queued", "title": "wait for the check"},
+                ],
+            }
+        )
+        rows = self.section()
+        self.assertTrue(
+            rows[0].startswith("interrupted: t-4 wait for the lock"), rows
+        )
+        self.assertNotIn("in progress", "\n".join(rows))
+
+    def test_a_read_of_the_ended_task_keeps_the_failed_outcome(self) -> None:
+        self.open()
+        self.session.apply_feed_snapshot(
+            {
+                "project": "acme",
+                "tasks": [
+                    {"id": "t-3", "state": "running", "title": "publish the release"}
+                ],
+            }
+        )
+        self.session.settle_section(screen.FAILED)
+        self.assertTrue(
+            self.section()[0].startswith("failed: t-3 publish the release"),
+            self.section(),
+        )
+        stale = {
+            "tasks": [
+                {"id": "t-3", "state": "running", "title": "publish the release"}
+            ]
+        }
+
+        def reader(operation: str, params=None) -> dict:
+            if operation == "tasks":
+                return {"ok": True, **stale}
+            return {"ok": True, "release": {"version": "0.4.0", "state": "open"}}
+
+        self.session.daemon_read = reader  # type: ignore[method-assign]
+        self.session.follow_project_work()
+        rows = self.section()
+        self.assertTrue(
+            rows[0].startswith("failed: t-3 publish the release"), rows
+        )
+        self.assertNotIn("in progress", "\n".join(rows))
+
+    def test_new_work_of_another_task_replaces_the_settled_outcome(self) -> None:
+        self.open()
+        self.session.apply_feed_snapshot(
+            {
+                "project": "acme",
+                "tasks": [
+                    {"id": "t-3", "state": "running", "title": "publish the release"}
+                ],
+            }
+        )
+        self.session.settle_section(screen.FAILED)
+        self.session.apply_feed_snapshot(
+            {
+                "project": "acme",
+                "tasks": [
+                    {"id": "t-5", "state": "running", "title": "wait for the check"}
+                ],
+            }
+        )
+        rows = self.section()
+        self.assertEqual(rows[0], "in progress: t-5 wait for the check")
+        self.assertNotIn("failed:", "\n".join(rows))
+
     def test_work_that_is_interrupted_is_shown_as_interrupted(self) -> None:
         self.open()
         self.send("hang on")

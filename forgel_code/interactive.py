@@ -6877,6 +6877,30 @@ class InteractiveSession:
         )
         return task_name(working) if working is not None else None
 
+    def note_work_in_progress(self, name: Optional[str]) -> None:
+        """Take the task the work reports as being worked on, if any.
+
+        Work on a task takes the place of what the section settled on when
+        the previous work ended. A report that names the very task the
+        section settled on as failed or interrupted, arriving while no
+        request runs, is the work as it stood before it ended arriving late:
+        it never turns the settled outcome back into work in progress. A
+        report of no work in progress leaves a settled outcome standing.
+        """
+        if not name:
+            if self.work_outcome is None:
+                self.running_task = None
+            return
+        if (
+            self.work_outcome in (FAILED, INTERRUPTED)
+            and not self.active
+            and name == self.running_task
+        ):
+            return
+        self.running_task = name
+        self.worked_task = name
+        self.work_outcome = None
+
     def settle_section(self, state: str) -> None:
         """Settle the section on the outcome the work actually reached.
 
@@ -7216,13 +7240,10 @@ class InteractiveSession:
             activity.append(stage_entry)
         self.report_activity(activity)
         self.follow_release_row()
-        if working is not None:
-            # Work that started takes the place of what the work area showed.
-            self.running_task = task_name(working)
-            self.worked_task = self.running_task
-            self.work_outcome = None
-        elif self.work_outcome is None:
-            self.running_task = None
+        # Work that started takes the place of what the work area showed.
+        self.note_work_in_progress(
+            task_name(working) if working is not None else None
+        )
         return self.update_section()
 
     def follow_work(self) -> None:
@@ -7264,8 +7285,7 @@ class InteractiveSession:
             None,
         )
         if working is not None:
-            self.running_task = task_name(working)
-            self.worked_task = self.running_task
+            self.note_work_in_progress(task_name(working))
         self.remember_release_names(status)
         self.work_entries = entries
         self.release_stage = release_stage(status)
@@ -8249,12 +8269,9 @@ class InteractiveSession:
                 ),
                 None,
             )
-            if working is not None:
-                self.running_task = task_name(working)
-                self.worked_task = self.running_task
-                self.work_outcome = None
-            elif self.work_outcome is None:
-                self.running_task = None
+            self.note_work_in_progress(
+                task_name(working) if working is not None else None
+            )
             self.follow_release_row()
             return self.update_section() or changed
         projects: List[Tuple[str, str, List[Dict[str, Any]], Optional[str]]] = []
