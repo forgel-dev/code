@@ -1879,6 +1879,11 @@ class DaemonServer:
             names.setdefault(project, project)
         elif names:
             keys = list(names.keys())
+        elif "DELIVERY_PROJECTS" in self.env:
+            # The delivery fixture reports the work it holds only for the
+            # projects it lists: while it lists none there is no project work
+            # to snapshot for a subscription that names no project.
+            return [], {}
         else:
             keys = ["local"]
             names["local"] = "local"

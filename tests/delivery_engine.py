@@ -795,6 +795,17 @@ def move_the_work():
     emit({"kind": "text", "text": "\nBoth tasks are done."})
 
 
+def stopped():
+    """Whether the owner stopped the request this scenario runs for."""
+    check = getattr(IN, "stopped", None)
+    if check is None:
+        return False
+    try:
+        return bool(check())
+    except Exception:
+        return False
+
+
 def fail_the_work():
     """Work that starts, is shown as running, and then ends in failure."""
     publish(
@@ -810,6 +821,9 @@ def fail_the_work():
             "error": {"code": "work_failed", "message": "the work cannot be finished"},
         }
     )
+    # The ended work is no longer being worked on, so the engine stops
+    # reporting a running task.
+    publish(tasks=[])
     return 1
 
 
@@ -821,7 +835,15 @@ def wait_for_the_lock():
             {"id": "a-3", "state": "queued", "title": "acme release notes"},
         ]
     )
-    time.sleep(60.0)
+    deadline = time.monotonic() + 60.0
+    while time.monotonic() < deadline:
+        if stopped():
+            break
+        time.sleep(0.05)
+    if stopped():
+        # The stopped work is no longer being worked on, so the engine stops
+        # reporting a running task.
+        publish(tasks=[])
     return 0
 
 
@@ -867,6 +889,13 @@ def answer(argv):
         code = fail_the_work()
     elif "wait for the lock" in message:
         code = wait_for_the_lock()
+        if stopped():
+            mark_closed()
+            record(
+                "DELIVERY_SAY_LOG",
+                {"event": "end", "text": request, "time": time.time()},
+            )
+            raise SystemExit(0)
     elif "keep going" in message:
         emit({"kind": "text", "text": "Continuing the same conversation after the restart."})
     elif "hello elsewhere" in message:
@@ -908,7 +937,11 @@ def main(argv):
             # The work one project holds is that project's own; the work of the
             # request being answered belongs to the project that request names.
             live = {}
-        emit({"ok": True, "tasks": live.get("tasks") or project_tasks(project)})
+        if "tasks" in live:
+            tasks = live.get("tasks") or []
+        else:
+            tasks = project_tasks(project)
+        emit({"ok": True, "tasks": tasks})
         return
     if command == "session":
         emit(

@@ -28,13 +28,15 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from forgel_code import interactive, remote  # noqa: E402
+from forgel_code import interactive, remote, screen  # noqa: E402
 from forgel_code.cli import main  # noqa: E402
 from forgel_code.daemon import Daemon  # noqa: E402
 from forgel_code.engine import Engine, EngineError  # noqa: E402
 from forgel_code.keys import Key  # noqa: E402
 from forgel_code.session import Session  # noqa: E402
+from forgel_code.terminal import Terminal  # noqa: E402
 from tests.display import Display  # noqa: E402
+from tests.test_in_flight_indicator import Screen, wait_for  # noqa: E402
 from tests.fake_daemon import (  # noqa: E402
     API_VERSION,
     DaemonServer,
@@ -468,7 +470,7 @@ class RemoteConnectionTest(unittest.TestCase):
         self.server = start_remote(
             self, self.home / "remote", handler=response_handler(self.responses)
         )
-        self.address = "https://localhost:%d" % self.server.port
+        self.address = "https://127.0.0.1:%d" % self.server.port
 
     def base_env(self, **extra):
         return remote_env(
@@ -577,7 +579,7 @@ class RemoteConnectionTest(unittest.TestCase):
             handler=response_handler(self.responses),
             api_version=99,
         )
-        address = "https://localhost:%d" % server.port
+        address = "https://127.0.0.1:%d" % server.port
         code, _, stderr = self.run_client(
             "status", "--json", "--remote", address, "--token", TOKEN
         )
@@ -592,7 +594,7 @@ class RemoteConnectionTest(unittest.TestCase):
             {"status": {"__error__": ("version_mismatch", "the daemon supports another version")}}
         )
         server = start_remote(self, self.home / "mismatch", handler=handler)
-        address = "https://localhost:%d" % server.port
+        address = "https://127.0.0.1:%d" % server.port
         code, _, stderr = self.run_client(
             "status", "--remote", address, "--token", TOKEN
         )
@@ -606,7 +608,7 @@ class RemoteConnectionTest(unittest.TestCase):
             handler=response_handler(self.responses),
             handshake_error=("unauthorized", "the token %s was revoked" % TOKEN),
         )
-        address = "https://localhost:%d" % server.port
+        address = "https://127.0.0.1:%d" % server.port
         code, stdout, stderr = self.run_client(
             "status", "--json", "--remote", address, "--token", TOKEN
         )
@@ -631,7 +633,7 @@ class RemoteConnectionTest(unittest.TestCase):
             }
         )
         server = start_remote(self, self.home / "operation-refusal", handler=handler)
-        address = "https://localhost:%d" % server.port
+        address = "https://127.0.0.1:%d" % server.port
         code, stdout, stderr = self.run_client(
             "status", "--json", "--remote", address, "--token", TOKEN
         )
@@ -666,7 +668,7 @@ class RemoteConnectionTest(unittest.TestCase):
                     handler=response_handler(self.responses),
                     handshake_error=(code, "the daemon refused for its own reason"),
                 )
-                address = "https://localhost:%d" % server.port
+                address = "https://127.0.0.1:%d" % server.port
                 status, _, stderr = self.run_client(
                     "status", "--remote", address, "--token", TOKEN
                 )
@@ -750,7 +752,7 @@ class RemoteInteractiveTest(unittest.TestCase):
         self.server = start_remote(
             self, self.home / "remote", handler=response_handler(self.responses)
         )
-        self.address = "https://localhost:%d" % self.server.port
+        self.address = "https://127.0.0.1:%d" % self.server.port
 
     def base_env(self, **extra):
         return remote_env(
@@ -775,6 +777,25 @@ class RemoteInteractiveTest(unittest.TestCase):
             for line in self.engine_log.read_text(encoding="utf-8").splitlines()
             if line.strip()
         ]
+
+    def open_remote_view(self, server, size=(100, 40)):
+        """A session on a real terminal screen against one remote daemon."""
+        view = Screen(*size)
+        session = interactive.InteractiveSession(
+            Engine(str(self.engine)),
+            Session(self.home / "client" / "session.json"),
+            view,
+            view,
+            terminal=Terminal(view, view, size=size),
+            place=str(self.home),
+            daemon=Daemon(
+                Engine(str(self.engine)),
+                "https://127.0.0.1:%d" % server.port,
+                TOKEN,
+            ),
+        )
+        self.addCleanup(close_session, session)
+        return session, view
 
     def test_readable_engine_version_does_not_decide_the_remote_target(self) -> None:
         out = RecordingOutput()
@@ -905,7 +926,7 @@ class RemoteInteractiveTest(unittest.TestCase):
             "STREAM_ANSWER_LOG": str(answer_log),
         }
         server = start_remote(self, self.home / "stream", env=server_env)
-        address = "https://localhost:%d" % server.port
+        address = "https://127.0.0.1:%d" % server.port
         env = self.base_env()
         out = RecordingOutput()
         with environment(env):
@@ -968,7 +989,7 @@ class RemoteInteractiveTest(unittest.TestCase):
                 "STREAM_ANSWER_LOG": str(answer_log),
             },
         )
-        address = "https://localhost:%d" % server.port
+        address = "https://127.0.0.1:%d" % server.port
         out = RecordingOutput()
         with environment(self.base_env()):
             session = interactive.InteractiveSession(
@@ -1013,7 +1034,7 @@ class RemoteInteractiveTest(unittest.TestCase):
         )
         server_env = {"STREAM_SCRIPT": str(script_path)}
         server = start_remote(self, self.home / "slow", env=server_env)
-        address = "https://localhost:%d" % server.port
+        address = "https://127.0.0.1:%d" % server.port
         out = RecordingOutput()
         with environment(self.base_env()):
             session = interactive.InteractiveSession(
@@ -1099,7 +1120,7 @@ class RemoteInteractiveTest(unittest.TestCase):
             handler=response_handler(self.responses),
             handshake_error=("unauthorized", "access refused: token %s revoked" % TOKEN),
         )
-        address = "https://localhost:%d" % server.port
+        address = "https://127.0.0.1:%d" % server.port
         out = RecordingOutput()
         env = self.base_env()
         with environment(env):
@@ -1125,6 +1146,368 @@ class RemoteInteractiveTest(unittest.TestCase):
                     self.assertNotIn(
                         TOKEN, path.read_text(encoding="utf-8", errors="ignore")
                     )
+
+    def test_remote_request_shows_in_flight_and_answer_as_it_arrives(self) -> None:
+        script_path = self.home / "inflight.json"
+        say_log = self.home / "inflight-say.log"
+        script_path.write_text(
+            json.dumps(
+                [
+                    {"text": "the answer is being written "},
+                    {"sleep": 0.8},
+                    {"text": "and here is the rest"},
+                    {"final": {"ok": True}},
+                ]
+            ),
+            encoding="utf-8",
+        )
+        server = start_remote(
+            self,
+            self.home / "inflight",
+            env={"STREAM_SCRIPT": str(script_path), "STREAM_SAY_LOG": str(say_log)},
+        )
+        message = "work on the remote request"
+        indicator = (
+            screen.INDICATOR_MARKER
+            + " "
+            + interactive._message("indicator_generic", "en")
+        )
+        with environment(self.base_env()):
+            session, view = self.open_remote_view(server)
+            session.submit(message)
+            self.assertIn(message, view.text())
+            self.assertTrue(
+                wait_for(lambda: indicator in view.text()), view.text()
+            )
+            saw_partial_while_running = False
+            message_always_shown = True
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                shown = view.text()
+                if message not in shown:
+                    message_always_shown = False
+                if (
+                    not saw_partial_while_running
+                    and "the answer is being written" in shown
+                ):
+                    # The answer text is on the screen while the request runs.
+                    self.assertTrue(
+                        session.active
+                        or (
+                            session.worker is not None
+                            and session.worker.running()
+                        ),
+                        shown,
+                    )
+                    self.assertIn(indicator, shown)
+                    saw_partial_while_running = True
+                if "and here is the rest" in shown:
+                    break
+                time.sleep(0.01)
+            self.assertTrue(message_always_shown, view.text())
+            self.assertTrue(saw_partial_while_running, view.text())
+            self.assertTrue(session.wait_for_idle(20), view.text())
+        shown = view.text()
+        self.assertIn(message, shown)
+        self.assertIn("the answer is being written", shown)
+        self.assertIn("and here is the rest", shown)
+        self.assertNotIn(indicator, shown)
+        self.assertNotIn("current action:", shown)
+        self.assertIsNone(session.composition.indicator)
+        self.assertEqual(
+            [record["text"] for record in self._lines(say_log)], [message]
+        )
+        self.assertEqual(self.local_daemon.requests, [])
+
+    def test_remote_failure_removes_the_indicator_and_keeps_the_message(self) -> None:
+        script_path = self.home / "failing.json"
+        say_log = self.home / "failing-say.log"
+        script_path.write_text(
+            json.dumps(
+                [
+                    {"text": "the work starts "},
+                    {"sleep": 0.6},
+                    {
+                        "exit": True,
+                        "error": {
+                            "code": "operation_failed",
+                            "message": "the remote work failed",
+                        },
+                    },
+                ]
+            ),
+            encoding="utf-8",
+        )
+        server = start_remote(
+            self,
+            self.home / "failing",
+            env={"STREAM_SCRIPT": str(script_path), "STREAM_SAY_LOG": str(say_log)},
+        )
+        message = "do the remote work that fails"
+        indicator = (
+            screen.INDICATOR_MARKER
+            + " "
+            + interactive._message("indicator_generic", "en")
+        )
+        with environment(self.base_env()):
+            session, view = self.open_remote_view(server)
+            session.submit(message)
+            self.assertTrue(
+                wait_for(lambda: indicator in view.text()), view.text()
+            )
+            self.assertTrue(session.wait_for_idle(20), view.text())
+        shown = view.text()
+        self.assertIn(message, shown)
+        self.assertIn("the remote work failed", shown)
+        self.assertNotIn(indicator, shown)
+        self.assertIsNone(session.composition.indicator)
+        self.assertEqual(self.local_daemon.requests, [])
+
+    def test_remote_interrupt_removes_the_indicator_and_keeps_the_message(
+        self,
+    ) -> None:
+        script_path = self.home / "interruptible.json"
+        say_log = self.home / "interruptible-say.log"
+        script_path.write_text(
+            json.dumps(
+                [
+                    {"text": "working..."},
+                    {"sleep": 5.0},
+                    {"text": "too late"},
+                    {"final": {"ok": True}},
+                ]
+            ),
+            encoding="utf-8",
+        )
+        server = start_remote(
+            self,
+            self.home / "interruptible",
+            env={"STREAM_SCRIPT": str(script_path), "STREAM_SAY_LOG": str(say_log)},
+        )
+        message = "work slowly on the remote daemon"
+        indicator = (
+            screen.INDICATOR_MARKER
+            + " "
+            + interactive._message("indicator_generic", "en")
+        )
+        with environment(self.base_env()):
+            session, view = self.open_remote_view(server)
+            session.submit(message)
+            self.assertTrue(
+                wait_for(lambda: indicator in view.text()), view.text()
+            )
+            self.assertTrue(
+                wait_for(lambda: "working..." in view.text()), view.text()
+            )
+            session.interrupt()
+            self.assertTrue(session.wait_for_idle(10), view.text())
+        shown = view.text()
+        self.assertIn(message, shown)
+        self.assertNotIn("too late", shown)
+        self.assertNotIn(indicator, shown)
+        self.assertIsNone(session.composition.indicator)
+        self.assertEqual(self.local_daemon.requests, [])
+
+    def test_remote_request_question_shows_options_and_typed_form(self) -> None:
+        script_path = self.home / "multi-question.json"
+        answer_log = self.home / "multi-question-answers.log"
+        script_path.write_text(
+            json.dumps(
+                [
+                    {"text": "I need a decision. "},
+                    {
+                        "question": {
+                            "kind": "question",
+                            "id": "q-checks",
+                            "question": "which checks should run?",
+                            "multiple": True,
+                            "options": [
+                                {"id": "lint", "label": "Lint"},
+                                {"id": "unit", "label": "Unit"},
+                            ],
+                        }
+                    },
+                    {"await_answer": True},
+                    {"text": "I have the checks"},
+                    {"final": {"ok": True}},
+                ]
+            ),
+            encoding="utf-8",
+        )
+        server = start_remote(
+            self,
+            self.home / "multi-question",
+            env={
+                "STREAM_SCRIPT": str(script_path),
+                "STREAM_ANSWER_LOG": str(answer_log),
+            },
+        )
+        with environment(self.base_env()):
+            session, view = self.open_remote_view(server)
+            session.submit("ask me which checks to run")
+            self.assertTrue(
+                wait_for(lambda: session.current_question() is not None),
+                view.text(),
+            )
+            shown = view.text()
+            self.assertIn("I need a decision.", shown)
+            self.assertIn("which checks should run?", shown)
+            self.assertIn("Lint", shown)
+            self.assertIn("Unit", shown)
+            self.assertIn(interactive._message("question_multiple", "en"), shown)
+            self.assertIn(
+                interactive._message("question_free_empty", "en"), shown
+            )
+            self.assertIsNotNone(session.worker)
+            self.assertTrue(session.worker.running(), shown)
+            session.dispatch(Key("tab"))
+            session.dispatch(Key("down"))
+            session.dispatch(Key("tab"))
+            for character in "and smoke":
+                session.dispatch(Key("char", character))
+            session.dispatch(Key("enter"))
+            self.assertTrue(session.wait_for_idle(20), view.text())
+        shown = view.text()
+        self.assertIn("I have the checks", shown)
+        self.assertIsNone(session.composition.question)
+        self.assertIsNone(session.current_question())
+        self.assertNotIn(
+            interactive._message("question_free_empty", "en"),
+            "\n".join(view.visible_rows()),
+        )
+        self.assertEqual(
+            self._lines(answer_log),
+            [
+                {
+                    "question": "q-checks",
+                    "selected": ["lint", "unit"],
+                    "text": "and smoke",
+                }
+            ],
+        )
+        self.assertEqual(self.local_daemon.requests, [])
+
+    def test_remote_prompt_questions_are_shown_and_answered_for_each_kind(
+        self,
+    ) -> None:
+        questions_path = self.home / "kept-questions.json"
+        answer_log = self.home / "kept-answers.log"
+        server = start_remote(
+            self,
+            self.home / "kept",
+            env={
+                "STREAM_QUESTIONS": str(questions_path),
+                "STREAM_ANSWER_LOG": str(answer_log),
+            },
+        )
+        questions_path.write_text(
+            json.dumps(
+                [
+                    {
+                        "id": "q-single",
+                        "state": "pending",
+                        "question": "which database should the service use?",
+                        "options": [
+                            {
+                                "id": "postgres",
+                                "label": "Postgres",
+                                "description": "the managed instance",
+                            },
+                            {"id": "sqlite", "label": "SQLite"},
+                        ],
+                    },
+                    {
+                        "id": "q-multi",
+                        "state": "pending",
+                        "question": "which checks should run?",
+                        "multiple": True,
+                        "options": [
+                            {"id": "lint", "label": "Lint"},
+                            {"id": "unit", "label": "Unit"},
+                        ],
+                    },
+                    {
+                        "id": "q-text",
+                        "state": "pending",
+                        "question": "what should the service be called?",
+                    },
+                ]
+            ),
+            encoding="utf-8",
+        )
+        with environment(self.base_env()):
+            session, view = self.open_remote_view(server, size=(110, 44))
+            session.refresh()
+            session.paint()
+            shown = view.text()
+            self.assertIn("which database should the service use?", shown)
+            self.assertIn("Postgres", shown)
+            self.assertIn("the managed instance", shown)
+            self.assertIn("which checks should run?", shown)
+            self.assertIn("what should the service be called?", shown)
+            self.assertIn(
+                interactive._message("question_free_empty", "en"), shown
+            )
+            self.assertIn(interactive._message("state_answering", "en") % 3, shown)
+            self.assertFalse(
+                session.worker is not None and session.worker.running(),
+                "the question was only shown while a request was running",
+            )
+
+            # The single answer takes the second offered option.
+            session.dispatch(Key("down"))
+            session.dispatch(Key("enter"))
+            self.assertEqual(
+                self._lines(answer_log)[0],
+                {"question": "q-single", "selected": ["sqlite"], "text": ""},
+            )
+            self.assertEqual(
+                session.current_question().get("id"), "q-multi"
+            )
+
+            # The several-choice answer ticks two options and adds typed words.
+            session.dispatch(Key("tab"))
+            session.dispatch(Key("down"))
+            session.dispatch(Key("tab"))
+            for character in "and smoke":
+                session.dispatch(Key("char", character))
+            session.dispatch(Key("enter"))
+            self.assertEqual(
+                self._lines(answer_log)[1],
+                {
+                    "question": "q-multi",
+                    "selected": ["lint", "unit"],
+                    "text": "and smoke",
+                },
+            )
+            self.assertEqual(
+                session.current_question().get("id"), "q-text"
+            )
+
+            # The typed answer answers the last question on its own.
+            for character in "payments":
+                session.dispatch(Key("char", character))
+            session.dispatch(Key("enter"))
+            self.assertEqual(
+                self._lines(answer_log)[2],
+                {"question": "q-text", "selected": [], "text": "payments"},
+            )
+        self.assertTrue(session.pending_questions() == [])
+        self.assertIsNone(session.current_question())
+        self.assertIsNone(session.composition.question)
+        self.assertNotIn(
+            interactive._message("question_free_empty", "en"),
+            "\n".join(view.visible_rows()),
+        )
+        self.assertEqual(
+            [
+                request["params"].get("question_id")
+                for request in server.requests
+                if request["operation"] == "answer"
+            ],
+            ["q-single", "q-multi", "q-text"],
+        )
+        self.assertEqual(self.local_daemon.requests, [])
 
 
 if __name__ == "__main__":

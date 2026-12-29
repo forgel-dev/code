@@ -223,6 +223,10 @@ class _DeliveryInput:
     def __init__(self, request) -> None:
         self.request = request
 
+    def stopped(self) -> bool:
+        """Whether the owner stopped the request the scenario runs for."""
+        return self.request.interrupted.is_set()
+
     def readline(self) -> str:
         if not self.request.answerable:
             return ""
@@ -588,7 +592,10 @@ class WholeSessionProofTest(InstalledCase):
             "session-engine-home-%d" % (len(self.sessions) + 1)
         )
         daemon = start_daemon(
-            self, daemon_home, handler=delivery_handler(session_env)
+            self,
+            daemon_home,
+            handler=delivery_handler(session_env),
+            env=session_env,
         )
         session_env["FORGEL_HOME"] = str(daemon.home)
         session = TerminalSession(["forgel-code"], place, session_env, size)
@@ -1360,8 +1367,10 @@ class WholeSessionProofTest(InstalledCase):
         plain = self.start_session(self.other_place, plain_env)
         plain.type_line("/resume")
         plain_stated = plain.wait_for(
-            lambda shown: "The work is resumed." in flat(shown),
-            "resume in a session with no project selected was not accepted",
+            lambda shown: "The work is resumed." in flat(shown)
+            and "no task in progress" in flat(shown),
+            "resume in a session with no project selected did not settle on "
+            "its empty task state",
         )
         self.assertIn("no task in progress", flat(plain_stated))
         for rejection in ("failed:", "unrecognizedarguments", "invalid"):
