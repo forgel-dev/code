@@ -3518,5 +3518,265 @@ class LateFeedCompletionTest(FeedCase):
         self.assertNotIn("not completed", shown)
 
 
+class VisibleActionRowTest(FeedCase):
+    def test_a_long_target_keeps_one_row_and_the_state_word_last(self) -> None:
+        state = {
+            "project": "acme",
+            "tasks": [
+                {"id": "t-1", "state": "running", "title": "the checks task"}
+            ],
+            "release": {"version": "0.9.0", "state": "running", "stage": "audit"},
+        }
+        session = self.start(state, project="acme", drawn=True, size=(100, 40))
+        session.start_work_feed()
+        self.drain_until(
+            session,
+            lambda: any("in progress: t-1" in row for row in session.section),
+            "the opening snapshot never arrived",
+        )
+        target = "app/fixture_notes/for_the_owner/" + "deeply_nested/" * 8 + "note.txt"
+        shared = {
+            "project": "acme",
+            "actor": "project agent",
+            "stage": "coding",
+            "action": "read_file",
+            "target": target,
+            "work": "task",
+            "work_id": "t-1",
+        }
+        self.daemon.push_event("activity", id="a-1", state="running", **shared)
+        self.daemon.push_event(
+            "activity", id="a-1", state="completed", detail="read 4 lines", **shared
+        )
+        self.drain_until(
+            session,
+            lambda: any(
+                "read_file" in row and row.rstrip().endswith("done")
+                for row in self.visible()
+            ),
+            "the settled action row never reached the visible screen:\n%s"
+            % "\n".join(self.visible()),
+        )
+        rows = self.visible()
+        matched = [
+            (index, ACTION_ENTRY_ROW.match(row))
+            for index, row in enumerate(rows)
+            if ACTION_ENTRY_ROW.match(row)
+        ]
+        self.assertEqual(len(matched), 1, "\n".join(rows))
+        index, match = matched[0]
+        self.assertEqual(match.group("tool"), "read_file")
+        self.assertEqual(match.group("state"), "done")
+        self.assertTrue(match.group("target"))
+        row = rows[index]
+        # The row never fills the display, so no terminal lays it out again as
+        # a wrapped row, and the state word stays its last token.
+        self.assertLess(screen.visible_width(row), 100, row)
+        self.assertTrue(row.rstrip().endswith("done"), row)
+        attribution = rows[index + 1]
+        self.assertIn("read 4 lines", attribution)
+        self.assertLess(screen.visible_width(attribution), 100, attribution)
+
+    def visible(self) -> list:
+        return ["".join(row).rstrip() for row in self.screen.display.rows]
+
+
+class OutcomePairingTest(FeedCase):
+    def test_an_outcome_with_another_identifier_settles_the_running_action(self):
+        state = {
+            "project": "acme",
+            "tasks": [],
+            "release": {"version": "0.9.0", "state": "running", "stage": "audit"},
+        }
+        session = self.start(state, project="acme", drawn=True, size=(100, 32))
+        session.composition.add_answer(screen.LIVE)
+        session.on_event(
+            stream.Event(
+                stream.ACTION,
+                {
+                    "id": "say.1",
+                    "name": "read_file",
+                    "target": "app/notes.txt",
+                    "outcome": screen.ACTION_STARTED,
+                },
+            )
+        )
+        session.paint()
+        self.assertIn("running", self.drawn())
+        session.on_event(
+            stream.Event(
+                stream.ACTION,
+                {
+                    "id": "call-9",
+                    "name": "read_file",
+                    "target": "app/notes.txt",
+                    "outcome": screen.ACTION_DONE,
+                    "result": "read 3 lines",
+                },
+            )
+        )
+        session.composition.finish(screen.DONE)
+        session.paint()
+        entries = [
+            entry for entry in self.drawn_actions() if "app/notes.txt" in entry
+        ]
+        self.assertEqual(len(entries), 1, self.drawn())
+        self.assertTrue(entries[0].splitlines()[0].endswith("done"), self.drawn())
+        self.assertIn("read 3 lines", entries[0])
+        self.assertNotIn("not completed", self.drawn())
+        self.assertNotIn("running", self.drawn())
+
+
+class IndicatorLiveWorkTest(FeedCase):
+    def test_the_indicator_names_the_live_work_action_while_a_request_runs(self):
+        state = {
+            "project": "acme",
+            "tasks": [],
+            "release": {"version": "0.9.0", "state": "running", "stage": "audit"},
+            "say": [{"sleep": 1.2}, {"text": "the answer"}, {"final": {"ok": True}}],
+        }
+        session = self.start(state, project="acme", drawn=True, size=(100, 40))
+        session.start_work_feed()
+        time.sleep(0.2)
+        session.drain_work_feed()
+        session.submit("look at the notes")
+        started = time.monotonic()
+        shown = ""
+        while time.monotonic() - started < 0.8:
+            self.daemon.push_event(
+                "activity",
+                project="acme",
+                id="a-1",
+                state="running",
+                actor="project agent",
+                stage="coding",
+                action="read_file",
+                target="app/notes/a.txt",
+                work="task",
+            )
+            session.drain_work_feed()
+            session.paint()
+            shown = "\n".join(self.visible())
+            if "read_file app/notes/a.txt" in shown:
+                break
+            time.sleep(0.05)
+        self.assertIn("read_file app/notes/a.txt", shown)
+        self.assertNotIn("working on the request", shown)
+        session.wait_for_idle(10.0)
+
+    def visible(self) -> list:
+        return ["".join(row).rstrip() for row in self.screen.display.rows]
+
+
+class RequestStreamWorkProgressTest(FeedCase):
+    def test_a_task_progress_on_the_request_stream_shows_the_arrow_once(self):
+        state = {
+            "project": "acme",
+            "tasks": [
+                {
+                    "id": "t-1",
+                    "state": "running",
+                    "title": "the checks task",
+                    "stage": "implementing the change",
+                }
+            ],
+            "release": {"version": "0.9.0", "state": "running", "stage": "audit"},
+        }
+        session = self.start(state, project="acme", drawn=True, size=(100, 34))
+        session.start_work_feed()
+        self.drain_until(
+            session,
+            lambda: any("in progress: t-1" in row for row in session.section),
+            "the opening snapshot never arrived",
+        )
+        event = stream.classify(
+            {
+                "kind": "progress",
+                "event": "progress",
+                "project": "acme",
+                "work": "task",
+                "id": "t-1",
+                "task": "t-1",
+                "title": "the checks task",
+                "stage": "done",
+                "task_stage": "running the quality checks",
+                "tasks": {"finished": 1, "total": 1},
+            }
+        )
+        self.assertIsNotNone(event)
+        self.assertEqual(event.kind, stream.WORK)
+        session.apply_work_report(event.data)
+        # The same report arriving again on the work feed adds nothing.
+        session.apply_work_report(event.data)
+        session.paint()
+        rows = [row for row in self.drawn().splitlines() if row.startswith("▸")]
+        transitions = [row for row in rows if "running → done" in row]
+        self.assertEqual(len(transitions), 1, self.drawn())
+        self.assertIn("t-1", transitions[0])
+        self.assertIn("done", transitions[0])
+
+
+class OpeningStateAfterFirstPaintTest(unittest.TestCase):
+    def test_the_logo_stays_the_first_visible_row_when_the_state_lands(self):
+        import tests.test_startup_history as startup
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        home = Path(tmp.name)
+        saved = dict(os.environ)
+        self.addCleanup(lambda: (os.environ.clear(), os.environ.update(saved)))
+        os.environ.clear()
+        os.environ.update({"TERM": "xterm-256color"})
+        state = {
+            "project": {"id": "acme", "name": "acme"},
+            "tasks": [
+                {"id": "t-1", "state": "done", "title": "first"},
+                {"id": "t-2", "state": "done", "title": "second"},
+                {"id": "t-3", "state": "done", "title": "third"},
+                {"id": "t-4", "state": "queued", "title": "fourth"},
+            ],
+            # A release that finished carries its last stage; it is not under
+            # way, so no stage of it is reported when the session opens.
+            "release": {
+                "version": "0.9.0",
+                "state": "published",
+                "stage": "finalizing and publishing the release",
+            },
+        }
+        daemon = start_daemon(self, home / "engine-home", handler=state_handler(state))
+        os.environ["FORGEL_HOME"] = str(daemon.home)
+        workspace = home / "ws"
+        workspace.mkdir()
+        transcript = startup.Transcript(
+            home / "session" / "conversations", str(workspace)
+        )
+        transcript.sync(startup.turns(16))
+        out = startup.Screen(100, 50)
+        session = interactive.InteractiveSession(
+            Engine(str(home / "forgel")),
+            Session(home / "session" / "session.json"),
+            out,
+            out,
+            terminal=Terminal(out, out, size=(100, 50)),
+            place=str(workspace),
+        )
+        self.addCleanup(close_session, session)
+        session.engine_version = "0.24.0"
+        session.resolve_active_project()
+        session.paint()
+        self.assertEqual(out.rows()[0], interactive.LOGO[0])
+        session.refresh(quiet=True)
+        session.paint()
+        rows = out.rows()
+        visible = "\n".join(rows)
+        self.assertEqual(rows[0], interactive.LOGO[0], visible)
+        self.assertIn("Forgel Code %s" % interactive.__version__, visible)
+        self.assertIn("Engine 0.24.0", visible)
+        self.assertIn(interactive.PROMPT, visible)
+        self.assertGreater(len(startup.history_rows(rows)), 0, visible)
+        self.assertLess(len(startup.history_rows(rows)), 32, visible)
+        self.assertNotIn("release stage:", visible)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -37,10 +37,14 @@ MAX_SECTION_ROWS = 2
 # the current release and one for the current task.
 BLOCK_ROWS = 2
 # Rows the opening screen keeps free under the recent history so the state
-# the session reads as it opens — its release row and the rows the work
-# state and its section take — lands without pushing the identity off the
-# screen.
-STARTUP_SPARE_ROWS = MAX_SECTION_ROWS + 4
+# the session reads as it opens — its release row, the rows the work state
+# and its section take and what the work reports just after — lands without
+# pushing the identity off the screen.
+STARTUP_SPARE_ROWS = MAX_SECTION_ROWS + 8
+# Rows the state the session reads as it opens takes beside the live region:
+# its title, the project and release rows and the statement of the work, with
+# the rows the working-state section takes when it appears.
+OPENING_STATE_ROWS = MAX_SECTION_ROWS + 4
 
 # The regions the interactive screen is drawn in. Each carries a colour of its
 # own, so the owner tells at a glance where a part of the screen belongs: the
@@ -1241,16 +1245,30 @@ class Composition:
             shown_reason = shorten(reason, max(8, width // 3))
             shortened = shown_reason != reason
             reason_part = "  " + shown_reason
+        room = self.action_row_room(width, head, tail, reason_part)
+        if target:
+            shortened = shortened or shorten(target, room) != target
+        return shortened
+
+    @staticmethod
+    def action_row_room(
+        width: int, head: str, tail: str, reason_part: str = ""
+    ) -> int:
+        """The cells an action row gives its target, keeping one cell free.
+
+        An entry's own row is one row of the main area: the target is cut to
+        what is left beside the action, the reason and the state word, and one
+        cell stays free at the end so the row never fills the display and is
+        never laid out again as a wrapped row.
+        """
         room = (
             width
             - cell_width(head)
             - cell_width(tail)
             - cell_width(reason_part)
-            - 1
+            - 2
         )
-        if target:
-            shortened = shortened or shorten(target, max(8, room)) != target
-        return shortened
+        return max(1, room)
 
     def details_item(
         self, width: int = 80, height: Optional[int] = None
@@ -1398,16 +1416,10 @@ class Composition:
             # A failed action states why before its outcome, so the outcome
             # stays the last word of the row and the compact shape holds.
             reason_part = "  " + shorten(reason, max(8, width // 3))
-        room = (
-            width
-            - cell_width(head)
-            - cell_width(tail)
-            - cell_width(reason_part)
-            - 1
-        )
-        # The target is never dropped from the entry: a line that does not fit
-        # beside a long action name wraps instead.
-        shown = shorten(target, max(8, room)) if target else ""
+        room = self.action_row_room(width, head, tail, reason_part)
+        # The target is shortened to what fits beside the action name and the
+        # state word, so the entry stays one row with its state word last.
+        shown = shorten(target, room) if target else ""
         row = head + (" " + shown if shown else "") + reason_part + tail
         lines = word_rows(row, width)
         lines.extend(self.action_attribution_lines(data, width))
@@ -1451,7 +1463,7 @@ class Composition:
         if not parts:
             return []
         indent = "    "
-        room = max(8, width - len(indent))
+        room = max(1, width - cell_width(indent) - 1)
         # The attribution keeps one row, the result it carries kept before the
         # details a reader can look up elsewhere, so an entry takes no more of
         # the main area than its own row and the line under it.
@@ -2927,7 +2939,12 @@ class ScreenPainter:
         follow = self._follow_rows(composition, count, width, dialog, height)
         room = height - len(self.identity) - follow - len(region)
         rows = self._display_rows(history, width)
-        if sum(rows) <= room:
+        # The state the session reads as it opens and the rows of its section
+        # land just after the opening screen; when the state is not yet part of
+        # the journal, the history leaves them their room so the identity stays
+        # the first row of the screen.
+        opening = 0 if follow else min(OPENING_STATE_ROWS, max(0, room - 3))
+        if sum(rows) + opening <= room:
             # The whole restored history fits the screen beside the identity,
             # the state and the live region: the opening screen is unchanged.
             return identity

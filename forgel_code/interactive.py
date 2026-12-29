@@ -3775,12 +3775,19 @@ def feed_release_name(payload: Any) -> Optional[str]:
 
 
 def release_stage(payload: Any) -> Optional[str]:
-    """The stage the release an answer reports has reached, if it names one."""
+    """The stage the release an answer reports has reached, if it names one.
+
+    A release the engine reports as finished, published or closed is no release
+    under way: its last stage is no stage the release is passing through, so it
+    names none, exactly as the release row states nothing is under way.
+    """
     if not isinstance(payload, dict):
         return None
     for key in RELEASE_KEYS:
         value = payload.get(key)
         if isinstance(value, dict):
+            if not release_present(value):
+                return None
             stage = _field(value, RELEASE_STAGE_KEYS)
             if stage:
                 return stage
@@ -5966,10 +5973,19 @@ class InteractiveSession:
         return self.composition.set_indicator(wanted)
 
     def begin_indicator(self) -> None:
-        """Show the indicator from the moment a request is in flight."""
+        """Show the indicator from the moment a request is in flight.
+
+        Work the live feed already reports as running names the action the
+        indicator shows from its first moment, so the row never falls back to a
+        placeholder while a concrete action is running.
+        """
         with self.paint_lock:
             self.indicator_on = True
             self.indicator_action = None
+            for item in self.composition.running_actions():
+                shown = indicator_action_text(item.data)
+                if shown:
+                    self.indicator_action = shown
             self.sync_indicator()
 
     def update_indicator(self, action: str) -> None:
@@ -7489,6 +7505,33 @@ class InteractiveSession:
             return ""
         return self.action_reference(source.data, fallback)
 
+    def running_match(self, data: Dict[str, Any]) -> Optional[Item]:
+        """The action still running that one report of the run settles.
+
+        The run names the action it performed and its outcome in reports of
+        their own, which may carry different identifiers or leave the target of
+        the outcome out. The action already shown and still running — the same
+        action, and the same target when the report names one — is settled by
+        that report; an action already settled is never matched again.
+        """
+        if not (data.get("name") or data.get("target")):
+            return None
+        if data.get("outcome") == ACTION_STARTED:
+            # A starting report opens its own entry; only an outcome settles
+            # an action already running.
+            return None
+        for groups in (self.stream_action_list, self.feed_action_list):
+            for items in groups.values():
+                for candidate in items:
+                    if (
+                        candidate.kind == ACTION
+                        and str(candidate.data.get("outcome") or "")
+                        == ACTION_STARTED
+                        and self.same_action(candidate.data, data)
+                    ):
+                        return candidate
+        return None
+
     def action_key(self, data: Dict[str, Any], scope: str = "") -> tuple:
         """What makes two reports the same action when neither names its id."""
         return (
@@ -7647,6 +7690,8 @@ class InteractiveSession:
                 held = str(matched.data.get("id") or "")
                 if not identifier or not held or held == identifier:
                     item = matched
+        if item is None and not retry_ref:
+            item = self.running_match(data)
         final_states = (ACTION_DONE, ACTION_FAILED, ACTION_NOT_COMPLETED)
         if (
             item is None
@@ -7749,7 +7794,7 @@ class InteractiveSession:
             action["project_key"] = key
             if self.add_feed_action(action):
                 changed = True
-            if self.indicator_on and action.get("outcome") == ACTION_STARTED:
+            if self.indicator_on:
                 # The work reported beside the request names the action under
                 # way, so the in-flight indicator follows that action too.
                 shown = indicator_action_text(action)
@@ -8793,6 +8838,12 @@ class InteractiveSession:
                             item = matched
             if item is None and not retry_ref:
                 item = self.pair_action(self.feed_action_list.get(key, []), data)
+            if item is None and not retry_ref:
+                # The run reports the action it performed and its outcome under
+                # identifiers of their own, and the outcome may name the action
+                # without its target: it settles the action still running of
+                # that name and target, and never rewrites one already settled.
+                item = self.running_match(data)
             created = False
             if item is not None and item.kind == ACTION:
                 # The same action reported again settles that one entry; a new
@@ -8826,7 +8877,27 @@ class InteractiveSession:
         elif event.kind == stream.QUESTION:
             self.report_question(event.data, event.projects)
             return
+        elif event.kind == stream.WORK:
+            if self.apply_work_report(event.data):
+                self.paint()
+            return
         self.paint()
+
+    def apply_work_report(self, payload: Dict[str, Any]) -> bool:
+        """Apply one progress report of the work the request stream carries.
+
+        The work a request moves — a task's status or stage, a release's stage —
+        reaches the session as the work feed reports it as well; a report that
+        came on the request's own stream is applied on the same state and shows
+        the same entries, and one the session already showed adds nothing.
+        """
+        report = dict(payload)
+        name = str(report.get("event") or "").strip().lower()
+        if not name or name == stream.WORK:
+            name = str(report.get("kind") or report.get("type") or "").strip().lower()
+        report["event"] = name if name and name != stream.WORK else "progress"
+        with self.state_lock:
+            return self.apply_feed_event(report)
 
     def action_text(self, event: stream.Event) -> Dict[str, Any]:
         """One action report as the session keeps it, its text masked.

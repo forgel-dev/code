@@ -31,6 +31,7 @@ TEXT = "text"
 ACTION = "action"
 PROPOSAL = "proposal"
 QUESTION = "question"
+WORK = "work"
 
 # The kinds a text event names itself with.
 TEXT_KINDS = frozenset(["text", "delta", "reply", "chunk", "token", "message", "output"])
@@ -632,6 +633,17 @@ def _event_of(payload: Dict[str, Any]) -> Optional[Event]:
         # A progress record that settles or advances an action already named
         # by its identifier is that action's later report.
         return _action_event(payload)
+    if (
+        kind not in TEXT_KINDS
+        and str(payload.get("work") or "").strip().lower() in ("task", "release")
+        and any(
+            field in payload
+            for field in ("stage", "task_stage", "release_stage", "activity", "final")
+        )
+    ):
+        # A progress report of the work itself — a task's status or stage, a
+        # release's stage — names the work it moves in its own fields.
+        return Event(WORK, dict(payload))
     if kind in TEXT_KINDS or any(field in payload for field in TEXT_FIELDS):
         text = _first(payload, TEXT_FIELDS)
         if text is None:
