@@ -24,11 +24,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from forgel_code import interactive  # noqa: E402
+from forgel_code import interactive, markup, screen  # noqa: E402
 from forgel_code.engine import Engine  # noqa: E402
 from forgel_code.keys import Key  # noqa: E402
 from forgel_code.session import Session  # noqa: E402
 from forgel_code.terminal import Terminal  # noqa: E402
+from tests.display import Display  # noqa: E402
 from tests.fake_daemon import close_session, start_daemon  # noqa: E402
 from tests.test_in_flight_indicator import Screen, wait_for  # noqa: E402
 
@@ -608,6 +609,127 @@ class InterleavedEntryTest(VisibilityCase):
         self.assertIn(message, shown)
         self.assertIn("the answer after the entry", shown)
         self.assertEqual(shown.count(message), 1, shown)
+
+
+class BoundedWaitingRowsTest(unittest.TestCase):
+    """Waiting messages never push the input frame or the block off the screen."""
+
+    LABELS = {
+        "dialog": "dialog",
+        "answer": "answer",
+        "state": "state",
+        "you": "you",
+        "interrupted": "(interrupted)",
+        "above": "… %d earlier lines",
+        "failed": "(the answer failed)",
+    }
+    WIDTH = 40
+    HEIGHT = 12
+
+    def composition(self) -> screen.Composition:
+        comp = screen.Composition(dict(self.LABELS), markup.RAW)
+        comp.set_block(
+            [
+                "project: acme · release: 0.16.0 · stage: coding · tasks: 1 of 3 finished",
+                "task: t-2 write the docs · stage: coding",
+            ]
+        )
+        return comp
+
+    def paint(self, comp: screen.Composition):
+        display = Display(self.WIDTH, self.HEIGHT)
+        painter = screen.ScreenPainter(display.write, self.WIDTH)
+        painter.paint(comp, self.WIDTH, self.HEIGHT, "typed", "forgel> ", 6)
+        return painter, display
+
+    def waiting_room(self) -> int:
+        return self.HEIGHT - 1 - screen.BLOCK_ROWS - screen.INPUT_MIN_ROWS
+
+    def assert_frame_keeps_its_place(self, painter, comp) -> None:
+        region = painter.region
+        self.assertLessEqual(len(region), self.HEIGHT, region)
+        block = comp.block_lines(self.WIDTH)
+        self.assertEqual(len(block), screen.BLOCK_ROWS)
+        self.assertEqual(region[-screen.BLOCK_ROWS:], block)
+        bottom_index = len(region) - screen.BLOCK_ROWS - 1
+        bottom = region[bottom_index]
+        self.assertTrue(bottom.startswith(screen.INPUT_BOTTOM_LEFT), bottom)
+        self.assertTrue(bottom.endswith(screen.INPUT_BOTTOM_RIGHT), bottom)
+        tops = [
+            index
+            for index, row in enumerate(region)
+            if row.startswith(screen.INPUT_TOP_LEFT)
+        ]
+        self.assertEqual(len(tops), 1, region)
+        self.assertGreaterEqual(bottom_index - tops[0] + 1, screen.INPUT_MIN_ROWS)
+        row, _column = painter.caret
+        self.assertGreater(row, tops[0])
+        self.assertLess(row, bottom_index)
+
+    def assert_display_shows_the_frame(self, display, comp) -> None:
+        self.assertEqual(display.history, [])
+        rows = [
+            screen.STYLE.sub("", "".join(row)).rstrip()
+            for row in display.rows
+        ]
+        block = [
+            screen.STYLE.sub("", row).rstrip()
+            for row in comp.block_lines(self.WIDTH)
+        ]
+        bottoms = [
+            index
+            for index, row in enumerate(rows)
+            if row.startswith(screen.INPUT_BOTTOM_LEFT)
+            and row.endswith(screen.INPUT_BOTTOM_RIGHT)
+        ]
+        self.assertEqual(len(bottoms), 1, rows)
+        bottom = bottoms[0]
+        self.assertEqual(
+            rows[bottom + 1:bottom + 1 + screen.BLOCK_ROWS],
+            block,
+            rows,
+        )
+        for row in rows[bottom + 1 + screen.BLOCK_ROWS:]:
+            self.assertEqual(row, "", rows)
+
+    def test_a_queued_message_longer_than_the_window_keeps_the_frame_and_block(
+        self,
+    ) -> None:
+        comp = self.composition()
+        message = " ".join("word%d" % index for index in range(120))
+        comp.add_owner(message, waiting=True)
+        full = comp.waiting_lines(self.WIDTH)
+        self.assertGreater(len(full), self.HEIGHT)
+
+        painter, display = self.paint(comp)
+        self.assert_frame_keeps_its_place(painter, comp)
+        self.assert_display_shows_the_frame(display, comp)
+        waiting_room = self.waiting_room()
+        self.assertEqual(painter.region[:waiting_room], full[-waiting_room:])
+
+    def test_several_queued_messages_longer_than_the_window_keep_the_frame_and_block(
+        self,
+    ) -> None:
+        comp = self.composition()
+        messages = [
+            "queued message %d " % index
+            + " ".join("part%d_%d" % (index, part) for part in range(40))
+            for index in range(3)
+        ]
+        for message in messages:
+            comp.add_owner(message, waiting=True)
+        full = comp.waiting_lines(self.WIDTH)
+        self.assertGreater(len(full), self.HEIGHT)
+
+        painter, display = self.paint(comp)
+        self.assert_frame_keeps_its_place(painter, comp)
+        self.assert_display_shows_the_frame(display, comp)
+        waiting_room = self.waiting_room()
+        self.assertEqual(painter.region[:waiting_room], full[-waiting_room:])
+        self.assertIn(
+            "part2_39",
+            "".join(row.strip() for row in painter.region),
+        )
 
 
 if __name__ == "__main__":

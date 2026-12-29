@@ -3181,8 +3181,15 @@ class ScreenPainter:
         The block keeps its two rows directly below the input window, so the
         frame around the text keeps room for them on every drawing.
         """
-        waiting = composition.waiting_lines(width)
         limit = max(0, height - 1 - BLOCK_ROWS)
+        waiting = composition.waiting_lines(width)
+        # The messages still waiting their turn keep the rows the display
+        # leaves above the input window and the block under it, the newest
+        # rows nearest the window first, so a long message or several of them
+        # never push the window or the block off the screen.
+        waiting_room = max(0, limit - INPUT_MIN_ROWS)
+        if len(waiting) > waiting_room:
+            waiting = waiting[len(waiting) - waiting_room:] if waiting_room else []
         room = max(0, limit - INPUT_MIN_ROWS - len(waiting))
         running = composition.running_action_lines(width, room)
         section = composition.section_lines(width)
