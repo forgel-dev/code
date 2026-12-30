@@ -822,13 +822,33 @@ class SettledOutcomeTest(LiveCase):
         self.open()
         self.send("hang on")
         self.wait_for_section("in progress: t-4 wait for the lock")
+        started = time.monotonic()
         self.session.dispatch(Key("interrupt"))
         self.wait_for_idle()
+        self.assertLess(
+            time.monotonic() - started,
+            5.0,
+            "the interrupted request only ended once its answer stream ended",
+        )
         rows = self.section()
         self.assertTrue(
             rows[0].startswith("interrupted: t-4 wait for the lock"), rows
         )
         self.assertNotIn("in progress", "\n".join(rows))
+        # The stop reached the request the daemon was running, not a request
+        # the daemon had never heard of.
+        said = [
+            entry for entry in self.daemon.requests if entry["operation"] == "say"
+        ]
+        interrupts = [
+            entry
+            for entry in self.daemon.requests
+            if entry["operation"] == "interrupt"
+        ]
+        self.assertEqual(len(interrupts), 1)
+        self.assertEqual(
+            interrupts[0]["params"].get("request_id"), said[0]["request_id"]
+        )
 
     def test_the_next_work_replaces_the_settled_outcome(self) -> None:
         self.open()

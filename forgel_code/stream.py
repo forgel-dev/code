@@ -15,6 +15,7 @@ terminal outcome still works, its answer simply arrives whole.
 from __future__ import annotations
 
 import json
+import os
 import threading
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
@@ -739,7 +740,10 @@ class Runner:
         self.on_event = on_event
         self.on_finish = on_finish
         self.stream: Optional[Any] = None
-        self.request_id: Optional[str] = None
+        # The request names itself before the daemon starts answering it, so a
+        # stop asked for while the answer has not started arriving yet reaches
+        # the request that is running instead of finding no request to stop.
+        self.request_id: Optional[str] = os.urandom(16).hex()
         self.awaiting_input = False
         self.stderr: List[str] = []
         self.interrupted = False
@@ -863,9 +867,12 @@ class Runner:
         fields: Optional[Dict[str, Any]] = None
         interrupted = False
         try:
-            stream = self.daemon.stream(self.operation, self.params)
+            stream = self.daemon.stream(
+                self.operation, self.params, request_id=self.request_id
+            )
             self.stream = stream
-            self.request_id = stream.request_id
+            if getattr(stream, "request_id", None):
+                self.request_id = stream.request_id
             if self.interrupted:
                 interrupted = True
             else:

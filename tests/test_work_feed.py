@@ -739,6 +739,39 @@ class InterruptOutcomeTest(ScriptCase):
             interrupts[0]["params"].get("request_id"), said[0]["request_id"]
         )
 
+    def test_a_request_whose_answer_has_not_started_is_reached_by_the_interrupt(
+        self,
+    ) -> None:
+        self.script([{"sleep": 30.0}, {"final": {"ok": True}}])
+        session = self.session()
+        session.submit("hang on")
+        self.assertTrue(
+            wait_for(
+                lambda: any(
+                    entry["operation"] == "say"
+                    for entry in self.daemon.requests
+                )
+            )
+        )
+        started = time.monotonic()
+        session.interrupt()
+        self.assertTrue(session.wait_for_idle(10), self.output())
+        self.assertLess(
+            time.monotonic() - started,
+            5.0,
+            "the interrupted request only ended after its stream timed out",
+        )
+        self.assertIn("(interrupted", self.output())
+        said = [
+            entry for entry in self.daemon.requests if entry["operation"] == "say"
+        ]
+        self.assertEqual(len(said), 1)
+        interrupts = self.interrupts()
+        self.assertEqual(len(interrupts), 1)
+        self.assertEqual(
+            interrupts[0]["params"].get("request_id"), said[0]["request_id"]
+        )
+
     def test_a_completed_request_is_not_reported_interrupted(self) -> None:
         self.script([{"text": "the finished answer"}, {"final": {"ok": True}}])
         session = self.session()
@@ -792,11 +825,38 @@ class _CompletedDaemon:
         self.interrupts = []
         self.input_ends = []
 
-    def stream(self, operation, params):
+    def stream(self, operation, params, request_id=None):
         return _CompletedStream(self.result)
 
     def interrupt(self, request_id):
         self.interrupts.append(request_id)
+        return {"ok": True}
+
+    def end_answer_input(self, request_id):
+        self.input_ends.append(request_id)
+        return {"ok": True}
+
+
+class _OpeningDaemon:
+    """A daemon whose stream stays open without answering until it is stopped."""
+
+    def __init__(self, result) -> None:
+        self.result = result
+        self.opened = threading.Event()
+        self.release = threading.Event()
+        self.named = None
+        self.interrupts = []
+        self.input_ends = []
+
+    def stream(self, operation, params, request_id=None):
+        self.named = request_id
+        self.opened.set()
+        self.release.wait(5.0)
+        return _CompletedStream(self.result)
+
+    def interrupt(self, request_id):
+        self.interrupts.append(request_id)
+        self.release.set()
         return {"ok": True}
 
     def end_answer_input(self, request_id):
@@ -827,6 +887,22 @@ class RunnerCompletionTest(unittest.TestCase):
         self.assertEqual(len(finished), 1)
         self.assertFalse(finished[0].interrupted)
 
+    def test_the_request_names_itself_before_its_answer_starts_arriving(self) -> None:
+        daemon = _OpeningDaemon(self.result())
+        finished = []
+        runner = stream.Runner(daemon, "say", {}, lambda event: None, finished.append)
+        runner.start()
+        self.assertTrue(daemon.opened.wait(5.0))
+        self.assertTrue(daemon.named)
+        self.assertEqual(daemon.named, runner.request_id)
+        # The answer has not started arriving yet; stopping the request still
+        # reaches the request the daemon is running.
+        runner.interrupt()
+        self.assertEqual(daemon.interrupts, [daemon.named])
+        runner.join(5.0)
+        self.assertEqual(len(finished), 1)
+        self.assertTrue(finished[0].interrupted)
+
     def test_an_interrupt_during_the_outcome_still_reports_the_completion(self) -> None:
         daemon = _CompletedDaemon(None)
         holder = []
@@ -848,6 +924,53 @@ class RunnerCompletionTest(unittest.TestCase):
         self.assertEqual(len(finished), 1)
         self.assertFalse(finished[0].interrupted)
         self.assertFalse(finished[0].failed())
+
+
+class InterruptHookFailureTest(unittest.TestCase):
+    """A hook the fixture runs as a request stops must not fail unnoticed."""
+
+    def test_a_failing_interrupt_hook_surfaces_when_the_daemon_closes(self) -> None:
+        def failing_hook() -> None:
+            raise RuntimeError("the stop hook failed")
+
+        def handler(request) -> bool:
+            if request.name == "say":
+                request.on_interrupt.append(failing_hook)
+                request.interrupted.wait(5.0)
+                return True
+            request.result({"ok": True})
+            return True
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        home = Path(tmp.name)
+        server = start_daemon(self, home / "hook-home", handler=handler, env={})
+        daemon = Daemon(Engine("forgel"))
+
+        def start() -> None:
+            try:
+                daemon.stream("say", {"text": "work"}, request_id="req-hook")
+            except Exception:
+                pass
+
+        thread = threading.Thread(target=start, daemon=True)
+        thread.start()
+        self.assertTrue(
+            wait_for(
+                lambda: any(
+                    entry["request_id"] == "req-hook"
+                    for entry in server.requests
+                )
+            )
+        )
+        try:
+            daemon.interrupt("req-hook")
+        except Exception:
+            pass
+        thread.join(5.0)
+        self.assertTrue(server.interrupt_failures)
+        with self.assertRaisesRegex(RuntimeError, "the stop hook failed"):
+            server.close()
 
 
 class StreamFailureTest(ScriptCase):

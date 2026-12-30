@@ -1102,7 +1102,13 @@ def _live_work_handler(request: _Request) -> bool:
         return True
     elif text.startswith("hang on"):
         publish([{"id": "t-4", "state": "running", "title": "wait for the lock"}])
-        time.sleep(30.0)
+        deadline = time.monotonic() + 30.0
+        while time.monotonic() < deadline and not request.interrupted.is_set():
+            time.sleep(0.02)
+        if request.interrupted.is_set():
+            # The stopped work is no longer being worked on, so the engine
+            # stops reporting a running task.
+            publish(())
     elif text.startswith("watch the locked task"):
         publish([{"id": "t-6", "state": "running", "title": "use password=hunter2"}])
         time.sleep(1.2)
@@ -1676,6 +1682,10 @@ class DaemonServer:
         self._event_write_lock = threading.Lock()
         self._event_connections: set = set()
         self.input_ends: List[str] = []
+        # A hook the fixture runs as a request stops must not fail unnoticed:
+        # the failure is kept and surfaces when the daemon is closed, so the
+        # stopped state a scenario asserts is known to have been produced.
+        self.interrupt_failures: List[BaseException] = []
         self.api_version = API_VERSION
         self.event_subscriptions: List[Optional[str]] = []
         self._stop = threading.Event()
@@ -1714,6 +1724,10 @@ class DaemonServer:
             pass
         self.drop_event_connections()
         self._thread.join(2.0)
+        if self.interrupt_failures:
+            failure = self.interrupt_failures.pop(0)
+            self.interrupt_failures.clear()
+            raise failure
 
     def drop_event_connections(self) -> None:
         """Close the open work-event subscriptions, as a lost connection does."""
@@ -2300,11 +2314,21 @@ class DaemonServer:
             return
         target.interrupted.set()
         target.inputs.put("\x00EOF\x00")
+        failure: Optional[BaseException] = None
         for callback in list(target.on_interrupt):
             try:
                 callback()
-            except Exception:
-                pass
+            except BaseException as exc:
+                failure = exc
+                with self._lock:
+                    self.interrupt_failures.append(exc)
+                break
+        if failure is not None:
+            request.error(
+                "internal_error",
+                "the interrupt hook failed: %s" % failure,
+            )
+            return
         request.result(
             {
                 "ok": True,
