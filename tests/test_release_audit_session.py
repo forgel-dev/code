@@ -971,30 +971,150 @@ class WholeSessionProofTest(InstalledCase):
         )
         self.assertIn("• read_file src/entry.py  done", partial)
 
-        session.send("write it down")
-        typed = session.wait_for(
-            lambda shown: any(
-                line.startswith(screen.INPUT_SIDE + " " + PROMPT + "write it down")
-                for line in shown.split("\n")
-            ),
-            "characters typed during the answer never appeared in the input line",
+        # The owner types the next message key by key while the answer is still
+        # being produced: every character is visible in the input window within
+        # the established bound, and the rest of the answer keeps arriving on
+        # the screen while the owner is still typing.
+        message = "write it down while the answer is still arriving on the screen"
+        key_bound = 0.1
+        later_answer = "The tests around it still need work"
+        arrived_at = None
+        shown = ""
+
+        def input_holds(text: str) -> bool:
+            """Whether the input window shows ``text`` with the caret after it."""
+            rows = [row.rstrip() for row in shown.split("\n")]
+            tops = [
+                index
+                for index, row in enumerate(rows)
+                if row.startswith(screen.INPUT_TOP_LEFT)
+            ]
+            if not tops:
+                return False
+            top = max(tops)
+            bottom = next(
+                (
+                    index
+                    for index in range(top + 1, len(rows))
+                    if rows[index].startswith(screen.INPUT_BOTTOM_LEFT)
+                ),
+                None,
+            )
+            if bottom is None or bottom - top != 2:
+                return False
+            row = rows[top + 1]
+            head = screen.INPUT_SIDE + " " + PROMPT
+            tail = " " + screen.INPUT_SIDE
+            if not (row.startswith(head) and row.endswith(tail)):
+                return False
+            content = row[len(head): -len(tail)]
+            return (
+                content.startswith(text)
+                and content[len(text):].strip(" ") == ""
+                and session.caret_place()[1]
+                == 2 + screen.cell_width(PROMPT) + len(text)
+            )
+
+        for index, character in enumerate(message):
+            prefix = message[: index + 1]
+            started = time.monotonic()
+            session.send(character)
+            deadline = started + 5.0
+            while time.monotonic() < deadline:
+                shown = session.screen()
+                if input_holds(prefix):
+                    break
+                time.sleep(0.002)
+            else:
+                raise AssertionError(
+                    "the typed character %r never appeared in the input window:\n%s"
+                    % (character, session.screen())
+                )
+            elapsed = time.monotonic() - started
+            self.assertLess(
+                elapsed,
+                key_bound,
+                "the typed character %r was shown only %.3fs after its keystroke "
+                "while the answer was arriving" % (character, elapsed),
+            )
+            if index == 0:
+                self.assertTrue(
+                    self.open_marker.exists(),
+                    "typing was only possible after the answer had ended",
+                )
+                self.assertIn("state: the agent is working", shown)
+            if later_answer in self.flat(shown) and arrived_at is None:
+                arrived_at = index
+            if index + 1 < len(message):
+                # The next key follows before the session reads an idle moment,
+                # so the answer has to keep arriving while the owner types.
+                time.sleep(0.055)
+        self.assertIsNotNone(
+            arrived_at,
+            "the rest of the answer never arrived on the screen while the "
+            "owner was still typing",
         )
-        self.assertTrue(
-            self.open_marker.exists(),
-            "typing was only possible after the answer had ended",
+        self.assertLess(
+            arrived_at,
+            len(message) - 1,
+            "the rest of the answer arrived only once the owner stopped typing",
         )
-        self.assertIn("state: the agent is working", typed)
+        self.assertEqual(self.message_rows(shown), [message])
+
+        # Once the answer ends the screen shows the complete answer while the
+        # typed text still stands in the input window, unsent and unaltered,
+        # and nothing already shown above it was repeated or rewritten.
+        complete = session.wait_for(
+            lambda shown: later_answer in self.flat(shown)
+            and "state: ready for the next message" in shown,
+            "the complete answer never reached the screen after the answer ended",
+        )
+        self.assertEqual(
+            self.message_rows(complete),
+            [message],
+            "the typed message did not stand whole in the input window once "
+            "the answer had ended",
+        )
+        self.assertEqual(
+            self.flat(complete).count("The entry point opens the settings file"),
+            1,
+            "a row already shown above the input window was repeated",
+        )
+        self.assertEqual(
+            self.flat(complete).count(later_answer),
+            1,
+            "a row of the answer already shown was repeated",
+        )
+        self.assertEqual(
+            self.flat(complete).count("• read_file src/entry.py done"),
+            1,
+            "an action row already shown above the input window was repeated",
+        )
+        self.assertIn(
+            "project: none (no project is set) · no release under way",
+            self.flat(complete),
+            "the block below the input window stopped showing the work state",
+        )
+        self.assertIn(
+            "no task under way · no project is set",
+            self.flat(complete),
+            "the block below the input window stopped showing the task state",
+        )
         session.send("\r")
 
-        # The message submitted during the answer is handled afterwards, in the
-        # same session: its request starts only once the first one has ended.
+        # The typed message is still sent unchanged, and its request starts
+        # only once the first answer has ended.
         session.wait_for(
             lambda _shown: len(self.starts()) >= 2,
-            "the message submitted during the answer never reached the agent",
+            "the typed message never reached the agent",
         )
         starts, ends = self.starts(), self.ends()
         self.assertEqual(starts[0]["text"], "inspect the entry point")
-        self.assertTrue(starts[1]["text"].startswith("write it down"))
+        self.assertEqual(
+            starts[1]["text"].split("\n", 1)[0],
+            message,
+            "the message that reached the agent was not the one that was typed",
+        )
         self.assertGreaterEqual(
             starts[1]["time"],
             ends[0]["time"],
@@ -1154,7 +1274,7 @@ class WholeSessionProofTest(InstalledCase):
         # -- the conversation is restored and continued -------------------
         again = self.start_session(self.workplace)
         restored = again.stable()
-        turns = ("inspect the entry point", "write it down", "change the notes")
+        turns = ("inspect the entry point", message, "change the notes")
         positions = []
         for message in turns:
             turn = "you " + message
