@@ -2057,6 +2057,52 @@ class PlainPipInstallTest(unittest.TestCase):
         self.assertIn("forgel-code", result.stdout)
 
 
+class SourceCheckToolsetTest(InstallerCase):
+    """The source validation decides from the tree itself.
+
+    A run whose PATH offers no working external search tool still accepts the
+    checkout it installs from, and still refuses a directory that is another
+    project.
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        shim = self.base / "no-grep"
+        shim.mkdir()
+        broken = shim / "grep"
+        broken.write_text("#!/bin/sh\nexit 127\n", encoding="utf-8")
+        broken.chmod(0o755)
+        self.env["PATH"] = "%s%s%s" % (
+            shim,
+            os.pathsep,
+            self.env.get("PATH", ""),
+        )
+
+    def test_the_checkout_is_installed_when_grep_cannot_answer(self) -> None:
+        result = self.install()
+        self.assertEqual(
+            result.returncode,
+            0,
+            "install.sh failed without a working grep:\n%s\n%s"
+            % (result.stdout, result.stderr),
+        )
+        self.assertIn("forgel-code %s" % _source_version(), result.stdout)
+
+    def test_a_foreign_tree_is_still_refused_without_grep(self) -> None:
+        foreign = self.base / "not-forgel-code"
+        (foreign / "forgel_code").mkdir(parents=True)
+        (foreign / "pyproject.toml").write_text(
+            '[project]\nname = "another-project"\n', encoding="utf-8"
+        )
+        env = dict(self.env)
+        env["FORGEL_CODE_SOURCE"] = str(foreign)
+        result = _run(["sh", str(INSTALL_SH)], self.base, env)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn(
+            "FORGEL_CODE_SOURCE is not a Forgel Code checkout", result.stderr
+        )
+
+
 def _pip_environment(base: Path) -> dict:
     """An environment that cannot reach an index or a proxy."""
     env = _clean_environment()

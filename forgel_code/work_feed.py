@@ -15,7 +15,7 @@ answer stream and the work-event feed never race for the session state.
 from __future__ import annotations
 
 import threading
-from typing import Any, List, Optional, Tuple
+from typing import Any, Callable, List, Optional, Tuple
 
 import sdk
 
@@ -32,10 +32,16 @@ FAILURE = "failure"
 class WorkFeed:
     """One live work-event subscription read on its own thread."""
 
-    def __init__(self, daemon: Daemon, project: Optional[str] = None) -> None:
+    def __init__(
+        self,
+        daemon: Daemon,
+        project: Optional[str] = None,
+        stamp: Optional[Callable[[], int]] = None,
+    ) -> None:
         self.daemon = daemon
         self.project = project
-        self._items: List[Tuple[str, Any]] = []
+        self._stamp = stamp
+        self._items: List[Tuple[str, Any, Optional[int]]] = []
         self._items_lock = threading.Lock()
         self._stop = threading.Event()
         self._lock = threading.Lock()
@@ -75,8 +81,13 @@ class WorkFeed:
         ):
             thread.join(timeout)
 
-    def drain(self) -> List[Tuple[str, Any]]:
-        """Every item the feed has delivered since the last drain."""
+    def drain(self) -> List[Tuple[str, Any, Optional[int]]]:
+        """Every item the feed has delivered since the last drain.
+
+        Each item carries the work position the session held when the daemon
+        delivered it, so the session can tell a report observed before its
+        work settled from one observed after the settle.
+        """
         with self._items_lock:
             drained = list(self._items)
             self._items.clear()
@@ -87,8 +98,9 @@ class WorkFeed:
     def _put(self, kind: str, payload: Any) -> None:
         if self._stop.is_set():
             return
+        observed = self._stamp() if self._stamp is not None else None
         with self._items_lock:
-            self._items.append((kind, payload))
+            self._items.append((kind, payload, observed))
 
     def _run(self) -> None:
         stream: Optional[Any] = None

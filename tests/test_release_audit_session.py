@@ -292,6 +292,13 @@ def delivery_handler(env: dict):
         delivery.OUT = output
         delivery.IN = _DeliveryInput(request)
         delivery.REQUEST_PROJECT = str(request.params.get("project") or "")
+        if request.name == "say" and "wait for the lock" in str(
+            request.params.get("text") or ""
+        ):
+            # Stopping the work ends it: the engine stops reporting a running
+            # task before the stop reaches the client, so a read made as the
+            # work ends sees the state the stop left.
+            request.on_interrupt.append(lambda: delivery.publish(tasks=[]))
         argv = _delivery_argv(request.name, request.params)
         try:
             delivery.main(argv)

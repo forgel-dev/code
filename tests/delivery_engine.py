@@ -815,15 +815,15 @@ def fail_the_work():
         ]
     )
     time.sleep(STAGE)
+    # The ended work is no longer being worked on, so the engine stops
+    # reporting a running task before the failure reaches the client.
+    publish(tasks=[])
     emit(
         {
             "ok": False,
             "error": {"code": "work_failed", "message": "the work cannot be finished"},
         }
     )
-    # The ended work is no longer being worked on, so the engine stops
-    # reporting a running task.
-    publish(tasks=[])
     return 1
 
 

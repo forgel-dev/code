@@ -4739,6 +4739,11 @@ class InteractiveSession:
         # was doing when a report of the work that arrived before the end no
         # longer names a task in progress.
         self.worked_task: Optional[str] = None
+        # The position of the last settle of the work, taken as it settled. A
+        # report the daemon delivered before that position describes the work
+        # as it stood before it ended; one delivered after it is the work as
+        # it stands now.
+        self.work_serial = 0
         # The live work-event subscription and the state it last reported, per
         # project, as a snapshot established it and later events moved it.
         self.work_feed: Optional[WorkFeed] = None
@@ -6877,25 +6882,25 @@ class InteractiveSession:
         )
         return task_name(working) if working is not None else None
 
-    def note_work_in_progress(self, name: Optional[str]) -> None:
+    def note_work_in_progress(
+        self, name: Optional[str], late: bool = False
+    ) -> None:
         """Take the task the work reports as being worked on, if any.
 
         Work on a task takes the place of what the section settled on when
-        the previous work ended. A report that names the very task the
-        section settled on as failed or interrupted, arriving while no
-        request runs, is the work as it stood before it ended arriving late:
-        it never turns the settled outcome back into work in progress. A
-        report of no work in progress leaves a settled outcome standing.
+        the previous work ended. Whether a report is late is decided by where
+        it sits relative to the settle point: a report the daemon delivered
+        before the work settled describes the work as it stood before it
+        ended and never turns the settled outcome back into work in progress,
+        while a report delivered after the settle is the work as it stands
+        now, so a task taken up again is shown as in progress. A report of no
+        work in progress leaves a settled outcome standing.
         """
+        if late:
+            return
         if not name:
             if self.work_outcome is None:
                 self.running_task = None
-            return
-        if (
-            self.work_outcome in (FAILED, INTERRUPTED)
-            and not self.active
-            and name == self.running_task
-        ):
             return
         self.running_task = name
         self.worked_task = name
@@ -6917,6 +6922,10 @@ class InteractiveSession:
         if self.work_outcome is None:
             self.running_task = None
         self.worked_task = None
+        # Every report the daemon delivered before this point describes the
+        # work as it stood before it settled; a later delivery is the work as
+        # it stands now.
+        self.work_serial += 1
         self.show_section()
 
     def update_section(self) -> bool:
@@ -7322,7 +7331,9 @@ class InteractiveSession:
         self.stop_work_feed()
         self.feed_projects = {}
         self.feed_failure = None
-        feed = WorkFeed(self.daemon, self.project)
+        feed = WorkFeed(
+            self.daemon, self.project, stamp=lambda: self.work_serial
+        )
         self.work_feed = feed
         feed.start()
 
@@ -7388,7 +7399,10 @@ class InteractiveSession:
             # already under way are shown together, so the whole reported
             # history is bounded to one page rather than each entry its own.
             recent: List[Dict[str, Any]] = []
-            for kind, payload in items:
+            for kind, payload, observed in items:
+                # A report the daemon delivered before the work settled
+                # describes the work as it stood before it ended.
+                late = observed is not None and observed < self.work_serial
                 if (
                     kind == EVENT
                     and isinstance(payload, dict)
@@ -7407,10 +7421,10 @@ class InteractiveSession:
                         changed = True
                     self.feed_projects = {}
                 elif kind == SNAPSHOT and isinstance(payload, dict):
-                    if self.apply_feed_snapshot(payload):
+                    if self.apply_feed_snapshot(payload, late=late):
                         changed = True
                 elif kind == EVENT and isinstance(payload, dict):
-                    if self.apply_feed_event(payload):
+                    if self.apply_feed_event(payload, late=late):
                         changed = True
                 elif kind == FAILURE and isinstance(payload, EngineError):
                     failure = payload
@@ -7454,7 +7468,9 @@ class InteractiveSession:
         self.feed_failure = message
         self.show_failure(exc)
 
-    def apply_feed_snapshot(self, payload: Dict[str, Any]) -> bool:
+    def apply_feed_snapshot(
+        self, payload: Dict[str, Any], late: bool = False
+    ) -> bool:
         """Take one project's snapshot as its state and show its recent history."""
         key = project_key(payload) or str(payload.get("project") or "")
         if not key:
@@ -7493,12 +7509,16 @@ class InteractiveSession:
             "marker": feed_release_marker(payload),
             "task": str(payload.get("task") or "").strip() or None,
         }
-        display_changed = self.apply_feed_display(key, snapshot=True)
+        display_changed = self.apply_feed_display(
+            key, snapshot=True, late=late
+        )
         if history_changed:
             self.keep()
         return bool(history_changed or display_changed)
 
-    def apply_feed_event(self, payload: Dict[str, Any]) -> bool:
+    def apply_feed_event(
+        self, payload: Dict[str, Any], late: bool = False
+    ) -> bool:
         """Apply one work event to the state of the project it belongs to."""
         event = str(payload.get("event") or "").strip().lower()
         key = project_key(payload) or str(payload.get("project") or "")
@@ -7590,7 +7610,7 @@ class InteractiveSession:
                     state["task"] = None
             elif identifier:
                 state["task"] = identifier
-        return self.apply_feed_display(key, snapshot=False)
+        return self.apply_feed_display(key, snapshot=False, late=late)
 
     def abandon_feed_actions(self, project: Optional[str] = None) -> bool:
         """Show the actions still running as not completed once their work ends.
@@ -8231,8 +8251,14 @@ class InteractiveSession:
         self,
         key: str,
         snapshot: bool = False,
+        late: bool = False,
     ) -> bool:
-        """Show the work state the feed last reported."""
+        """Show the work state the feed last reported.
+
+        ``late`` marks a report the daemon delivered before the work settled:
+        it still says what the work was, and never turns the settled outcome
+        back into work in progress.
+        """
         if self.project:
             state = self.feed_project_state()
             if state is None:
@@ -8270,7 +8296,7 @@ class InteractiveSession:
                 None,
             )
             self.note_work_in_progress(
-                task_name(working) if working is not None else None
+                task_name(working) if working is not None else None, late=late
             )
             self.follow_release_row()
             return self.update_section() or changed

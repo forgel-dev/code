@@ -135,6 +135,10 @@ class _Request:
         self.env: Dict[str, str] = env if env is not None else {}
         self.inputs: "queue.Queue[str]" = queue.Queue()
         self.interrupted = threading.Event()
+        # What the handler lets the daemon do when the request is stopped, so
+        # the state a stopped request leaves is reported before the stop is
+        # answered.
+        self.on_interrupt: List[Any] = []
         self.reply: Optional[_Reply] = None
         self.active = True
 
@@ -2019,6 +2023,10 @@ class DaemonServer:
                                     work="task",
                                     id=identity,
                                     title=title,
+                                    # The project's tasks as they are now, so a
+                                    # report that moves the work on leaves no
+                                    # task the project no longer reports.
+                                    tasks=tasks,
                                     activity="task %s" % status,
                                     final=status.lower()
                                     in ("done", "failed", "cancelled"),
@@ -2292,6 +2300,11 @@ class DaemonServer:
             return
         target.interrupted.set()
         target.inputs.put("\x00EOF\x00")
+        for callback in list(target.on_interrupt):
+            try:
+                callback()
+            except Exception:
+                pass
         request.result(
             {
                 "ok": True,

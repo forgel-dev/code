@@ -593,6 +593,35 @@ class RunningWorkTest(LiveCase):
         self.wait_for_idle()
 
 
+class _DeliveredFeed:
+    """A feed whose delivered items the test hands over itself.
+
+    Each item carries the work position the session held when the daemon
+    delivered it, so a test can deliver a report before or after a settle.
+    """
+
+    project = None
+
+    def __init__(self) -> None:
+        self.items: list = []
+
+    def deliver(self, kind: str, payload: dict, observed: int) -> None:
+        self.items.append((kind, payload, observed))
+
+    def drain(self):
+        items, self.items = self.items, []
+        return items
+
+    def running(self) -> bool:
+        return True
+
+    def stop(self) -> None:
+        pass
+
+    def join(self, timeout=None) -> None:
+        pass
+
+
 class SettledOutcomeTest(LiveCase):
     """What the section says once the work has ended."""
 
@@ -631,10 +660,12 @@ class SettledOutcomeTest(LiveCase):
         self.assertTrue(rows[0].startswith("failed: t-3 publish the release"), rows)
         self.assertNotIn("in progress", "\n".join(rows))
 
-    def test_a_report_of_the_ended_task_keeps_the_interrupted_outcome(
+    def test_a_report_delivered_before_the_work_settled_keeps_the_outcome(
         self,
     ) -> None:
         self.open()
+        feed = _DeliveredFeed()
+        self.session.work_feed = feed  # type: ignore[assignment]
         self.session.apply_feed_snapshot(
             {
                 "project": "acme",
@@ -644,29 +675,78 @@ class SettledOutcomeTest(LiveCase):
             }
         )
         self.assertIn("in progress: t-4 wait for the lock", self.section())
-        self.session.settle_section(screen.INTERRUPTED)
-        self.assertTrue(
-            self.section()[0].startswith("interrupted: t-4 wait for the lock"),
-            self.section(),
-        )
-        # A report read before the interruption still names the task as
-        # running; arriving after the settlement it changes nothing.
-        self.session.apply_feed_snapshot(
+        # The daemon delivered the report before the work settled; it reaches
+        # the session after the settle and still describes the work as it
+        # stood before it ended.
+        feed.deliver(
+            interactive.SNAPSHOT,
             {
                 "project": "acme",
                 "tasks": [
                     {"id": "t-4", "state": "running", "title": "wait for the lock"},
                     {"id": "t-5", "state": "queued", "title": "wait for the check"},
                 ],
-            }
+            },
+            self.session.work_serial,
         )
+        self.session.settle_section(screen.INTERRUPTED)
+        self.assertTrue(
+            self.section()[0].startswith("interrupted: t-4 wait for the lock"),
+            self.section(),
+        )
+        self.session.drain_work_feed()
         rows = self.section()
         self.assertTrue(
             rows[0].startswith("interrupted: t-4 wait for the lock"), rows
         )
         self.assertNotIn("in progress", "\n".join(rows))
 
-    def test_a_read_of_the_ended_task_keeps_the_failed_outcome(self) -> None:
+    def test_work_taken_up_again_on_the_ended_task_is_shown_in_progress(
+        self,
+    ) -> None:
+        self.open()
+        feed = _DeliveredFeed()
+        self.session.work_feed = feed  # type: ignore[assignment]
+        self.session.apply_feed_snapshot(
+            {
+                "project": "acme",
+                "tasks": [
+                    {"id": "t-3", "state": "running", "title": "publish the release"}
+                ],
+            }
+        )
+        self.session.settle_section(screen.FAILED)
+        self.assertTrue(
+            self.section()[0].startswith("failed: t-3 publish the release"),
+            self.section(),
+        )
+        # The engine takes the very same task up again after the failure; the
+        # report was delivered after the settle, so it is the work as it is.
+        feed.deliver(
+            interactive.SNAPSHOT,
+            {
+                "project": "acme",
+                "tasks": [
+                    {"id": "t-3", "state": "running", "title": "publish the release"}
+                ],
+            },
+            self.session.work_serial,
+        )
+        self.session.drain_work_feed()
+        rows = self.section()
+        self.assertEqual(rows[0], "in progress: t-3 publish the release")
+        self.assertNotIn("failed:", "\n".join(rows))
+        # The task ends; the report delivered now ends the work in progress.
+        feed.deliver(
+            interactive.SNAPSHOT,
+            {"project": "acme", "tasks": []},
+            self.session.work_serial,
+        )
+        self.session.drain_work_feed()
+        self.assertIn("no task in progress", "\n".join(self.section()))
+        self.assertNotIn("in progress: t-3", "\n".join(self.section()))
+
+    def test_a_read_of_the_retaken_task_shows_it_in_progress(self) -> None:
         self.open()
         self.session.apply_feed_snapshot(
             {
@@ -681,7 +761,7 @@ class SettledOutcomeTest(LiveCase):
             self.section()[0].startswith("failed: t-3 publish the release"),
             self.section(),
         )
-        stale = {
+        taken = {
             "tasks": [
                 {"id": "t-3", "state": "running", "title": "publish the release"}
             ]
@@ -689,10 +769,25 @@ class SettledOutcomeTest(LiveCase):
 
         def reader(operation: str, params=None) -> dict:
             if operation == "tasks":
-                return {"ok": True, **stale}
+                return {"ok": True, **taken}
             return {"ok": True, "release": {"version": "0.4.0", "state": "open"}}
 
         self.session.daemon_read = reader  # type: ignore[method-assign]
+        self.session.follow_project_work()
+        self.assertEqual(
+            self.section()[0], "in progress: t-3 publish the release"
+        )
+        self.assertNotIn("failed:", "\n".join(self.section()))
+        # A read of no work keeps the settled outcome standing.
+        self.session.settle_section(screen.FAILED)
+        empty = {"tasks": []}
+
+        def quiet(operation: str, params=None) -> dict:
+            if operation == "tasks":
+                return {"ok": True, **empty}
+            return {"ok": True, "release": {"version": "0.4.0", "state": "open"}}
+
+        self.session.daemon_read = quiet  # type: ignore[method-assign]
         self.session.follow_project_work()
         rows = self.section()
         self.assertTrue(

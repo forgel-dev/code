@@ -771,6 +771,20 @@ detect_python() {
     return 1
 }
 
+# Whether a file carries a line that contains the given fixed text. The shell
+# reads the file itself, so the check does not depend on an external search
+# tool being present or answering on whatever PATH the run starts with.
+file_contains_text() {
+    file=$1
+    text=$2
+    while IFS= read -r line || [ -n "$line" ]; do
+        case $line in
+            *"$text"*) return 0 ;;
+        esac
+    done < "$file"
+    return 1
+}
+
 # A directory counts as a checkout only when it is this project, so a stray
 # pyproject.toml next to the caller cannot silently install another package.
 is_forgel_code_source() {
@@ -781,7 +795,7 @@ is_forgel_code_source() {
     if [ ! -d "$directory/forgel_code" ] || [ ! -f "$directory/pyproject.toml" ]; then
         return 1
     fi
-    grep -q 'name = "forgel-code"' "$directory/pyproject.toml"
+    file_contains_text "$directory/pyproject.toml" 'name = "forgel-code"'
 }
 
 # The directory holding this script. With ``curl ... | sh`` there is none.
@@ -1002,7 +1016,7 @@ remove_profile_block() {
     if [ ! -f "$profile" ]; then
         return 0
     fi
-    if ! grep -Fq "$MARKER_START" "$profile"; then
+    if ! file_contains_text "$profile" "$MARKER_START"; then
         return 0
     fi
     scan=0
@@ -2551,7 +2565,7 @@ report_client_only() {
 # file really carried one.
 uninstall_profile() {
     profile=$1
-    if [ ! -f "$profile" ] || ! grep -Fq "$MARKER_START" "$profile"; then
+    if [ ! -f "$profile" ] || ! file_contains_text "$profile" "$MARKER_START"; then
         return 0
     fi
     if remove_profile_block "$profile"; then
