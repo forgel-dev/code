@@ -2057,25 +2057,119 @@ class PlainPipInstallTest(unittest.TestCase):
         self.assertIn("forgel-code", result.stdout)
 
 
+_SEARCH_TOOL_NAMES = (
+    "ack",
+    "ack-grep",
+    "ag",
+    "egrep",
+    "fgrep",
+    "ggrep",
+    "grep",
+    "locate",
+    "rg",
+    "sift",
+)
+
+
+def _broken_search_path(env: dict, base: Path) -> str:
+    """A PATH whose text-search utilities exist and fail whenever they run."""
+    shim = base / "broken-search-tools"
+    shim.mkdir()
+    for name in _SEARCH_TOOL_NAMES:
+        entry = shim / name
+        entry.write_text("#!/bin/sh\nexit 127\n", encoding="utf-8")
+        entry.chmod(0o755)
+    return "%s%s%s" % (shim, os.pathsep, env.get("PATH", ""))
+
+
+def _search_free_path(env: dict, base: Path) -> str:
+    """A PATH holding the host's own commands, with no text-search utility."""
+    directory = base / "search-free-path"
+    directory.mkdir()
+    for entry in env.get("PATH", "").split(os.pathsep):
+        folder = Path(entry)
+        if not folder.is_dir():
+            continue
+        try:
+            items = sorted(folder.iterdir())
+        except OSError:
+            continue
+        for item in items:
+            if item.name in _SEARCH_TOOL_NAMES:
+                continue
+            link = directory / item.name
+            if link.exists() or link.is_symlink():
+                continue
+            try:
+                if not item.is_file() or not os.access(str(item), os.X_OK):
+                    continue
+                link.symlink_to(item)
+            except OSError:
+                continue
+    return str(directory)
+
+
 class SourceCheckToolsetTest(InstallerCase):
     """The source validation decides from the tree itself.
 
-    A run whose PATH offers no working external search tool still accepts the
-    checkout it installs from, and still refuses a directory that is another
-    project.
+    Every scenario here runs the real installation with a text-search utility
+    that either fails every time or is absent from PATH altogether: the
+    checkout it installs from is still accepted and usable from a new login
+    shell, and a directory that is not a Forgel Code checkout is still refused.
     """
 
     def setUp(self) -> None:
         super().setUp()
-        shim = self.base / "no-grep"
-        shim.mkdir()
-        broken = shim / "grep"
-        broken.write_text("#!/bin/sh\nexit 127\n", encoding="utf-8")
-        broken.chmod(0o755)
-        self.env["PATH"] = "%s%s%s" % (
-            shim,
-            os.pathsep,
-            self.env.get("PATH", ""),
+        self.search_free = _search_free_path(self.env, self.base)
+        self.env["PATH"] = _broken_search_path(self.env, self.base)
+
+    def absent_env(self) -> dict:
+        """The same environment with no text-search utility on PATH at all."""
+        env = dict(self.env)
+        env["PATH"] = self.search_free
+        return env
+
+    def refuse(self, source: Path, env: dict) -> subprocess.CompletedProcess:
+        targeted = dict(env)
+        targeted["FORGEL_CODE_SOURCE"] = str(source)
+        return _run(["sh", str(INSTALL_SH)], self.base, targeted)
+
+    def assert_refused(self, source: Path, env: dict) -> None:
+        result = self.refuse(source, env)
+        self.assertNotEqual(
+            result.returncode,
+            0,
+            "install.sh accepted %s:\n%s\n%s"
+            % (source, result.stdout, result.stderr),
+        )
+        self.assertIn(
+            "FORGEL_CODE_SOURCE is not a Forgel Code checkout: %s" % source,
+            result.stderr,
+        )
+
+    def foreign_tree(self, name: str = "not-forgel-code") -> Path:
+        directory = self.base / name
+        (directory / "forgel_code").mkdir(parents=True)
+        (directory / "pyproject.toml").write_text(
+            '[project]\nname = "another-project"\n', encoding="utf-8"
+        )
+        return directory
+
+    def fresh_shell(self, command: str) -> subprocess.CompletedProcess:
+        """The command in a newly opened login shell with a cleared environment."""
+        return subprocess.run(
+            ["/bin/sh", "-l", "-i", "-c", command],
+            cwd=str(self.home),
+            env={
+                "HOME": str(self.home),
+                "SHELL": "/bin/sh",
+                "TERM": "dumb",
+                "PATH": "/usr/bin:/bin",
+            },
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=TIMEOUT,
         )
 
     def test_the_checkout_is_installed_when_grep_cannot_answer(self) -> None:
@@ -2087,20 +2181,90 @@ class SourceCheckToolsetTest(InstallerCase):
             % (result.stdout, result.stderr),
         )
         self.assertIn("forgel-code %s" % _source_version(), result.stdout)
+        self.assert_installed()
+
+    def test_a_new_terminal_starts_the_client_installed_where_grep_fails(self) -> None:
+        result = self.install()
+        self.assertEqual(
+            result.returncode,
+            0,
+            "install.sh failed without a working grep:\n%s\n%s"
+            % (result.stdout, result.stderr),
+        )
+        self.assertEqual(_resolved_by("/bin/sh", self.home), self.launcher.resolve())
+        started = self.fresh_shell("forgel-code --version")
+        self.assertEqual(
+            started.returncode,
+            0,
+            "forgel-code did not start in a new terminal:\n%s" % started.stderr,
+        )
+        self.assertEqual(
+            started.stdout.splitlines()[0],
+            "forgel-code %s" % _source_version(),
+        )
+
+    def test_the_checkout_is_installed_when_no_search_tool_exists(self) -> None:
+        env = self.absent_env()
+        self.assertIsNone(
+            shutil.which("grep", path=env["PATH"]),
+            "the search-free PATH still offers grep",
+        )
+        result = _run(["sh", str(INSTALL_SH)], self.base, env)
+        self.assertEqual(
+            result.returncode,
+            0,
+            "install.sh failed where no search tool exists:\n%s\n%s"
+            % (result.stdout, result.stderr),
+        )
+        self.assertIn("forgel-code %s" % _source_version(), result.stdout)
+        self.assert_installed()
 
     def test_a_foreign_tree_is_still_refused_without_grep(self) -> None:
-        foreign = self.base / "not-forgel-code"
-        (foreign / "forgel_code").mkdir(parents=True)
-        (foreign / "pyproject.toml").write_text(
-            '[project]\nname = "another-project"\n', encoding="utf-8"
+        self.assert_refused(self.foreign_tree(), self.env)
+        self.assertFalse(self.launcher.exists(), "a refusal wrote a launcher")
+        self.assertFalse(self.prefix.exists(), "a refusal created the install area")
+        self.assertFalse(self.profile.exists(), "a refusal edited the profile")
+
+    def test_a_foreign_tree_is_refused_where_no_search_tool_exists(self) -> None:
+        env = self.absent_env()
+        self.assertIsNone(shutil.which("grep", path=env["PATH"]))
+        self.assert_refused(self.foreign_tree(), env)
+        self.assertFalse(self.launcher.exists(), "a refusal wrote a launcher")
+
+    def test_a_tree_missing_its_declarations_is_refused_without_grep(self) -> None:
+        renamed = self.base / "renamed-package"
+        (renamed / "forgel_code").mkdir(parents=True)
+        (renamed / "pyproject.toml").write_text(
+            '[project]\nname = "forgel-code-fork"\n', encoding="utf-8"
         )
-        env = dict(self.env)
-        env["FORGEL_CODE_SOURCE"] = str(foreign)
-        result = _run(["sh", str(INSTALL_SH)], self.base, env)
-        self.assertNotEqual(result.returncode, 0, result.stdout)
-        self.assertIn(
-            "FORGEL_CODE_SOURCE is not a Forgel Code checkout", result.stderr
+        self.assert_refused(renamed, self.env)
+        bare = self.base / "bare-copy"
+        (bare / "forgel_code").mkdir(parents=True)
+        self.assert_refused(bare, self.env)
+        self.assertFalse(self.launcher.exists(), "a refusal wrote a launcher")
+        self.assertFalse(self.profile.exists(), "a refusal edited the profile")
+
+    def test_refusal_leaves_a_previous_installation_untouched(self) -> None:
+        installed = self.install()
+        self.assertEqual(
+            installed.returncode,
+            0,
+            "install.sh failed before the refusal:\n%s\n%s"
+            % (installed.stdout, installed.stderr),
         )
+        profile_text = self.profile.read_text(encoding="utf-8")
+        launcher_text = self.launcher.read_text(encoding="utf-8")
+        before = sorted(
+            str(path.relative_to(self.prefix)) for path in self.prefix.rglob("*")
+        )
+        self.assert_refused(self.foreign_tree(), self.env)
+        self.assertEqual(self.profile.read_text(encoding="utf-8"), profile_text)
+        self.assertEqual(self.launcher.read_text(encoding="utf-8"), launcher_text)
+        after = sorted(
+            str(path.relative_to(self.prefix)) for path in self.prefix.rglob("*")
+        )
+        self.assertEqual(after, before, "a refusal changed the install area")
+        self.assert_installed()
 
 
 def _pip_environment(base: Path) -> dict:
