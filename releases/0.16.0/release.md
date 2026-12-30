@@ -6,7 +6,7 @@
 - Release train: `20261227170300647839_make-forgel-code-and-the-engine-report-work-trut`
 - Preset: python
 - Version files: none
-- GitHub release: pending
+- GitHub release: https://github.com/forgel-dev/code/releases/tag/v0.16.0
 
 ## Tasks
 
