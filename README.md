@@ -753,7 +753,6 @@ own active project.
 | `forgel-code status` | State of the task and the milestone |
 | `forgel-code tasks` | List tasks |
 | `forgel-code task <task>` | State of one task, picked out of the daemon's task list |
-| `forgel-code accept <task>` | Accept a task |
 | `forgel-code rework <task> <remark...>` | Send a task back for rework with remarks |
 | `forgel-code resume` | Start or resume work |
 | `forgel-code pause` | Pause work |
@@ -768,10 +767,17 @@ its task list and shows the one task you named. If that task is not in the
 daemon's answer — or appears there more than once — the client reports it and
 exits with a non-zero code.
 
-`accept` and `rework` act through the daemon's task operation: accepting sends
-the accept action and sending back sends the reject action, with the remarks
-travelling as the task's notes. The client adds no operation and no parameter of
-its own.
+`rework` acts through the daemon's task operation: sending a task back sends the
+reject action, with the remarks travelling as the task's notes. The client adds
+no operation and no parameter of its own.
+
+The client offers no way to accept a task. Asking for it on the command line is
+refused by the client itself: it says that the client does not offer that
+command and names the commands it does offer, reports the same explanation as
+its single structured failure when you ask for the machine-readable answer, and
+ends with a non-zero status without sending anything to the daemon. The refusal
+is the client's own, so it is the same for a same-machine daemon and for a
+remote one.
 
 When the daemon does not provide the action a point needs, the client prints the
 daemon's own message plus an explicit note that the daemon offers no operation
@@ -871,8 +877,8 @@ folder's project.
 
 Every project-scoped operation then sends the project key with the request. The
 client attaches the key to the operation a request actually becomes: the
-client's accept and rework actions act through the daemon's task operation, so
-they are scoped like any other. The commands that act on the installation rather
+client's rework action acts through the daemon's task operation, so it is scoped
+like any other. The commands that act on the installation rather
 than on a project — `resume`, `pause`, `history` and `projects` — take no
 project key, so the client sends none there and the request is never refused as
 malformed. `forgel-code projects` lists what the daemon knows about.

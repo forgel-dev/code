@@ -32,7 +32,6 @@ from tests.fake_daemon import start_daemon  # noqa: E402
 #   * ``structured-error-string`` - the same with a string ``error``;
 #   * ``no-task-action``      - no ``task`` command at all (exit 2, text);
 #   * ``no-task-action-ru``   - the same with a non-English message;
-#   * ``no-task-accept``      - ``task`` exists but has no ``accept`` action;
 #   * ``usage-other``         - exit 2 with a structured non-usage error;
 #   * ``noisy``               - a log line with ``{`` before the JSON answer;
 #   * ``garbage``             - output with no decodable JSON object;
@@ -143,10 +142,7 @@ STUB_ENGINE = textwrap.dedent(
             sys.stderr.write(chr(10))
             sys.exit(2)
         action = argv[1]
-        known_actions = TASK_ACTIONS
-        if mode == "no-task-accept":
-            known_actions = tuple(a for a in TASK_ACTIONS if a != "accept")
-        if action not in known_actions:
+        if action not in TASK_ACTIONS:
             sys.stderr.write(
                 "engine: argument action: invalid choice: '%s'" % action
             )
@@ -197,7 +193,6 @@ COMMAND_CASES = [
     (("status",), ["status"]),
     (("tasks",), ["tasks"]),
     (("task", "t-1"), ["tasks"]),
-    (("accept", "t-1"), ["task", "accept", "--task", "t-1"]),
     (
         ("rework", "t-1", "the", "button", "is", "dead"),
         [
@@ -321,7 +316,6 @@ class HelpTest(unittest.TestCase):
                     "status",
                     "tasks",
                     "task",
-                    "accept",
                     "rework",
                     "resume",
                     "pause",
@@ -346,6 +340,8 @@ class HelpTest(unittest.TestCase):
         text = parser.format_help()
         for command in COMMANDS:
             self.assertIn(command, text)
+        self.assertNotIn("accept", COMMANDS)
+        self.assertNotIn("accept", text)
 
     def test_global_options_are_declared_once(self) -> None:
         text = (SRC / "cli.py").read_text(encoding="utf-8")
@@ -697,16 +693,53 @@ class TaskLookupTest(ClientTestCase):
         self.assertIn("ambiguous", json.loads(stdout)["error"])
 
 
-class AcceptReworkTest(ClientTestCase):
-    def test_accept_reaches_the_engine(self) -> None:
-        code, _, stderr = self.run_client("accept", "t-1")
-        self.assertEqual(code, 0)
-        self.assertEqual(stderr, "")
-        self.assertEqual(
-            self.last_engine_argv(),
-            ["task", "accept", "--task", "t-1", "--json"],
+class AcceptRefusalTest(ClientTestCase):
+    """R4, R5, R6, R9: the client refuses an acceptance itself, locally."""
+
+    def offered_commands(self):
+        from forgel_code.cli import COMMANDS
+
+        return list(COMMANDS)
+
+    def assert_nothing_reached_the_engine(self) -> None:
+        self.assertFalse(self.argv_file.exists())
+        self.assertEqual(self.daemon.requests, [])
+
+    def test_accept_is_refused_and_reaches_no_engine(self) -> None:
+        code, stdout, stderr = self.run_client("accept", "t-1")
+
+        self.assertNotEqual(code, 0)
+        self.assertEqual(stdout, "")
+        self.assertIn("accept", stderr)
+        for command in self.offered_commands():
+            self.assertIn(command, stderr)
+        self.assert_nothing_reached_the_engine()
+
+    def test_accept_with_json_emits_one_structured_failure(self) -> None:
+        code, stdout, stderr = self.run_client("accept", "t-1", "--json")
+
+        self.assertNotEqual(code, 0)
+        self.assertIn("accept", stderr)
+        parsed = self.assert_single_json_error(stdout)
+        self.assertIn("accept", parsed["error"])
+        self.assertIn("rework", parsed["error"])
+        self.assert_nothing_reached_the_engine()
+
+    def test_the_refusal_is_the_same_for_a_remote_engine(self) -> None:
+        local = self.run_client("accept", "t-1")
+        remote = self.run_client(
+            "accept", "t-1", "--remote", "https://daemon.example", "--token", "s3cr3t"
         )
 
+        self.assertNotEqual(remote[0], 0)
+        self.assertEqual(remote[0], local[0])
+        self.assertEqual(remote[1], local[1])
+        self.assertEqual(remote[2], local[2])
+        self.assertNotIn("s3cr3t", remote[1] + remote[2])
+        self.assert_nothing_reached_the_engine()
+
+
+class ReworkTest(ClientTestCase):
     def test_rework_reaches_the_engine_and_carries_remarks(self) -> None:
         code, _, stderr = self.run_client("rework", "t-1", "no", "tests")
         self.assertEqual(code, 0)
@@ -726,14 +759,16 @@ class AcceptReworkTest(ClientTestCase):
 
     def test_selected_project_is_passed_to_the_engine(self) -> None:
         self.assertEqual(self.run_client("use", "acme")[0], 0)
-        self.assertEqual(self.run_client("accept", "t-1")[0], 0)
+        self.assertEqual(self.run_client("rework", "t-1", "no tests")[0], 0)
         self.assertEqual(
             self.last_engine_argv(),
             [
                 "task",
-                "accept",
+                "reject",
                 "--task",
                 "t-1",
+                "--notes",
+                "no tests",
                 "--project",
                 "acme",
                 "--json",
@@ -756,27 +791,16 @@ class AcceptReworkTest(ClientTestCase):
         self.assert_single_json_error(stdout)
         self.assertIn("remarks", stderr)
 
-    def test_accept_and_rework_report_engine_errors(self) -> None:
+    def test_rework_reports_the_engine_error(self) -> None:
         self.env["FORGEL_STUB_MODE"] = "error"
-        for command in ("accept", "rework"):
-            args = [command, "t-1"]
-            if command == "rework":
-                args.append("no tests")
-            with self.subTest(command=command):
-                code, _, stderr = self.run_client(*args)
-                self.assertNotEqual(code, 0)
-                self.assertIn("engine refused", stderr)
+        code, _, stderr = self.run_client("rework", "t-1", "no tests")
+
+        self.assertNotEqual(code, 0)
+        self.assertIn("engine refused", stderr)
 
 
 class MissingEngineCommandTest(ClientTestCase):
     """FR-9: a missing engine command is inferred from the return code."""
-
-    def test_accept_reports_a_missing_engine_command(self) -> None:
-        self.env["FORGEL_STUB_MODE"] = "no-task-action"
-        code, _, stderr = self.run_client("accept", "t-1")
-        self.assertNotEqual(code, 0)
-        self.assertIn("no operation", stderr)
-        self.assertIn("task accept", stderr)
 
     def test_rework_reports_a_missing_engine_command(self) -> None:
         self.env["FORGEL_STUB_MODE"] = "no-task-action"
@@ -785,28 +809,21 @@ class MissingEngineCommandTest(ClientTestCase):
         self.assertIn("no operation", stderr)
         self.assertIn("task reject", stderr)
 
-    def test_accept_reports_a_missing_accept_action(self) -> None:
-        self.env["FORGEL_STUB_MODE"] = "no-task-accept"
-        code, _, stderr = self.run_client("accept", "t-1")
-        self.assertNotEqual(code, 0)
-        self.assertIn("no operation", stderr)
-        self.assertIn("task accept", stderr)
-
     def test_detection_does_not_depend_on_the_message_language(self) -> None:
         self.env["FORGEL_STUB_MODE"] = "no-task-action-ru"
-        code, _, stderr = self.run_client("accept", "t-1")
+        code, _, stderr = self.run_client("rework", "t-1", "no tests")
         self.assertNotEqual(code, 0)
         self.assertIn("no operation", stderr)
 
     def test_a_structured_non_usage_error_is_not_a_missing_command(self) -> None:
         self.env["FORGEL_STUB_MODE"] = "usage-other"
-        code, _, stderr = self.run_client("accept", "t-1")
+        code, _, stderr = self.run_client("rework", "t-1", "no tests")
         self.assertNotEqual(code, 0)
         self.assertNotIn("no operation", stderr)
 
     def test_missing_engine_command_with_json_flag_emits_one_object(self) -> None:
         self.env["FORGEL_STUB_MODE"] = "no-task-action"
-        code, stdout, stderr = self.run_client("accept", "t-1", "--json")
+        code, stdout, stderr = self.run_client("rework", "t-1", "no tests", "--json")
         self.assertNotEqual(code, 0)
         self.assertIn("no operation", stderr)
         parsed = self.assert_single_json_error(stdout)
@@ -814,7 +831,7 @@ class MissingEngineCommandTest(ClientTestCase):
 
     def test_other_engine_errors_are_passed_through_unchanged(self) -> None:
         self.env["FORGEL_STUB_MODE"] = "error"
-        code, _, stderr = self.run_client("accept", "t-1")
+        code, _, stderr = self.run_client("rework", "t-1", "no tests")
         self.assertNotEqual(code, 0)
         self.assertIn("engine refused: task is already closed", stderr)
         self.assertNotIn("no operation", stderr)
@@ -830,10 +847,8 @@ class StubContractTest(ClientTestCase):
 
     def test_stub_accepts_the_calls_the_client_makes(self) -> None:
         for argv in (
-            ["task", "accept", "--task", "t-1", "--json"],
             ["task", "reject", "--task", "t-1", "--notes", "no tests", "--json"],
-            ["task", "accept", "--task", "t-1", "--project", "acme", "--json"],
-            ["task", "accept", "--accept", "x", "--task", "t-1", "--json"],
+            ["task", "reject", "--task", "t-1", "--notes", "no tests", "--project", "acme", "--json"],
         ):
             with self.subTest(argv=argv):
                 completed = self.run_stub(*argv)
@@ -858,7 +873,15 @@ class StubContractTest(ClientTestCase):
         for flag in ("--reason", "--approve"):
             with self.subTest(flag=flag):
                 completed = self.run_stub(
-                    "task", "accept", flag, "x", "--task", "t-1", "--json"
+                    "task",
+                    "reject",
+                    flag,
+                    "x",
+                    "--task",
+                    "t-1",
+                    "--notes",
+                    "no tests",
+                    "--json",
                 )
                 self.assertNotEqual(completed.returncode, 0)
                 self.assertIn("unrecognized arguments", completed.stderr)

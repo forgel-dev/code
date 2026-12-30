@@ -28,7 +28,7 @@ PROJECT_SCOPED = frozenset(
 
 # The task action names the daemon's ``task`` operation takes for a client
 # intent.
-TASK_ACTIONS = {"accept": "accept", "rework": "reject", "retry": "retry"}
+TASK_ACTIONS = {"rework": "reject", "retry": "retry"}
 
 # The daemon commands the client forwards as the owner enters them after a
 # slash, in alphabetical order so the order is stable between keystrokes. Each
@@ -81,7 +81,7 @@ def request(
         # The daemon reads tasks through its list operation; the client picks
         # the requested one out of that structured answer.
         return "tasks", _with_project({}, project)
-    if command in ("accept", "retry"):
+    if command == "retry":
         params = {
             "action": TASK_ACTIONS[command],
             "task_id": str(task_id),

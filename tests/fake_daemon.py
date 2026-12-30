@@ -574,7 +574,7 @@ def _stub_handler(request: _Request) -> None:
             {"ok": True, "text": "engine fell over before answering: {broken"}
         )
         return
-    if mode in ("no-task-action", "no-task-action-ru", "no-task-accept"):
+    if mode in ("no-task-action", "no-task-action-ru"):
         if name == "task":
             request.error(
                 "unsupported_operation",

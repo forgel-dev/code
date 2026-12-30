@@ -35,7 +35,6 @@ PROJECT_CASES = [
     (("status",), None),
     (("tasks",), None),
     (("task", "t-1"), {"ok": True, "tasks": [{"id": "t-1", "state": "ready"}]}),
-    (("accept", "t-1"), None),
     (("rework", "t-1", "the button is dead"), None),
     (("plan", "ship v1"), None),
     (("session",), None),

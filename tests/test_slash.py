@@ -65,6 +65,18 @@ class OfferedCommandsTest(unittest.TestCase):
     def test_the_free_text_entry_point_is_not_offered(self) -> None:
         self.assertNotIn("say", OFFERED)
 
+    def test_no_acceptance_command_is_offered(self) -> None:
+        self.assertNotIn("accept", OFFERED)
+        state = slash.Suggestions()
+
+        state.follow("/")
+        self.assertNotIn("accept", state.entries())
+
+        state.follow("/accept")
+        self.assertTrue(state.opened())
+        self.assertEqual(state.entries(), [])
+        self.assertIsNone(state.highlighted())
+
     def test_the_order_is_stable_and_alphabetical(self) -> None:
         self.assertEqual(OFFERED, sorted(OFFERED))
         self.assertEqual(OFFERED, list(slash.COMMANDS))
@@ -509,6 +521,23 @@ class AcceptTest(SessionCase):
         self.press("enter")
 
         self.assertEqual(self.session.composer.text(), "/zzz")
+        self.assertEqual(self.forwarded(), [])
+
+    def test_the_accept_command_shows_no_entry_and_sends_nothing(self) -> None:
+        self.open()
+        self.type("/accept t-1")
+
+        shown = self.drawn()
+        self.assertIn(message("suggest_none"), shown)
+        rows = shown.split("\n")
+        for name in OFFERED:
+            self.assertNotIn(screen.SUGGEST_PICK + name, rows)
+            self.assertNotIn(screen.SUGGEST_WAIT + name, rows)
+
+        self.press("enter")
+
+        self.assertEqual(self.session.composer.text(), "/accept t-1")
+        self.assertEqual(self.session.suggest.entries(), [])
         self.assertEqual(self.forwarded(), [])
 
     def test_every_offered_command_reaches_the_engine_as_its_own_command(self) -> None:

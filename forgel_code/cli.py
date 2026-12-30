@@ -27,7 +27,6 @@ COMMANDS = [
     "status",
     "tasks",
     "task",
-    "accept",
     "rework",
     "resume",
     "pause",
@@ -41,9 +40,9 @@ COMMANDS = [
 # Keys the engine may use for the identifier of a task in its JSON answer.
 TASK_ID_KEYS = ("id", "task_id")
 
-# ``accept`` and ``rework`` act through the daemon's ``task`` operation, whose
-# action names the decision: ``accept`` or ``reject``.
-TASK_ACTIONS = {"accept": "accept", "rework": "reject"}
+# ``rework`` acts through the daemon's ``task`` operation, whose action names
+# the decision: ``reject``. The client offers no action that accepts a task.
+TASK_ACTIONS = {"rework": "reject"}
 
 # The structured codes that report an operation the daemon does not offer for
 # the requested action. Any other code describes a failure of an operation the
@@ -161,9 +160,6 @@ def build_parser() -> argparse.ArgumentParser:
     task = add("task", "show the state of one task")
     task.add_argument("task_id", metavar="task")
 
-    accept = add("accept", "accept a task")
-    accept.add_argument("task_id", metavar="task")
-
     rework = add("rework", "send a task back for rework with remarks")
     rework.add_argument("task_id", metavar="task")
     rework.add_argument("remarks", nargs="+", metavar="remarks")
@@ -223,8 +219,6 @@ def operation_request(
         # The daemon reads tasks through its list operation; the client picks
         # the requested one out of that structured answer.
         return scoped("tasks")
-    if command == "accept":
-        return scoped("task", {"action": "accept", "task_id": args.task_id})
     if command == "rework":
         remarks = " ".join(args.remarks).strip()
         if not remarks:
