@@ -673,8 +673,8 @@ with the command. Escape closes the list without sending anything and keeps the
 text in the input as ordinary text, and the list comes back only when a new slash
 opens a message. A text after the slash that names no command shows a list with
 no entry that says so, and Enter then sends nothing and leaves the text for you
-to correct — except the configuration command `/config`, which the client
-carries out itself and which Enter runs. Wherever no list is open, the arrows
+to correct — except the commands the client carries out itself: `/config`,
+`/help` and `/exit`, which Enter runs. Wherever no list is open, the arrows
 and Enter keep exactly the meaning they had.
 
 The configuration command `/config` opens a settings panel showing the engine's
@@ -704,11 +704,26 @@ same against a same-machine engine and against a remote one, and works against
 an engine that has no model key yet, because that is how such an engine is
 configured.
 
-Every message you send takes one of four paths:
+The help command `/help` shows, inside the session, a listing of every command
+the session offers — the configuration command, `/help` itself, `/exit`, the
+commands forwarded to the engine and the session-ending words — each with its
+syntax and a short description of what it does. The listing is written in the
+session's language into the same output as the rest of the session, so it stays
+on the screen and can be scrolled back to and copied, and every command it
+names works when you invoke it. The exit command `/exit` ends the session
+exactly as the session-ending words do, including while a request is in flight,
+and the session-ending words keep working unchanged. The client carries out
+both `/help` and `/exit` itself: entering either sends nothing to the engine or
+the model, and both work whether the engine is configured, unconfigured,
+unreachable or refusing requests.
+
+Every message you send takes one of six paths:
 
 | You write | What happens |
 | --- | --- |
 | `/config` or `/config ...` | the client's configuration command: it opens the settings panel or performs one of the four configuration operations through the engine's runtime settings operations |
+| `/help` | the client's help command: it writes the listing of the session's commands with their syntax and a short description |
+| `/exit` | the client's exit command: it ends the session exactly as a session-ending word does |
 | any other message that opens with `/` | the session offers the daemon's commands and forwards the chosen one to the daemon as its own command |
 | a session-ending word — `exit`, `quit`, `leave`, `bye`, `logout`, `выход`, `выйти`, `пока`, `хватит`, `конец`, `завершить`, `заверши сеанс` — or the end of the input | the session ends |
 | any other message | the message goes to the daemon as a model request exactly as you typed it and the model's answer is shown |
@@ -717,9 +732,10 @@ The client never parses, rewords or intercepts ordinary text. A message that
 names a task without naming an action, or that reads like an action — accepting
 or retrying a task, sending it back for rework, pausing or resuming work,
 naming a goal or switching the project — is handed to the daemon as written and
-answered by the model. Only the client's own configuration command is carried
-out by the client, through the engine's runtime settings operations; a message
-that opens with a slash is never sent as a model request instead.
+answered by the model. The client's configuration command is carried out by the
+client through the engine's runtime settings operations, and its help and exit
+commands are carried out by the client without asking the engine at all; a
+message that opens with a slash is never sent as a model request instead.
 
 When a daemon call fails, the session shows the reason and the next possible
 step and stays usable for the next request; leaving after a failure needs no
@@ -735,10 +751,10 @@ in place. The explicit one-shot commands still report the same failure and exit
 non-zero. Replies follow the language of your message, while the text the daemon
 receives stays exactly as you typed it.
 
-Leaving ends the session at once: the client sends nothing further to the
-daemon. Key material never reaches the screen, because a value that names a
-secret is replaced before it is shown, and the conversation that is kept holds
-that same replaced text.
+Leaving ends the session at once, whether with `/exit` or a session-ending
+word: the client sends nothing further to the daemon. Key material never
+reaches the screen, because a value that names a secret is replaced before it
+is shown, and the conversation that is kept holds that same replaced text.
 
 The conversation belongs to the working place it was held in and outlives the
 session. Ending the client, closing the terminal or restarting the machine
@@ -762,8 +778,9 @@ working place keeps its own conversation: the turns of another working place
 never appear here and never reach the agent. There is one conversation per
 working place, so there is nothing to pick, name, search or prune.
 
-Apart from presenting the engine's runtime settings operations as its
-configuration command, the interactive session adds no capability of its own:
+Apart from its configuration, help and exit commands — configuration presented
+over the engine's runtime settings operations, and help and exit carried out by
+the client itself — the interactive session adds no capability of its own:
 every answer and every piece of state comes from the daemon through the SDK,
 and the client still calls no model, reads no project and runs no check. All
 commands below keep working one-shot, with the same output, exit status and

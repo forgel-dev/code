@@ -2249,6 +2249,78 @@ MESSAGES = {
         "fr": "modification de %s : saisissez la nouvelle valeur dans la fenêtre de saisie puis entrée ; échap annule",
         "es": "cambiando %s: escriba el nuevo valor en la ventana de entrada y pulse enter; esc cancela",
     },
+    "help_title": {
+        "en": "commands:",
+        "ru": "команды:",
+        "fr": "commandes :",
+        "es": "comandos:",
+    },
+    "help_config": {
+        "en": "show or change the engine's runtime settings",
+        "ru": "показать или изменить настройки движка",
+        "fr": "afficher ou modifier les réglages du moteur",
+        "es": "mostrar o cambiar los ajustes del motor",
+    },
+    "help_help": {
+        "en": "list the commands this session offers",
+        "ru": "показать команды, доступные в этом сеансе",
+        "fr": "lister les commandes proposées par cette session",
+        "es": "listar los comandos que ofrece esta sesión",
+    },
+    "help_exit": {
+        "en": "end the session",
+        "ru": "завершить сеанс",
+        "fr": "quitter la session",
+        "es": "terminar la sesión",
+    },
+    "help_command_pause": {
+        "en": "pause the engine's work",
+        "ru": "приостановить работу движка",
+        "fr": "mettre le travail du moteur en pause",
+        "es": "pausar el trabajo del motor",
+    },
+    "help_command_plan": {
+        "en": "ask the engine to plan the work",
+        "ru": "попросить движок спланировать работу",
+        "fr": "demander au moteur de planifier le travail",
+        "es": "pedir al motor que planifique el trabajo",
+    },
+    "help_command_resume": {
+        "en": "start or resume the engine's work",
+        "ru": "запустить или возобновить работу движка",
+        "fr": "démarrer ou reprendre le travail du moteur",
+        "es": "iniciar o reanudar el trabajo del motor",
+    },
+    "help_command_status": {
+        "en": "show the engine's work status",
+        "ru": "показать состояние работы движка",
+        "fr": "afficher l'état du travail du moteur",
+        "es": "mostrar el estado del trabajo del motor",
+    },
+    "help_command_task": {
+        "en": "show one task from the engine",
+        "ru": "показать одну задачу движка",
+        "fr": "afficher une tâche du moteur",
+        "es": "mostrar una tarea del motor",
+    },
+    "help_command_tasks": {
+        "en": "list the tasks from the engine",
+        "ru": "показать список задач движка",
+        "fr": "lister les tâches du moteur",
+        "es": "listar las tareas del motor",
+    },
+    "help_command_use": {
+        "en": "select the active project in the engine",
+        "ru": "выбрать активный проект в движке",
+        "fr": "sélectionner le projet actif dans le moteur",
+        "es": "seleccionar el proyecto activo en el motor",
+    },
+    "help_leave_words": {
+        "en": "end the session with a session-ending word",
+        "ru": "завершить сеанс словом завершения",
+        "fr": "quitter la session avec un mot de fin de session",
+        "es": "terminar la sesión con una palabra de cierre",
+    },
 }
 
 
@@ -2859,6 +2931,66 @@ def config_labels_for(lang: str) -> Dict[str, str]:
     return {key: _message(key, lang) for key in config.LABEL_KEYS}
 
 
+HELP_COMMAND = "help"
+EXIT_COMMAND = "exit"
+HELP_SLASH = "/" + HELP_COMMAND
+EXIT_SLASH = "/" + EXIT_COMMAND
+
+
+def is_help_command(text: str) -> bool:
+    """Whether a message is the client's help command, ignoring outer spaces."""
+    return text.strip() == HELP_SLASH
+
+
+def is_exit_command(text: str) -> bool:
+    """Whether a message is the client's exit command, ignoring outer spaces."""
+    return text.strip() == EXIT_SLASH
+
+
+def is_client_command(text: str) -> bool:
+    """Whether the client carries out this command itself, without the engine."""
+    return (
+        config.is_command(text) or is_help_command(text) or is_exit_command(text)
+    )
+
+
+def help_lines(lang: str) -> List[str]:
+    """The session's listing of the commands it offers, in one language.
+
+    The listing is built from the same tables the session acts on, so a
+    command that is offered is always named and a command the session cannot
+    carry out is never promised. The syntax of every command is the form the
+    session accepts: the configuration command includes its four operations,
+    the engine's forwarded commands stand without arguments because the session
+    hands none over, and the session-ending words are named as the other way to
+    end the session.
+    """
+    entries: List[Tuple[str, str]] = [
+        (_message("config_usage", lang), _message("help_config", lang)),
+        (HELP_SLASH, _message("help_help", lang)),
+        (EXIT_SLASH, _message("help_exit", lang)),
+    ]
+    for name in commands.FORWARDED:
+        entries.append(
+            (
+                slash.SLASH + name,
+                _message("help_command_" + name, lang),
+            )
+        )
+    entries.append(
+        (", ".join(sorted(LEAVE_WORDS)), _message("help_leave_words", lang))
+    )
+    lines = [_message("help_title", lang)]
+    for syntax, description in entries:
+        lines.append("  %s — %s" % (syntax, description))
+    return lines
+
+
+def help_text(lang: str) -> str:
+    """The whole listing of the session's commands as one block of text."""
+    return "\n".join(help_lines(lang))
+
+
 def resolve(text: str) -> Dict[str, Any]:
     """Decide whether one sentence ends the session or goes to the engine.
 
@@ -2866,7 +2998,7 @@ def resolve(text: str) -> Dict[str, Any]:
     else; the engine's model reads every other sentence, exactly as written.
     """
     lowered = _normalise(text.strip())
-    if lowered.strip(" !.?,:;") in LEAVE_WORDS:
+    if lowered.strip(" !.?,:;") in LEAVE_WORDS or is_exit_command(text):
         return {"kind": "leave"}
     return {"kind": "say", "text": text}
 
@@ -8899,9 +9031,9 @@ class InteractiveSession:
             message = self.composer.text()
             name = self.suggest.highlighted()
             if name is None or name == config.NAME:
-                if not config.is_command(message):
+                if not is_client_command(message):
                     return
-                # The client's own configuration command is carried out by hand
+                # A command the client carries out itself is carried out by hand
                 # exactly as typed, whole; no engine command is invented for it.
                 self.composer.clear()
                 self.sync_suggestions()
@@ -8979,11 +9111,24 @@ class InteractiveSession:
             return "continue"
         spoken = text
         config_intent: Optional[Dict[str, Any]] = None
+        help_command = False
+        exit_command = False
         if (name is None or name == config.NAME) and config.is_command(text):
             config_intent = config.parse_command(text)
             spoken = config.display_text(text)
-        lang = language_of(spoken, self.next_lang)
-        self.next_lang = lang
+        elif name is None and is_help_command(text):
+            help_command = True
+            spoken = text.strip()
+        elif name is None and is_exit_command(text):
+            exit_command = True
+            spoken = text.strip()
+        if help_command or exit_command:
+            # These commands speak the session's own language and never change
+            # it: their words are command names, not a sentence of the owner's.
+            lang = self.lang
+        else:
+            lang = language_of(spoken, self.next_lang)
+            self.next_lang = lang
         # Whether the session is free to speak the new language at once. While
         # an answer runs, the queued message takes its language when it starts.
         idle = (
@@ -8996,6 +9141,10 @@ class InteractiveSession:
             self.composer.remember(spoken)
         if config_intent is not None:
             intent = {"kind": "config", "config": config_intent}
+        elif help_command:
+            intent = {"kind": "help"}
+        elif exit_command:
+            intent = {"kind": "leave"}
         elif name:
             intent = {"kind": "command", "name": name}
         else:
@@ -9550,6 +9699,12 @@ class InteractiveSession:
         if text:
             self.composition.append_text(redact(text))
         return True
+
+    # -- help ------------------------------------------------------------
+
+    def show_help(self) -> None:
+        """Write the listing of the session's commands into its own output."""
+        self.composition.add(Item(NOTICE, {"text": help_text(self.lang)}))
 
     # -- configuration ---------------------------------------------------
 
@@ -10241,6 +10396,8 @@ class InteractiveSession:
             elif kind == "config":
                 if not self.run_config(intent):
                     state = FAILED
+            elif kind == "help":
+                self.show_help()
         except EngineError as exc:
             # The intent itself was refused; the session stays usable.
             self.show_failure(exc)
@@ -10259,9 +10416,12 @@ class InteractiveSession:
         # that ended successfully leaves the state it produced, which the read
         # below shows.
         self.settle_section(state)
-        # The state the request produced is read now, after the answer ended:
-        # a change made elsewhere appears with this request and not before it.
-        self.refresh()
+        if kind != "help":
+            # The state the request produced is read now, after the answer
+            # ended: a change made elsewhere appears with this request and not
+            # before it. The help command asks nothing of the engine, so it
+            # never reads its state either.
+            self.refresh()
         self.sync_work()
         self.paint()
         # The request hands the next one over from its own thread, and only
