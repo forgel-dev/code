@@ -2219,6 +2219,91 @@ MESSAGES = {
         "fr": "Exécutez /config list pour voir les réglages et ce que chacun attend.",
         "es": "Ejecute /config list para ver los ajustes y lo que espera cada uno.",
     },
+    "unconfigured_notice": {
+        "en": (
+            "the engine is not configured: no model key is set.\n"
+            "Set a model key (%s) with /config (for example "
+            "/config set models.api_key); the model endpoint and model name "
+            "have defaults or stored values, and every other setting is "
+            "optional.\n"
+            "Available commands: /config, /help, /exit."
+        ),
+        "ru": (
+            "движок не настроен: ключ модели не задан.\n"
+            "Задайте ключ модели (%s) командой /config (например, "
+            "/config set models.api_key); адрес модели и имя модели имеют "
+            "значения по умолчанию или сохранённые значения, а все остальные "
+            "настройки необязательны.\n"
+            "Доступные команды: /config, /help, /exit."
+        ),
+        "fr": (
+            "le moteur n'est pas configuré : aucune clé de modèle n'est définie.\n"
+            "Définissez une clé de modèle (%s) avec /config (par exemple "
+            "/config set models.api_key) ; l'adresse du modèle et le nom du "
+            "modèle ont des valeurs par défaut ou enregistrées, et tous les "
+            "autres réglages sont facultatifs.\n"
+            "Commandes disponibles : /config, /help, /exit."
+        ),
+        "es": (
+            "el motor no está configurado: no hay una clave de modelo definida.\n"
+            "Defina una clave de modelo (%s) con /config (por ejemplo "
+            "/config set models.api_key); la dirección del modelo y el nombre "
+            "del modelo tienen valores predeterminados o guardados, y todos "
+            "los demás ajustes son opcionales.\n"
+            "Comandos disponibles: /config, /help, /exit."
+        ),
+    },
+    "unconfigured_free_text": {
+        "en": (
+            "this message was not sent to the model because the engine is not "
+            "configured.\n"
+            "Set a model key (%s) with /config (for example "
+            "/config set models.api_key), then send the message again."
+        ),
+        "ru": (
+            "это сообщение не отправлено модели, потому что движок не настроен.\n"
+            "Задайте ключ модели (%s) командой /config (например, "
+            "/config set models.api_key), затем отправьте сообщение снова."
+        ),
+        "fr": (
+            "ce message n'a pas été envoyé au modèle car le moteur n'est pas "
+            "configuré.\n"
+            "Définissez une clé de modèle (%s) avec /config (par exemple "
+            "/config set models.api_key), puis envoyez le message de nouveau."
+        ),
+        "es": (
+            "este mensaje no se envió al modelo porque el motor no está "
+            "configurado.\n"
+            "Defina una clave de modelo (%s) con /config (por ejemplo "
+            "/config set models.api_key) y envíe el mensaje de nuevo."
+        ),
+    },
+    "unconfigured_command": {
+        "en": (
+            "this command is unavailable until the engine is configured; "
+            "nothing was sent to the engine.\n"
+            "Set a model key (%s) with /config (for example "
+            "/config set models.api_key), or use /help and /exit."
+        ),
+        "ru": (
+            "эта команда недоступна, пока движок не настроен; в движок ничего "
+            "не отправлено.\n"
+            "Задайте ключ модели (%s) командой /config (например, "
+            "/config set models.api_key) или используйте /help и /exit."
+        ),
+        "fr": (
+            "cette commande n'est pas disponible tant que le moteur n'est pas "
+            "configuré ; rien n'a été envoyé au moteur.\n"
+            "Définissez une clé de modèle (%s) avec /config (par exemple "
+            "/config set models.api_key), ou utilisez /help et /exit."
+        ),
+        "es": (
+            "este comando no está disponible hasta que el motor esté "
+            "configurado; no se envió nada al motor.\n"
+            "Defina una clave de modelo (%s) con /config (por ejemplo "
+            "/config set models.api_key), o use /help y /exit."
+        ),
+    },
     "config_secret_ask": {
         "en": "value for %s (hidden; nothing you type is shown):",
         "ru": "значение для %s (скрыто; введённое не отображается):",
@@ -2952,6 +3037,21 @@ def is_client_command(text: str) -> bool:
     return (
         config.is_command(text) or is_help_command(text) or is_exit_command(text)
     )
+
+
+def unconfigured_notice_text(lang: str) -> str:
+    """What the session states when the engine reports no model key."""
+    return _message("unconfigured_notice", lang) % config.MODEL_KEY
+
+
+def unconfigured_free_text_text(lang: str) -> str:
+    """Why a free-text message was not sent while the engine is unconfigured."""
+    return _message("unconfigured_free_text", lang) % config.MODEL_KEY
+
+
+def unconfigured_command_text(lang: str) -> str:
+    """Why a command is unavailable while the engine is unconfigured."""
+    return _message("unconfigured_command", lang) % config.MODEL_KEY
 
 
 def help_lines(lang: str) -> List[str]:
@@ -5236,6 +5336,13 @@ class InteractiveSession:
         # it reported none that can be read. The startup identity states this
         # value and never a default or a remembered one.
         self.engine_version: Optional[str] = None
+        # Whether the running engine reports a model key: ``None`` until the
+        # engine reports its settings, ``False`` for an unconfigured engine.
+        self.configured: Optional[bool] = None
+        # The notices stating the unconfigured state shown in this session, so
+        # the state leaving removes what the session itself stated.
+        self.state_notice_items: List[Item] = []
+        self.unconfigured_active = False
         # A remote target whose settings are unusable is refused before any
         # connection, operation or local action; the session still opens to
         # state the refusal and repeats it on every request.
@@ -5285,6 +5392,8 @@ class InteractiveSession:
             return
         self.lang = lang
         self._set_language()
+        if self.unconfigured_active:
+            self.show_unconfigured_state()
         if fresh:
             self.last_state = None
             self.state_journal = []
@@ -5318,6 +5427,8 @@ class InteractiveSession:
         not only what was said. A reply cut short is read with the fact that it
         was interrupted.
         """
+        if getattr(block, "discarded", False):
+            return None
         if block.role == "owner":
             return CONTEXT_OWNER + block.text if block.text.strip() else None
         parts = [
@@ -9706,6 +9817,117 @@ class InteractiveSession:
         """Write the listing of the session's commands into its own output."""
         self.composition.add(Item(NOTICE, {"text": help_text(self.lang)}))
 
+    # -- configuration state ---------------------------------------------
+
+    def _insert_state_notice(self, item: Item) -> None:
+        """Place a state notice in the dialog ahead of an answer being written."""
+        blocks = self.composition.blocks
+        block = Block("notice", items=[item], state=DONE)
+        live = self.composition.live()
+        if live is not None and live in blocks:
+            blocks.insert(blocks.index(live), block)
+        else:
+            index = len(blocks)
+            while index > 0 and getattr(blocks[index - 1], "waiting", False):
+                index -= 1
+            blocks.insert(index, block)
+        self.composition.journal_touch()
+
+    def show_unconfigured_state(self) -> None:
+        """State that the engine is not configured, in the session's language."""
+        text = unconfigured_notice_text(self.lang)
+        if self.unconfigured_active:
+            changed = False
+            for item in self.state_notice_items:
+                if item.data.get("text") != text:
+                    item.data["text"] = text
+                    changed = True
+            if changed:
+                self.composition.journal_touch()
+            return
+        item = Item(NOTICE, {"text": text})
+        self._insert_state_notice(item)
+        self.state_notice_items.append(item)
+        self.unconfigured_active = True
+
+    def hide_unconfigured_state(self) -> None:
+        """Stop showing the unconfigured notice once the engine is configured."""
+        if not self.unconfigured_active and not self.state_notice_items:
+            return
+        for item in self.state_notice_items:
+            for block in self.composition.blocks:
+                if item in block.items:
+                    block.items.remove(item)
+                    break
+        self.state_notice_items.clear()
+        self.unconfigured_active = False
+        self.composition.journal_touch()
+
+    def set_configuration_state(self, state: bool) -> None:
+        """Keep the state the running engine reported for itself."""
+        self.configured = state
+        if state:
+            self.hide_unconfigured_state()
+        else:
+            self.show_unconfigured_state()
+
+    def observe_configuration(self, payload: Any) -> None:
+        """Apply the configuration state a settings listing reports."""
+        state = config.configuration_state(payload)
+        if state is not None:
+            self.set_configuration_state(state)
+
+    def observe_configuration_result(self, payload: Any) -> None:
+        """Apply the configuration state a settings outcome reports."""
+        state = config.configuration_state_from_setting(payload)
+        if state is not None:
+            self.set_configuration_state(state)
+
+    def refresh_configuration(self, quiet: bool = False) -> Optional[bool]:
+        """Read the configuration state from the running engine's own report.
+
+        Only the engine's settings listing decides whether it is configured; a
+        failure leaves the state unknown and is never read as an unconfigured
+        engine.
+        """
+        if self.stopped or not self.engine_ready:
+            return None
+        try:
+            payload = self.daemon_read(*config.request("list"))
+        except EngineError as exc:
+            self.configured = None
+            self.hide_unconfigured_state()
+            if not quiet:
+                self.show_failure(exc)
+            return None
+        state = config.configuration_state(payload)
+        if state is None:
+            return None
+        self.set_configuration_state(state)
+        return state
+
+    def unconfigured_explanation(self, intent: Dict[str, Any]) -> str:
+        """Why one input is not carried out while the engine is unconfigured."""
+        text = str(intent.get("text") or "")
+        if intent.get("kind") == "command" or text.lstrip().startswith(slash.SLASH):
+            return unconfigured_command_text(self.lang)
+        return unconfigured_free_text_text(self.lang)
+
+    def explain_unconfigured(
+        self, intent: Dict[str, Any], owner_block: Optional[Block]
+    ) -> str:
+        """Answer one input the unconfigured engine cannot carry out.
+
+        The message is discarded: it is discarded from the conversation the
+        model receives later as well as from this request.
+        """
+        if owner_block is not None:
+            setattr(owner_block, "discarded", True)
+        self.composition.add(
+            Item(NOTICE, {"text": self.unconfigured_explanation(intent)})
+        )
+        return DONE
+
     # -- configuration ---------------------------------------------------
 
     def config_answer(self, lines: Sequence[str]) -> None:
@@ -9754,15 +9976,18 @@ class InteractiveSession:
         try:
             if action == "panel":
                 payload = self.daemon_read(*config.request("list"))
+                self.observe_configuration(payload)
                 self.open_config_panel(payload)
                 return True
             if action == "list":
                 payload = self.daemon_read(*config.request("list"))
+                self.observe_configuration(payload)
                 self.config_answer(config.list_lines(payload, labels))
                 return True
             if action == "get":
                 key = str(command.get("key") or "")
                 payload = self.daemon_read(*config.request("get", key=key))
+                self.observe_configuration_result(payload)
                 lines = config.outcome_lines(payload, labels)
                 if not lines:
                     lines = [labels["config_empty"]]
@@ -9773,6 +9998,7 @@ class InteractiveSession:
             if action == "unset":
                 key = str(command.get("key") or "")
                 payload = self.daemon_read(*config.request("unset", key=key))
+                self.observe_configuration_result(payload)
                 self.config_answer(config.outcome_lines(payload, labels))
                 return True
         except EngineError as exc:
@@ -9841,6 +10067,7 @@ class InteractiveSession:
                         [config.refusal_text(exc, _message("config_hint_list", lang))]
                     )
                     return False
+            self.observe_configuration_result(result)
             lines = config.outcome_lines(result, labels)
             if secret_value:
                 lines = [config.scrub_text(line, secret_value) for line in lines]
@@ -9914,6 +10141,7 @@ class InteractiveSession:
                 )
                 self.paint()
             return
+        self.observe_configuration(payload)
         self.open_config_panel(payload, focus=focus, message=message, index=index)
 
     def config_panel_set(
@@ -9935,6 +10163,7 @@ class InteractiveSession:
                 message = config.scrub_text(message, value)
             self.reload_config_panel(key, message, index)
             return
+        self.observe_configuration_result(payload)
         lines = config.outcome_lines(payload, labels)
         if secret:
             lines = [config.scrub_text(line, value) for line in lines]
@@ -9951,6 +10180,7 @@ class InteractiveSession:
             message = config.refusal_text(exc, _message("config_hint_list", lang))
             self.reload_config_panel(key, message, index)
             return
+        self.observe_configuration_result(payload)
         lines = config.outcome_lines(payload, labels)
         self.reload_config_panel(key, "\n".join(lines), index)
 
@@ -10357,6 +10587,10 @@ class InteractiveSession:
         self.work_outcome = None
         self.worked_task = None
         self.show_section()
+        kind = str(intent.get("kind") or "")
+        configuration: Optional[bool] = None
+        if kind in ("say", "command"):
+            configuration = self.refresh_configuration(quiet=True)
         owner_block = intent.get("owner_block")
         if owner_block is not None and owner_block in self.composition.blocks:
             # The turns of the conversation that came before this message, the
@@ -10382,16 +10616,20 @@ class InteractiveSession:
         self.paint()
         state = DONE
         try:
-            kind = intent.get("kind")
             if kind == "say":
-                request, left_out = self.composed(
-                    earlier, str(intent.get("text") or "")
-                )
-                if left_out:
-                    self.note_left_out(left_out)
-                state = self.settle(self.answer(request))
+                if configuration is False:
+                    state = self.explain_unconfigured(intent, owner_block)
+                else:
+                    request, left_out = self.composed(
+                        earlier, str(intent.get("text") or "")
+                    )
+                    if left_out:
+                        self.note_left_out(left_out)
+                    state = self.settle(self.answer(request))
             elif kind == "command":
-                if not self.forward_command(str(intent.get("name") or "")):
+                if configuration is False:
+                    state = self.explain_unconfigured(intent, owner_block)
+                elif not self.forward_command(str(intent.get("name") or "")):
                     state = FAILED
             elif kind == "config":
                 if not self.run_config(intent):
@@ -10452,6 +10690,10 @@ class InteractiveSession:
             # stated, and the next message is accepted as usual.
             self.notice(redact(self.startup_failure), state=FAILED)
             self.startup_failure = None
+        if self.engine_ready:
+            # The engine's own report decides whether the session opens on an
+            # unconfigured engine.
+            self.refresh_configuration()
         if self.folder_failure:
             # The project is undetermined; the cause is stated so the owner can
             # set a project instead of reading the state as no project being set.

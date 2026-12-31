@@ -27,6 +27,9 @@ MASK = "********"
 NAME = "config"
 SLASH = "/" + NAME
 
+# The catalog setting whose presence makes the engine configured: a model key.
+MODEL_KEY = "models.api_key"
+
 # The four operations the owner can perform, and the daemon operation each one
 # reaches. The two surfaces are built from the same table so they can never ask
 # the engine for different things.
@@ -184,6 +187,43 @@ def settings_of(payload: Any) -> List[Dict[str, Any]]:
 def is_secret(setting: Dict[str, Any]) -> bool:
     """Whether the engine marks a setting as secret."""
     return bool(setting.get("secret")) or str(setting.get("scope") or "") == "secret"
+
+
+def model_key_present(setting: Any) -> bool:
+    """Whether a model key setting entry reports a value in effect."""
+    if not isinstance(setting, dict):
+        return False
+    present = setting.get("present")
+    if isinstance(present, bool):
+        return present
+    value = setting.get("value")
+    if value is not None and value != "":
+        return True
+    return bool(setting.get("stored"))
+
+
+def configuration_state(payload: Any) -> Optional[bool]:
+    """Whether the engine reports its model key present.
+
+    ``None`` means the engine did not report a settings catalog at all. An
+    empty or keyless catalog is the engine reporting no model key.
+    """
+    if not isinstance(payload, dict) or not isinstance(
+        payload.get("settings"), list
+    ):
+        return None
+    for entry in settings_of(payload):
+        if str(entry.get("key") or "") == MODEL_KEY:
+            return model_key_present(entry)
+    return False
+
+
+def configuration_state_from_setting(payload: Any) -> Optional[bool]:
+    """Whether one setting outcome reports the model key present, if it is it."""
+    setting = one_setting(payload)
+    if setting is None or str(setting.get("key") or "") != MODEL_KEY:
+        return None
+    return model_key_present(setting)
 
 
 def group_title(scope: str, labels: Dict[str, str]) -> str:

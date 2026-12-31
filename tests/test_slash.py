@@ -319,8 +319,12 @@ class SessionCase(unittest.TestCase):
         ]
 
     def forwarded(self):
-        """The argvs that were not the version report the session confirms."""
-        return [entry for entry in self.argv() if entry[:1] != ["version"]]
+        """The argvs of the forwarded commands, not the session's own reads."""
+        return [
+            entry
+            for entry in self.argv()
+            if entry[:1] not in (["version"], ["settings-list"])
+        ]
 
     def wait_idle(self) -> None:
         self.assertTrue(self.session.wait_for_idle(20), self.drawn())

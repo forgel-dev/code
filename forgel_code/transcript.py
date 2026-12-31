@@ -126,6 +126,8 @@ class Transcript:
     # -- one turn --------------------------------------------------------
 
     def _record(self, block: Block) -> Optional[Dict[str, Any]]:
+        if getattr(block, "discarded", False):
+            return None
         if block.role == OWNER:
             return {"role": OWNER, "text": block.text}
         if block.role != AGENT:

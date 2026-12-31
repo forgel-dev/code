@@ -374,6 +374,7 @@ class PanelTest(SessionCase):
         self.assertNotIn("say", self.operations())
 
     def test_closing_the_panel_returns_to_a_usable_input(self) -> None:
+        self.state.stored["models.api_key"] = "sk-configured-key"
         self.open()
         self.open_panel()
         self.assertIsNotNone(self.session.composition.task_view)
