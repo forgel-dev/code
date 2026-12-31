@@ -209,7 +209,48 @@ and the engine copy it runs, a successful stop leaves no worker of the engine
 running, and a successful ensure leaves one worker started from the engine copy
 that answered. Not guaranteed: the wording of the answers.
 
-## 7. Nothing else
+## 7. Runtime settings operations
+
+The engine's runtime settings operations are daemon API operations reached
+through the SDK, exactly like every other client operation: `settings-list`,
+`settings-get`, `settings-set` and `settings-unset`. Each takes the optional
+`project` and `session` parameters; `settings-get`, `settings-set` and
+`settings-unset` also take the canonical setting name as `key` (required), and
+`settings-set` takes the text `value` (required).
+
+- `settings-list` answers with `project` and `settings`, the engine's catalog
+  entries with their effective values. Reading changes nothing.
+- `settings-get` answers with `project` and `setting`, reported as the listing
+  reports that setting.
+- `settings-set` stores a value and answers with `changed`, `removed`,
+  `restart_required`, the `setting` after the change and `project`.
+- `settings-unset` removes a stored value and answers with the same outcome
+  fields, where `setting` reports the effective value and source that now apply.
+
+Every setting entry carries: `key` (the canonical setting name, the only name
+these operations address); `kind` (the value type); `validation`; `scope`
+(`engine` for the whole engine, `project` for one project, `secret` for the
+engine's secret store); `description`; `secret` (whether the value is a
+secret); `restart` (whether a change applies only after the engine restarts);
+`aliases` (the environment names the engine understands, never setting names of
+these operations); `default` and `has_default`; `value` (the effective value;
+for a secret, the mask `********` when present and `null` when none is set);
+`source` (`environment`, `stored`, `default` or `none`); `stored` and
+`stored_value`; `override` (an outside value in force above a stored value);
+and `present`. Precedence is an outside value over a stored value over the
+declared default.
+
+The engine validates every name and value. An unknown setting or an invalid
+value is a refusal carrying the engine's message unchanged together with the
+attached `setting`, `reason` and, where the engine names one, `parameter`
+fields, and changes nothing. A secret value supplied when setting a setting
+travels to the engine and is never repeated in the returned outcome, in any
+error or in the textual form of any result. Whether removing a value that is
+not stored succeeds or fails is the engine's own answer. The same operations,
+parameters, outcomes and refusals serve a same-machine connection and a
+connection to a remote engine.
+
+## 8. Nothing else
 
 No other engine interface, mode, input, field or report form is used or assumed
 anywhere in the client or in the project's stand-ins for the engine. Client

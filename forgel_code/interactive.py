@@ -23,7 +23,7 @@ import threading
 import time
 from typing import Any, Dict, List, Optional, Sequence, TextIO, Tuple
 
-from . import __version__, commands, compat, markup, remote, screen, slash, stream
+from . import __version__, commands, compat, config, markup, remote, screen, slash, stream
 from .daemon import Daemon
 from .editor import Composer
 from .engine import Engine, EngineError
@@ -2063,6 +2063,192 @@ MESSAGES = {
         "fr": "active",
         "es": "activa",
     },
+    "config_value_unset": {
+        "en": "(not set)",
+        "ru": "(не задано)",
+        "fr": "(non défini)",
+        "es": "(no definido)",
+    },
+    "config_setting_line": {
+        "en": "%s = %s (source: %s)",
+        "ru": "%s = %s (источник: %s)",
+        "fr": "%s = %s (source : %s)",
+        "es": "%s = %s (origen: %s)",
+    },
+    "config_description": {
+        "en": "description: %s",
+        "ru": "описание: %s",
+        "fr": "description : %s",
+        "es": "descripción: %s",
+    },
+    "config_meta": {
+        "en": "scope: %s; secret: %s; restart: %s",
+        "ru": "область: %s; секрет: %s; перезапуск: %s",
+        "fr": "portée : %s ; secret : %s ; redémarrage : %s",
+        "es": "ámbito: %s; secreto: %s; reinicio: %s",
+    },
+    "config_yes": {
+        "en": "yes",
+        "ru": "да",
+        "fr": "oui",
+        "es": "sí",
+    },
+    "config_no": {
+        "en": "no",
+        "ru": "нет",
+        "fr": "non",
+        "es": "no",
+    },
+    "config_override": {
+        "en": "overridden from the environment",
+        "ru": "переопределено из окружения",
+        "fr": "remplacé par l'environnement",
+        "es": "reemplazado desde el entorno",
+    },
+    "config_stored": {
+        "en": "stored value: %s",
+        "ru": "сохранённое значение: %s",
+        "fr": "valeur enregistrée : %s",
+        "es": "valor guardado: %s",
+    },
+    "config_restart_required": {
+        "en": "this change takes effect only after the engine restarts",
+        "ru": "изменение вступит в силу только после перезапуска движка",
+        "fr": "ce changement ne prend effet qu'après le redémarrage du moteur",
+        "es": "este cambio surte efecto solo después de reiniciar el motor",
+    },
+    "config_list_title": {
+        "en": "settings:",
+        "ru": "настройки:",
+        "fr": "réglages :",
+        "es": "ajustes:",
+    },
+    "config_group": {
+        "en": "%s:",
+        "ru": "%s:",
+        "fr": "%s :",
+        "es": "%s:",
+    },
+    "config_group_engine": {
+        "en": "engine",
+        "ru": "движок",
+        "fr": "moteur",
+        "es": "motor",
+    },
+    "config_group_project": {
+        "en": "project",
+        "ru": "проект",
+        "fr": "projet",
+        "es": "proyecto",
+    },
+    "config_group_secret": {
+        "en": "secret",
+        "ru": "секрет",
+        "fr": "secret",
+        "es": "secreto",
+    },
+    "config_empty": {
+        "en": "(no settings)",
+        "ru": "(настроек нет)",
+        "fr": "(aucun réglage)",
+        "es": "(no hay ajustes)",
+    },
+    "config_changed": {
+        "en": "the setting was changed",
+        "ru": "настройка изменена",
+        "fr": "le réglage a été modifié",
+        "es": "el ajuste se ha cambiado",
+    },
+    "config_removed": {
+        "en": "the stored value was removed",
+        "ru": "сохранённое значение удалено",
+        "fr": "la valeur enregistrée a été supprimée",
+        "es": "el valor guardado se ha eliminado",
+    },
+    "config_panel_title": {
+        "en": "settings",
+        "ru": "настройки",
+        "fr": "réglages",
+        "es": "ajustes",
+    },
+    "config_panel_hint": {
+        "en": "↑/↓ move · enter change · r reset · esc close",
+        "ru": "↑/↓ — переход · enter — изменить · r — сбросить · esc — закрыть",
+        "fr": "↑/↓ se déplacer · entrée modifier · r réinitialiser · échap fermer",
+        "es": "↑/↓ moverse · enter cambiar · r restablecer · esc cerrar",
+    },
+    "config_panel_edit_hint": {
+        "en": "type the new value and press enter · esc cancels",
+        "ru": "введите новое значение и нажмите enter · esc — отмена",
+        "fr": "saisissez la nouvelle valeur puis entrée · échap annule",
+        "es": "escriba el nuevo valor y pulse enter · esc cancela",
+    },
+    "config_usage": {
+        "en": "/config [list | get <key> | set <key> <value> | unset <key>]",
+        "ru": "/config [list | get <key> | set <key> <value> | unset <key>]",
+        "fr": "/config [list | get <key> | set <key> <value> | unset <key>]",
+        "es": "/config [list | get <key> | set <key> <value> | unset <key>]",
+    },
+    "config_error_unknown_action": {
+        "en": "unknown configuration action '%s'; usage: %s",
+        "ru": "неизвестное действие конфигурации '%s'; использование: %s",
+        "fr": "action de configuration inconnue '%s' ; usage : %s",
+        "es": "acción de configuración desconocida '%s'; uso: %s",
+    },
+    "config_error_missing_key": {
+        "en": "config %s needs a setting name; usage: %s",
+        "ru": "config %s требуется имя настройки; использование: %s",
+        "fr": "config %s a besoin d'un nom de réglage ; usage : %s",
+        "es": "config %s necesita un nombre de ajuste; uso: %s",
+    },
+    "config_error_extra": {
+        "en": "config %s takes only one setting name; usage: %s",
+        "ru": "config %s принимает только одно имя настройки; использование: %s",
+        "fr": "config %s ne prend qu'un seul nom de réglage ; usage : %s",
+        "es": "config %s acepta solo un nombre de ajuste; uso: %s",
+    },
+    "config_missing_value": {
+        "en": "config set needs a value: /config set <key> <value>",
+        "ru": "config set требуется значение: /config set <key> <value>",
+        "fr": "config set a besoin d'une valeur : /config set <key> <value>",
+        "es": "config set necesita un valor: /config set <key> <value>",
+    },
+    "config_hint_list": {
+        "en": "Run /config list to see the settings and what each one expects.",
+        "ru": "Выполните /config list, чтобы увидеть настройки и их допустимые значения.",
+        "fr": "Exécutez /config list pour voir les réglages et ce que chacun attend.",
+        "es": "Ejecute /config list para ver los ajustes y lo que espera cada uno.",
+    },
+    "config_secret_ask": {
+        "en": "value for %s (hidden; nothing you type is shown):",
+        "ru": "значение для %s (скрыто; введённое не отображается):",
+        "fr": "valeur pour %s (masquée ; ce que vous saisissez ne s'affiche pas) :",
+        "es": "valor para %s (oculto; lo que escribe no se muestra):",
+    },
+    "config_secret_prompt": {
+        "en": "hidden value> ",
+        "ru": "скрытое значение> ",
+        "fr": "valeur masquée> ",
+        "es": "valor oculto> ",
+    },
+    "config_secret_cancelled": {
+        "en": "no value was entered; nothing was changed",
+        "ru": "значение не введено; ничего не изменено",
+        "fr": "aucune valeur saisie ; rien n'a été modifié",
+        "es": "no se introdujo ningún valor; no se cambió nada",
+    },
+    "config_secret_cancelled_key": {
+        "en": "no value was entered for %s; nothing was changed",
+        "ru": "значение для %s не введено; ничего не изменено",
+        "fr": "aucune valeur saisie pour %s ; rien n'a été modifié",
+        "es": "no se introdujo ningún valor para %s; no se cambió nada",
+    },
+    "config_editing": {
+        "en": "changing %s: type the new value in the input window and press enter; esc cancels",
+        "ru": "изменение %s: введите новое значение в окно ввода и нажмите enter; esc — отмена",
+        "fr": "modification de %s : saisissez la nouvelle valeur dans la fenêtre de saisie puis entrée ; échap annule",
+        "es": "cambiando %s: escriba el nuevo valor en la ventana de entrada y pulse enter; esc cancela",
+    },
 }
 
 
@@ -2656,12 +2842,21 @@ SCREEN_WORDS = (
     "task_detail_requirements",
     "task_no_document",
     "task_active",
+    "config_panel_title",
+    "config_panel_hint",
+    "config_panel_edit_hint",
+    "config_empty",
 )
 
 
 def _screen_labels(lang: str) -> Dict[str, str]:
     """The session's own wording for the screen, in one language."""
     return {key: _message(key, lang) for key in SCREEN_WORDS}
+
+
+def config_labels_for(lang: str) -> Dict[str, str]:
+    """The session's own wording for the configuration surface, in one language."""
+    return {key: _message(key, lang) for key in config.LABEL_KEYS}
 
 
 def resolve(text: str) -> Dict[str, Any]:
@@ -4790,6 +4985,10 @@ class InteractiveSession:
         # The input line is edited by the owner's keys and read when the screen
         # is drawn, so the two never see it half changed.
         self.input_lock = threading.RLock()
+        # A value being asked for without echo: the keys of the value never
+        # reach the input window, the conversation or the input history.
+        self.secret_prompt: Optional[Dict[str, Any]] = None
+        self.secret_lock = threading.RLock()
         # The engine's commands offered after a slash, and where the list stands.
         self.suggest = slash.Suggestions()
         # The working place the session is held in — the directory the client
@@ -5880,6 +6079,11 @@ class InteractiveSession:
 
     def input_snapshot(self) -> Tuple[str, str, int]:
         """The text being composed, the prompt and the caret, as one read."""
+        with self.secret_lock:
+            prompt = self.secret_prompt
+            if prompt is not None:
+                # A value asked for without echo shows no character at all.
+                return "", _message("config_secret_prompt", self.lang), 0
         with self.input_lock:
             return self.composer.text(), PROMPT, self.composer.caret()
 
@@ -8615,6 +8819,9 @@ class InteractiveSession:
             # A stream that is not a terminal supplies lines, not keystrokes:
             # the line break of such a stream is the end of the message.
             name = "enter"
+        if self.secret_prompt is not None:
+            self.handle_secret_key(name, key.text)
+            return
         if self.pending_proposal() is not None and self.decide_with(key):
             return
         if self.pending_questions() and self.answer_with(key):
@@ -8691,7 +8898,15 @@ class InteractiveSession:
         with self.input_lock:
             message = self.composer.text()
             name = self.suggest.highlighted()
-            if name is None:
+            if name is None or name == config.NAME:
+                if not config.is_command(message):
+                    return
+                # The client's own configuration command is carried out by hand
+                # exactly as typed, whole; no engine command is invented for it.
+                self.composer.clear()
+                self.sync_suggestions()
+                self.paint(echo=True)
+                self.accept(message)
                 return
             keep = slash.remainder(message, name)
             if keep:
@@ -8762,7 +8977,12 @@ class InteractiveSession:
         """
         if self.pending_proposal() is not None or self.pending_questions():
             return "continue"
-        lang = language_of(text, self.next_lang)
+        spoken = text
+        config_intent: Optional[Dict[str, Any]] = None
+        if (name is None or name == config.NAME) and config.is_command(text):
+            config_intent = config.parse_command(text)
+            spoken = config.display_text(text)
+        lang = language_of(spoken, self.next_lang)
         self.next_lang = lang
         # Whether the session is free to speak the new language at once. While
         # an answer runs, the queued message takes its language when it starts.
@@ -8773,8 +8993,13 @@ class InteractiveSession:
             and (self.worker_thread is None or not self.worker_thread.is_alive())
         )
         with self.input_lock:
-            self.composer.remember(text)
-        intent = {"kind": "command", "name": name} if name else resolve(text)
+            self.composer.remember(spoken)
+        if config_intent is not None:
+            intent = {"kind": "config", "config": config_intent}
+        elif name:
+            intent = {"kind": "command", "name": name}
+        else:
+            intent = resolve(text)
         kind = intent["kind"]
 
         if kind == "leave":
@@ -8783,12 +9008,12 @@ class InteractiveSession:
             return "leave"
 
         intent["lang"] = lang
-        intent["owner"] = text
+        intent["owner"] = spoken
         self.composition.set_task_view(None)
         if idle:
             self._use_language(lang, fresh=True)
         with self.queue_lock:
-            if text:
+            if spoken:
                 # The sent message is on the screen at once and stays there
                 # until the output of its request appears. A session that is
                 # free writes it straight into the conversation; a message
@@ -8796,7 +9021,7 @@ class InteractiveSession:
                 # the input window until its own request starts and takes its
                 # place in the journal.
                 intent["owner_block"] = self.composition.add_owner(
-                    redact(text), waiting=not idle
+                    redact(spoken), waiting=not idle
                 )
             self.queued.append(intent)
         self.start_worker()
@@ -8856,6 +9081,7 @@ class InteractiveSession:
         answer is stopped instead of holding the session open.
         """
         self.stop_work_feed()
+        self.cancel_secret_prompt()
         deadline = time.monotonic() + timeout
         while True:
             if self.pending_questions():
@@ -9325,6 +9551,446 @@ class InteractiveSession:
             self.composition.append_text(redact(text))
         return True
 
+    # -- configuration ---------------------------------------------------
+
+    def config_answer(self, lines: Sequence[str]) -> None:
+        """Write the engine's own answer to a configuration command.
+
+        The answer is the client speaking about settings, not an agent reply:
+        it is drawn exactly as worded, so the engine's mask of a secret is
+        shown as the engine reported it.
+        """
+        text = "\n".join(line for line in lines if line is not None and line != "")
+        if text:
+            self.composition.add(Item(NOTICE, {"text": text}))
+
+    def config_usage_error(self, command: Dict[str, Any]) -> str:
+        """Say what is wrong with an unusable configuration command."""
+        lang = self.lang
+        usage = _message("config_usage", lang)
+        problem = str(command.get("problem") or "")
+        detail = str(command.get("detail") or "")
+        if problem == "unknown_action":
+            text = _message("config_error_unknown_action", lang) % (detail, usage)
+        elif problem == "missing_key":
+            text = _message("config_error_missing_key", lang) % (detail, usage)
+        elif problem == "extra":
+            text = _message("config_error_extra", lang) % (detail, usage)
+        else:
+            text = usage
+        return "%s\n%s" % (text, _message("config_hint_list", lang))
+
+    def config_labels(self) -> Dict[str, str]:
+        """The language the configuration surface speaks to the owner in."""
+        return config_labels_for(self.lang)
+
+    def run_config(self, intent: Dict[str, Any]) -> bool:
+        """Carry out one configuration command through the engine's operations."""
+        command = intent.get("config")
+        command = command if isinstance(command, dict) else {}
+        action = str(command.get("action") or "")
+        lang = self.lang
+        labels = config_labels_for(lang)
+        if action == "invalid":
+            self.config_answer([self.config_usage_error(command)])
+            return False
+        if self.stopped or not self.confirm_engine():
+            return False
+        try:
+            if action == "panel":
+                payload = self.daemon_read(*config.request("list"))
+                self.open_config_panel(payload)
+                return True
+            if action == "list":
+                payload = self.daemon_read(*config.request("list"))
+                self.config_answer(config.list_lines(payload, labels))
+                return True
+            if action == "get":
+                key = str(command.get("key") or "")
+                payload = self.daemon_read(*config.request("get", key=key))
+                lines = config.outcome_lines(payload, labels)
+                if not lines:
+                    lines = [labels["config_empty"]]
+                self.config_answer(lines)
+                return True
+            if action == "set":
+                return self.run_config_set(command, labels)
+            if action == "unset":
+                key = str(command.get("key") or "")
+                payload = self.daemon_read(*config.request("unset", key=key))
+                self.config_answer(config.outcome_lines(payload, labels))
+                return True
+        except EngineError as exc:
+            self.config_answer(
+                [config.refusal_text(exc, _message("config_hint_list", lang))]
+            )
+            return False
+        return False
+
+    def run_config_set(
+        self, command: Dict[str, Any], labels: Dict[str, str]
+    ) -> bool:
+        """Set one setting through the engine, asking for a secret without echo."""
+        lang = self.lang
+        key = str(command.get("key") or "")
+        value = command.get("value")
+        supplied = value if isinstance(value, str) else None
+        try:
+            metadata = self.daemon_read(*config.request("get", key=key))
+        except EngineError as exc:
+            self.config_answer(
+                [config.refusal_text(exc, _message("config_hint_list", lang))]
+            )
+            return False
+        setting = config.one_setting(metadata) or {}
+        secret = config.is_secret(setting)
+        secret_value: Optional[str] = None
+        try:
+            if secret:
+                # A secret value is never taken from visible typed text: it is
+                # asked for without echo and never kept anywhere.
+                secret_value = self.ask_secret(key)
+                if secret_value is None:
+                    self.config_answer(
+                        [
+                            _message("config_secret_cancelled_key", lang) % key,
+                            _message("config_hint_list", lang),
+                        ]
+                    )
+                    return False
+                try:
+                    result = self.daemon_read(
+                        *config.request("set", key=key, value=secret_value)
+                    )
+                except EngineError as exc:
+                    text = config.refusal_text(
+                        exc, _message("config_hint_list", lang)
+                    )
+                    self.config_answer([config.scrub_text(text, secret_value)])
+                    return False
+            else:
+                if supplied is None:
+                    self.config_answer(
+                        [
+                            _message("config_missing_value", lang),
+                            _message("config_hint_list", lang),
+                        ]
+                    )
+                    return False
+                try:
+                    result = self.daemon_read(
+                        *config.request("set", key=key, value=supplied)
+                    )
+                except EngineError as exc:
+                    self.config_answer(
+                        [config.refusal_text(exc, _message("config_hint_list", lang))]
+                    )
+                    return False
+            lines = config.outcome_lines(result, labels)
+            if secret_value:
+                lines = [config.scrub_text(line, secret_value) for line in lines]
+            self.config_answer(lines)
+            return True
+        finally:
+            secret_value = None
+
+    def open_config_panel(
+        self,
+        payload: Any,
+        focus: Optional[str] = None,
+        message: str = "",
+        index: int = 0,
+    ) -> None:
+        """Open the grouped settings panel from the engine's current listing."""
+        surface = self.build_config_surface(
+            payload, focus=focus, message=message, index=index
+        )
+        self.composition.set_task_view(surface)
+        self.paint()
+
+    def build_config_surface(
+        self,
+        payload: Any,
+        focus: Optional[str] = None,
+        message: str = "",
+        index: int = 0,
+    ) -> Dict[str, Any]:
+        """The panel's content: every setting grouped by the scope reported."""
+        labels = self.config_labels()
+        entries: List[Dict[str, Any]] = []
+        for scope, group in config.grouped(config.settings_of(payload)):
+            title = config.group_title(scope, labels)
+            for setting in group:
+                entries.append(
+                    {
+                        "key": str(setting.get("key") or ""),
+                        "group": title,
+                        "lines": config.setting_lines(setting, labels),
+                        "secret": config.is_secret(setting),
+                    }
+                )
+        chosen = max(0, min(len(entries) - 1, int(index or 0))) if entries else 0
+        if focus is not None:
+            for position, entry in enumerate(entries):
+                if entry["key"] == focus:
+                    chosen = position
+                    break
+        return {
+            "mode": "config",
+            "entries": entries,
+            "index": chosen,
+            "edit": None,
+            "message": message,
+        }
+
+    def reload_config_panel(
+        self, focus: Optional[str], message: str, index: int = 0
+    ) -> None:
+        """Read the engine's current settings again and show them in the panel."""
+        lang = self.lang
+        try:
+            payload = self.daemon_read(*config.request("list"))
+        except EngineError as exc:
+            surface = self.composition.task_view
+            if isinstance(surface, dict) and surface.get("mode") == "config":
+                surface["edit"] = None
+                surface["message"] = config.refusal_text(
+                    exc, _message("config_hint_list", lang)
+                )
+                self.paint()
+            return
+        self.open_config_panel(payload, focus=focus, message=message, index=index)
+
+    def config_panel_set(
+        self,
+        key: str,
+        value: str,
+        surface: Dict[str, Any],
+        secret: bool = False,
+    ) -> None:
+        """Set one setting from the panel and show the engine's decision."""
+        lang = self.lang
+        labels = config_labels_for(lang)
+        index = int(surface.get("index") or 0)
+        try:
+            payload = self.daemon_read(*config.request("set", key=key, value=value))
+        except EngineError as exc:
+            message = config.refusal_text(exc, _message("config_hint_list", lang))
+            if secret:
+                message = config.scrub_text(message, value)
+            self.reload_config_panel(key, message, index)
+            return
+        lines = config.outcome_lines(payload, labels)
+        if secret:
+            lines = [config.scrub_text(line, value) for line in lines]
+        self.reload_config_panel(key, "\n".join(lines), index)
+
+    def config_panel_unset(self, key: str, surface: Dict[str, Any]) -> None:
+        """Remove one setting's stored value from the panel."""
+        lang = self.lang
+        labels = config_labels_for(lang)
+        index = int(surface.get("index") or 0)
+        try:
+            payload = self.daemon_read(*config.request("unset", key=key))
+        except EngineError as exc:
+            message = config.refusal_text(exc, _message("config_hint_list", lang))
+            self.reload_config_panel(key, message, index)
+            return
+        lines = config.outcome_lines(payload, labels)
+        self.reload_config_panel(key, "\n".join(lines), index)
+
+    def handle_config_view_key(
+        self, surface: Dict[str, Any], key: Key
+    ) -> bool:
+        """Act on one key while the settings panel is open."""
+        name = key.name
+        if name == "newline":
+            name = "enter"
+        lang = self.lang
+        with self.input_lock:
+            composed = not self.composer.empty()
+        if surface.get("edit"):
+            if name == "escape":
+                with self.input_lock:
+                    self.composer.clear()
+                surface["edit"] = None
+                surface["message"] = ""
+                self.paint(echo=True)
+                return True
+            if name == "enter":
+                key_name = str(surface.get("edit") or "")
+                with self.input_lock:
+                    value = self.composer.text()
+                    self.composer.clear()
+                surface["edit"] = None
+                self.config_panel_set(key_name, value, surface)
+                return True
+            return False
+        if name == "escape":
+            self.close_task_view()
+            return True
+        if composed:
+            return False
+        entries = list(surface.get("entries") or [])
+        if not entries:
+            return False
+        if name in (
+            "up",
+            "down",
+            "page-up",
+            "page-down",
+            "home",
+            "end",
+            "dialog-top",
+            "dialog-bottom",
+        ):
+            index = int(surface.get("index") or 0)
+            page = max(1, self.terminal.size()[1] - 6)
+            if name == "up":
+                index -= 1
+            elif name == "down":
+                index += 1
+            elif name == "page-up":
+                index -= page
+            elif name == "page-down":
+                index += page
+            elif name in ("home", "dialog-top"):
+                index = 0
+            else:
+                index = len(entries) - 1
+            surface["index"] = max(0, min(len(entries) - 1, index))
+            surface["message"] = ""
+            self.paint(echo=True)
+            return True
+        if name == "enter":
+            index = max(0, min(len(entries) - 1, int(surface.get("index") or 0)))
+            entry = entries[index]
+            key_name = str(entry.get("key") or "")
+            if entry.get("secret"):
+                surface["message"] = (
+                    _message("config_secret_ask", lang) % key_name
+                )
+                position = int(surface.get("index") or 0)
+
+                def done(value: Optional[str]) -> None:
+                    if value is None:
+                        self.reload_config_panel(
+                            key_name,
+                            _message("config_secret_cancelled_key", self.lang)
+                            % key_name,
+                            position,
+                        )
+                    else:
+                        self.config_panel_set(
+                            key_name, value, surface, secret=True
+                        )
+
+                self.start_secret_prompt(key_name, done, notice=False)
+                self.paint(echo=True)
+            else:
+                surface["edit"] = key_name
+                surface["message"] = _message("config_editing", lang) % key_name
+                self.paint(echo=True)
+            return True
+        if name == "char" and key.text == "r":
+            index = max(0, min(len(entries) - 1, int(surface.get("index") or 0)))
+            self.config_panel_unset(
+                str(entries[index].get("key") or ""), surface
+            )
+            return True
+        return False
+
+    # -- secret entry ----------------------------------------------------
+
+    def start_secret_prompt(
+        self, key: str, done: Any, notice: bool = True
+    ) -> None:
+        """Ask for a secret value without echo; ``done`` receives it once."""
+        lang = self.lang
+        prompt = {
+            "key": key,
+            "lang": lang,
+            "buffer": [],
+            "done": done,
+        }
+        # Anything typed ahead waits nowhere: the input window belongs to the
+        # hidden value alone while it is being asked for.
+        with self.input_lock:
+            self.composer.clear()
+        with self.secret_lock:
+            self.secret_prompt = prompt
+        if notice:
+            self.notice(_message("config_secret_ask", lang) % key, masked=False)
+        else:
+            self.paint()
+
+    def handle_secret_key(self, name: str, text: str) -> None:
+        """Take one key of the hidden value; no character is ever drawn."""
+        with self.secret_lock:
+            prompt = self.secret_prompt
+            if prompt is None:
+                return
+            buffer = prompt.get("buffer")
+            if not isinstance(buffer, list):
+                buffer = []
+                prompt["buffer"] = buffer
+            if name == "char" and text:
+                buffer.extend(text)
+                return
+            if name == "paste" and text:
+                buffer.extend(text)
+                return
+            if name == "backspace":
+                if buffer:
+                    buffer.pop()
+                return
+            if name not in ("enter", "escape", "interrupt", "eof"):
+                return
+            value: Optional[str] = None
+            if name == "enter":
+                value = "".join(buffer)
+            buffer.clear()
+            self.secret_prompt = None
+            done = prompt.get("done")
+            prompt["done"] = None
+        if callable(done):
+            done(value)
+        self.paint()
+
+    def cancel_secret_prompt(self) -> None:
+        """Drop a pending hidden value: nothing of it is kept or sent."""
+        with self.secret_lock:
+            prompt = self.secret_prompt
+            self.secret_prompt = None
+        if prompt is None:
+            return
+        buffer = prompt.get("buffer")
+        if isinstance(buffer, list):
+            buffer.clear()
+        done = prompt.get("done")
+        prompt["done"] = None
+        if callable(done):
+            done(None)
+
+    def ask_secret(self, key: str) -> Optional[str]:
+        """Wait for one secret value entered without echo on the input loop."""
+        if self.stopped:
+            return None
+        result: Dict[str, Any] = {}
+        event = threading.Event()
+
+        def done(value: Optional[str]) -> None:
+            result["value"] = value
+            event.set()
+
+        self.start_secret_prompt(key, done)
+        while not event.wait(0.05):
+            if self.stopped:
+                self.cancel_secret_prompt()
+                return None
+        value = result.pop("value", None)
+        return value if isinstance(value, str) else None
+
     def open_task_list(self) -> bool:
         """Open the structured task list of the current release.
 
@@ -9381,10 +10047,12 @@ class InteractiveSession:
         self.paint()
 
     def handle_task_view_key(self, key: Key) -> bool:
-        """Act on one key while the task list or its detail is open."""
+        """Act on one key while the task list, its detail or the settings panel is open."""
         surface = self.composition.task_view
         if not surface:
             return False
+        if surface.get("mode") == "config":
+            return self.handle_config_view_key(surface, key)
         name = key.name
         with self.input_lock:
             composed = not self.composer.empty()
@@ -9569,6 +10237,9 @@ class InteractiveSession:
                 state = self.settle(self.answer(request))
             elif kind == "command":
                 if not self.forward_command(str(intent.get("name") or "")):
+                    state = FAILED
+            elif kind == "config":
+                if not self.run_config(intent):
                     state = FAILED
         except EngineError as exc:
             # The intent itself was refused; the session stays usable.

@@ -673,14 +673,43 @@ with the command. Escape closes the list without sending anything and keeps the
 text in the input as ordinary text, and the list comes back only when a new slash
 opens a message. A text after the slash that names no command shows a list with
 no entry that says so, and Enter then sends nothing and leaves the text for you
-to correct. Wherever no list is open, the arrows and Enter keep exactly the
-meaning they had.
+to correct — except the configuration command `/config`, which the client
+carries out itself and which Enter runs. Wherever no list is open, the arrows
+and Enter keep exactly the meaning they had.
 
-Every message you send takes one of three paths:
+The configuration command `/config` opens a settings panel showing the engine's
+runtime settings grouped by the scope the engine reports for them — the whole
+engine, a project or a secret. For every setting the panel shows its name, the
+value in effect, where that value comes from and what the setting is for,
+together with whether it is a secret setting and whether a change takes effect
+only after a restart. A secret value is shown only as the mask the engine
+reports. In the panel the arrows move the highlight, Enter starts changing the
+selected setting, `r` resets it by removing its stored value so the default or
+an overriding environment value applies again, and Escape closes the panel and
+returns to the ordinary input window with the session still usable. A
+non-secret value is typed in the input window; for a secret setting the session
+asks for the value without echo, so nothing typed is drawn and the value never
+enters the input window, the input history or the kept conversation. The same
+four operations are available as text commands in the session: `/config list`,
+`/config get <key>`, `/config set <key> <value>` and `/config unset <key>`.
+`/config set <key>` for a secret setting asks for the value without echo, and a
+value supplied after a secret setting's name is never taken from visible text.
+An environment value that overrides what is stored is stated plainly, with the
+stored value shown separately, and a change that only takes effect after the
+engine restarts says so as part of its answer. An unknown setting name, an
+invalid value, an engine refusal or an incomplete or malformed command is
+answered with a clear explanation of what is wrong and what to do next; nothing
+is sent to the model and the session stays usable. Configuration behaves the
+same against a same-machine engine and against a remote one, and works against
+an engine that has no model key yet, because that is how such an engine is
+configured.
+
+Every message you send takes one of four paths:
 
 | You write | What happens |
 | --- | --- |
-| a message that opens with `/` | the session offers the daemon's commands and forwards the chosen one to the daemon as its own command |
+| `/config` or `/config ...` | the client's configuration command: it opens the settings panel or performs one of the four configuration operations through the engine's runtime settings operations |
+| any other message that opens with `/` | the session offers the daemon's commands and forwards the chosen one to the daemon as its own command |
 | a session-ending word — `exit`, `quit`, `leave`, `bye`, `logout`, `выход`, `выйти`, `пока`, `хватит`, `конец`, `завершить`, `заверши сеанс` — or the end of the input | the session ends |
 | any other message | the message goes to the daemon as a model request exactly as you typed it and the model's answer is shown |
 
@@ -688,9 +717,9 @@ The client never parses, rewords or intercepts ordinary text. A message that
 names a task without naming an action, or that reads like an action — accepting
 or retrying a task, sending it back for rework, pausing or resuming work,
 naming a goal or switching the project — is handed to the daemon as written and
-answered by the model; nothing you type is withheld or answered locally. A
-message that opens with a slash stays a slash operation and is never sent as a
-model request instead.
+answered by the model. Only the client's own configuration command is carried
+out by the client, through the engine's runtime settings operations; a message
+that opens with a slash is never sent as a model request instead.
 
 When a daemon call fails, the session shows the reason and the next possible
 step and stays usable for the next request; leaving after a failure needs no
@@ -733,10 +762,12 @@ working place keeps its own conversation: the turns of another working place
 never appear here and never reach the agent. There is one conversation per
 working place, so there is nothing to pick, name, search or prune.
 
-The interactive session adds no capability of its own: every answer and every
-piece of state comes from the daemon through the SDK, and the client still
-calls no model, reads no project and runs no check. All commands below keep
-working one-shot, with the same output, exit status and `--json` form as before.
+Apart from presenting the engine's runtime settings operations as its
+configuration command, the interactive session adds no capability of its own:
+every answer and every piece of state comes from the daemon through the SDK,
+and the client still calls no model, reads no project and runs no check. All
+commands below keep working one-shot, with the same output, exit status and
+`--json` form as before.
 
 ## Commands
 
@@ -761,6 +792,10 @@ own active project.
 | `forgel-code projects` | List projects |
 | `forgel-code session` | Show the session the daemon reports |
 | `forgel-code use <key>` | Select the active project |
+| `forgel-code config list` | List every setting the engine knows |
+| `forgel-code config get <key>` | Read one setting |
+| `forgel-code config set <key> [<value>]` | Give one setting a value |
+| `forgel-code config unset <key>` | Remove a setting's stored value |
 
 `forgel-code` does not read a project itself: `task <task>` asks the daemon for
 its task list and shows the one task you named. If that task is not in the
@@ -784,6 +819,49 @@ daemon's own message plus an explicit note that the daemon offers no operation
 for this action, and exits with a non-zero code instead of inventing behaviour.
 That decision is taken from the structured failure the daemon returns, never
 from the wording of its message, so it does not depend on the locale.
+
+### Configuration
+
+The engine owns its runtime settings catalog: the canonical setting names, the
+value type and validation, the default, the scope, the description, whether a
+setting is secret, whether a change takes effect only after the engine restarts,
+and the environment-variable aliases it understands. Only catalog settings can
+be set and the engine validates every value. Precedence is an environment value
+over a stored value over the declared default. Every answer shows the effective
+value and where it comes from; when an environment value is in force above a
+stored value, the override is stated plainly and the stored value is shown
+separately; and when a change takes effect only after the engine restarts, the
+answer says so. A secret value is never returned, echoed or written to the
+conversation: wherever settings are displayed a secret is shown only as the mask
+the engine reports.
+
+The four configuration operations are `forgel-code config list`,
+`forgel-code config get <key>`, `forgel-code config set <key> [<value>]` and
+`forgel-code config unset <key>`, and they are the same operations the
+interactive session's `/config` command offers. Each one reaches the engine's
+own runtime settings operations through the SDK, so the client reads or writes
+no configuration file for engine settings, sets nothing in its own process
+environment for the engine and keeps no copy of the settings it shows: a change
+made by another client of the same engine appears at its new effective value on
+the next read. Configuration behaves the same against a same-machine engine and
+against a remote engine target, and works against an engine that has no model
+key yet. Removing a stored value leaves the default or an overriding environment
+value in effect again, and the answer reports the effective value and source
+that then apply.
+
+Without a flag the operations print readable text; with `--json` they print one
+structured answer in the same envelope as the other commands. An engine refusal
+or invalid or incomplete input exits non-zero and, with `--json`, prints one
+structured failure report carrying the engine's own message and fields. A
+secret value is never printed or echoed: when the value is not supplied as an
+argument, `forgel-code config set` asks for it on standard error without echo,
+and a secret never appears in the operation's output or its failure report.
+
+The settings that decide how the client reaches an engine — where the engine
+lives, a remote engine's address and access token, which engine is used and
+where the client was installed from — are not configuration settings and are
+neither listed nor settable through configuration. They stay the client's start
+options and environment described above, and no connection command is added.
 
 ### Output
 

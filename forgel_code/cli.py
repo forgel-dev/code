@@ -15,7 +15,7 @@ import os
 import sys
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from . import MIN_ENGINE_VERSION, __version__, compat, remote
+from . import MIN_ENGINE_VERSION, __version__, compat, config, remote
 from .daemon import Daemon
 from .engine import Engine, EngineError
 from .render import render_human
@@ -35,6 +35,7 @@ COMMANDS = [
     "projects",
     "session",
     "use",
+    "config",
 ]
 
 # Keys the engine may use for the identifier of a task in its JSON answer.
@@ -182,6 +183,26 @@ def build_parser() -> argparse.ArgumentParser:
 
     use = add("use", "select the active project")
     use.add_argument("key", metavar="key")
+
+    cfg = add("config", "show or change the engine's runtime settings")
+    cfg_actions = cfg.add_subparsers(dest="config_action", metavar="action")
+
+    def config_action(name: str, help_text: str) -> argparse.ArgumentParser:
+        return cfg_actions.add_parser(
+            name,
+            help=help_text,
+            description=help_text,
+            parents=[global_options],
+        )
+
+    config_action("list", "list every setting the engine knows")
+    config_get = config_action("get", "read one setting")
+    config_get.add_argument("key", metavar="key")
+    config_set = config_action("set", "give one setting a value")
+    config_set.add_argument("key", metavar="key")
+    config_set.add_argument("value", nargs="*", metavar="value")
+    config_unset = config_action("unset", "remove a setting's stored value")
+    config_unset.add_argument("key", metavar="key")
 
     return parser
 
@@ -377,6 +398,143 @@ def run_interactive(
     return run(engine=engine, remote_address=remote_address, token=token)
 
 
+def config_failure(
+    message: str, as_json: bool, returncode: int, payload: Any = None
+) -> int:
+    """Report a refused or unusable configuration command."""
+    engine_error = payload if isinstance(payload, dict) else None
+    return _report_failure("config", None, message, as_json, returncode, engine_error)
+
+
+def run_config_command(
+    args: argparse.Namespace,
+    engine: Engine,
+    settings: remote.Settings,
+    as_json: bool,
+) -> int:
+    """Carry out one non-interactive configuration operation."""
+    action = getattr(args, "config_action", None)
+    usage = (
+        "usage: forgel-code config [list | get <key> | set <key> <value> | "
+        "unset <key>]"
+    )
+    if action is None:
+        return config_failure(
+            "forgel-code config needs an action: list, get, set or unset\n" + usage,
+            as_json,
+            2,
+        )
+    hint = (
+        "Run `forgel-code config list` to see the settings and what each one "
+        "expects."
+    )
+    labels = config.DEFAULT_LABELS
+    daemon = Daemon(engine, settings.address, settings.token)
+    secret: Optional[str] = None
+    try:
+        if not daemon.is_remote:
+            compat.confirm(engine)
+        if action == "list":
+            result = daemon.call(*config.request("list"))
+            lines = config.list_lines(result, labels)
+        elif action == "get":
+            if not getattr(args, "key", None):
+                return config_failure(
+                    "forgel-code config get needs a setting name\n" + usage,
+                    as_json,
+                    2,
+                )
+            result = daemon.call(*config.request("get", key=args.key))
+            lines = config.outcome_lines(result, labels) or [
+                labels["config_empty"]
+            ]
+        elif action == "unset":
+            if not getattr(args, "key", None):
+                return config_failure(
+                    "forgel-code config unset needs a setting name\n" + usage,
+                    as_json,
+                    2,
+                )
+            result = daemon.call(*config.request("unset", key=args.key))
+            lines = config.outcome_lines(result, labels)
+        elif action == "set":
+            key = getattr(args, "key", None)
+            if not key:
+                return config_failure(
+                    "forgel-code config set needs a setting name\n" + usage,
+                    as_json,
+                    2,
+                )
+            words = list(getattr(args, "value", None) or [])
+            supplied = " ".join(words) if words else None
+            metadata = daemon.call(*config.request("get", key=key))
+            setting = config.one_setting(metadata) or {}
+            if config.is_secret(setting):
+                if supplied is not None:
+                    secret = supplied
+                else:
+                    prompt = (
+                        "value for %s (hidden; nothing you type is shown): "
+                        % key
+                    )
+                    secret = config.read_secret(prompt)
+                    if secret is None:
+                        return config_failure(
+                            "no value was supplied for %s; nothing was changed"
+                            % key,
+                            as_json,
+                            2,
+                        )
+                result = daemon.call(
+                    *config.request("set", key=key, value=secret)
+                )
+                result = config.scrub_value(result, secret)
+                lines = config.outcome_lines(result, labels)
+                lines = [config.scrub_text(line, secret) for line in lines]
+            else:
+                if supplied is None:
+                    return config_failure(
+                        "config set needs a value: forgel-code config set "
+                        "<key> <value>",
+                        as_json,
+                        2,
+                    )
+                result = daemon.call(
+                    *config.request("set", key=key, value=supplied)
+                )
+                lines = config.outcome_lines(result, labels)
+        else:
+            return config_failure(
+                "unknown configuration action %r\n%s" % (action, usage),
+                as_json,
+                2,
+            )
+    except EngineError as exc:
+        message = config.refusal_text(exc, hint)
+        payload = exc.payload
+        if secret:
+            message = config.scrub_text(message, secret)
+            if isinstance(payload, dict):
+                payload = config.scrub_value(payload, secret)
+        return config_failure(message, as_json, exc.returncode or 1, payload)
+    if as_json:
+        print(
+            json.dumps(
+                {
+                    "command": "config",
+                    "project": None,
+                    "ok": True,
+                    "result": result,
+                },
+                ensure_ascii=False,
+            )
+        )
+    else:
+        for line in lines:
+            print(line)
+    return 0
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
     if version_requested(raw):
@@ -413,6 +571,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     )
     if settings.error is not None:
         return _report_failure(command, None, settings.error, as_json, 2)
+
+    if command == "config":
+        return run_config_command(args, Engine(binary), settings, as_json)
 
     session = Session()
     # Only a key the engine accepted is handed back to the engine.

@@ -324,6 +324,7 @@ class HelpTest(unittest.TestCase):
                     "projects",
                     "session",
                     "use",
+                    "config",
                 ]
             ),
         )

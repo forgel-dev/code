@@ -247,7 +247,14 @@ class Daemon:
             to_dict = getattr(result, "to_dict", None)
             payload["result"] = to_dict() if callable(to_dict) else dict(result)
         if self.is_remote:
-            return self._remote_operation_error(operation, exc, code, message)
+            extra = {
+                name: value
+                for name, value in payload.items()
+                if name not in ("code", "message")
+            }
+            return self._remote_operation_error(
+                operation, exc, code, message, extra
+            )
         if isinstance(exc, sdk.VersionMismatchError):
             text = exc.incompatibility_text()
             payload["message"] = text
@@ -263,6 +270,7 @@ class Daemon:
         exc: "sdk.OperationError",
         code: Any,
         message: str,
+        extra: Optional[Dict[str, Any]] = None,
     ) -> EngineError:
         key = str(code or "").strip().lower()
         reason = remote.scrub(message, self.token)
@@ -316,6 +324,7 @@ class Daemon:
         return self._remote_error(
             "the remote daemon refused the request: %s" % detail,
             str(code or remote.OPERATION_ERROR),
+            extra,
         )
 
     def connection_error(self, exc: BaseException) -> EngineError:

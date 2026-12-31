@@ -167,6 +167,8 @@ MAX_SUGGESTION_ROWS = 8
 TASK_PICK = "❯ "
 TASK_WAIT = "  "
 TASK_ACTIVE_MARK = "●"
+CONFIG_PICK = "❯ "
+CONFIG_WAIT = "  "
 
 # The colour each task status is drawn in. Every distinct status keeps one
 # colour wherever it is shown, and the colours of different statuses stay
@@ -2094,7 +2096,158 @@ class Composition:
             return []
         if surface.get("mode") == "detail":
             return self.task_detail_lines(surface, width, room)
+        if surface.get("mode") == "config":
+            return self.config_view_lines(surface, width, room)
         return self.task_list_lines(surface, width, room)
+
+    def config_view_lines(
+        self, surface: Dict[str, Any], width: int, room: Optional[int]
+    ) -> List[str]:
+        """The grouped settings panel: every setting with its effective value.
+
+        Each entry carries the rows the session composed for it — its name, the
+        value in effect, where that value comes from and what the setting is for
+        — under the heading of the scope the engine reports for it. The selected
+        entry is marked, the rows follow it when the panel is longer than the
+        room it has, and the panel's hint and last answer stand beneath it.
+        """
+        if room is not None and room <= 0:
+            return []
+        labels = self.labels
+        coloured = self.coloured()
+        entries = list(surface.get("entries") or [])
+        title = region_styled(
+            _title(labels.get("config_panel_title", "settings"), width),
+            TASKS_REGION,
+            coloured,
+        )
+        if not entries:
+            message = plain_lines(
+                labels.get("config_empty", "(no settings)"), width
+            )
+            lines = [title] + [
+                region_styled(row, TASKS_REGION, coloured) for row in message
+            ]
+            if surface.get("message"):
+                lines.extend(
+                    plain_lines(str(surface.get("message") or ""), width)
+                )
+            return self._task_room(lines, room)
+        hint_key = (
+            "config_panel_edit_hint"
+            if surface.get("edit")
+            else "config_panel_hint"
+        )
+        hint = region_styled(
+            shorten(labels.get(hint_key, ""), width), TASKS_REGION, coloured
+        )
+        footer: List[str] = []
+        message = str(surface.get("message") or "").strip()
+        if message:
+            footer.extend(plain_lines(message, width))
+        if hint.strip():
+            footer.append(hint)
+        blocks: List[Tuple[int, List[str]]] = []
+        previous_group: Optional[str] = None
+        for index, entry in enumerate(entries):
+            group = str(entry.get("group") or "")
+            rows: List[str] = []
+            if group and group != previous_group:
+                previous_group = group
+                rows.append(
+                    region_styled(_title(group, width), TASKS_REGION, coloured)
+                )
+            picked = index == self._config_index(surface, len(entries))
+            rows.extend(
+                self._config_entry_rows(entry, picked, width)
+            )
+            blocks.append((index, rows))
+        header = [title] if room is None or room >= 2 else []
+        body_budget: Optional[int] = None
+        if room is not None:
+            kept_footer = list(footer)
+            while kept_footer and room - len(header) - len(kept_footer) < 1:
+                kept_footer.pop()
+            footer = kept_footer
+            body_budget = max(1, room - len(header) - len(footer))
+            if room <= len(header):
+                body_budget = max(0, room - len(header))
+        rows_out = self._config_window(
+            blocks, self._config_index(surface, len(entries)), body_budget
+        )
+        lines = header + rows_out + (footer if room is None or len(header) + len(rows_out) + len(footer) <= room else [])
+        return lines if room is None else lines[:room]
+
+    @staticmethod
+    def _config_index(surface: Dict[str, Any], count: int) -> int:
+        index = int(surface.get("index") or 0)
+        return max(0, min(count - 1, index))
+
+    def _config_entry_rows(
+        self, entry: Dict[str, Any], picked: bool, width: int
+    ) -> List[str]:
+        """The rows of one setting, the selected one carrying the marker."""
+        mark = CONFIG_PICK if picked else CONFIG_WAIT
+        indent = " " * cell_width(mark)
+        rows: List[str] = []
+        lines = [str(line) for line in entry.get("lines") or []]
+        if not lines:
+            lines = [str(entry.get("key") or "?")]
+        first = True
+        for line in lines:
+            head = mark if first else indent
+            first = False
+            for row in plain_lines(head + line, width):
+                rows.append(
+                    styled(row, "1", self.style) if picked and head == mark else row
+                )
+        return rows
+
+    def _config_window(
+        self,
+        blocks: Sequence[Tuple[int, List[str]]],
+        selected: int,
+        budget: Optional[int],
+    ) -> List[str]:
+        """The rows of the panel that fit, keeping the selected setting whole."""
+        if budget is None:
+            return [row for _index, rows in blocks for row in rows]
+        if budget <= 0:
+            return []
+        position = 0
+        for offset, (index, _rows) in enumerate(blocks):
+            if index == selected:
+                position = offset
+                break
+        chosen: List[List[str]] = []
+        used = 0
+        cursor = position
+        while cursor >= 0 and used < budget:
+            rows = blocks[cursor][1]
+            if used + len(rows) <= budget:
+                chosen.insert(0, rows)
+                used += len(rows)
+                cursor -= 1
+            else:
+                if not chosen:
+                    chosen.insert(0, rows[:budget])
+                    used = len(chosen[0])
+                break
+        cursor = position + 1
+        while cursor < len(blocks) and used < budget:
+            rows = blocks[cursor][1]
+            if used + len(rows) <= budget:
+                chosen.append(rows)
+                used += len(rows)
+                cursor += 1
+            elif not chosen:
+                chosen.append(rows[:budget])
+                used = len(chosen[0])
+                cursor += 1
+                break
+            else:
+                break
+        return [row for rows in chosen for row in rows]
 
     def task_list_lines(
         self, surface: Dict[str, Any], width: int, room: Optional[int]

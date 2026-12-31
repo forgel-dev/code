@@ -237,7 +237,7 @@ class WheelExtrasTest(ExtrasCase):
             for line in _requires_dist(metadata)
             if "extra ==" not in line
         ]
-        self.assertEqual(runtime, ["sdk>=0.1.0"])
+        self.assertEqual(runtime, ["sdk>=0.3.0-alpha.1"])
 
     def test_wheel_requirement_equals_the_pyproject_requirement(self) -> None:
         name = self.backend.build_wheel(str(self.out))
@@ -250,7 +250,7 @@ class WheelExtrasTest(ExtrasCase):
         name = self.backend.build_wheel(str(self.out))
         metadata = self.wheel_metadata(name)
         declared = _declared_extras()[EXTRA]
-        expected = ["sdk>=0.1.0"] + [
+        expected = ["sdk>=0.3.0-alpha.1"] + [
             "%s; %s" % (requirement, MARKER) for requirement in declared
         ]
         self.assertEqual(sorted(_requires_dist(metadata)), sorted(expected))
@@ -285,7 +285,9 @@ class SdistExtrasTest(ExtrasCase):
             'Requires-Dist: %s; extra == "%s"' % (declared, EXTRA),
             _header_lines(pkg_info),
         )
-        self.assertIn("Requires-Dist: sdk>=0.1.0", _header_lines(pkg_info))
+        self.assertIn(
+            "Requires-Dist: sdk>=0.3.0-alpha.1", _header_lines(pkg_info)
+        )
 
 
 class SingleSourceTest(ExtrasCase):
