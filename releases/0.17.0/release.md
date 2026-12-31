@@ -6,7 +6,7 @@
 - Release train: `20261230205430765711_prepare-forgel-code-and-the-engine-for-a-public-`
 - Preset: python
 - Version files: none
-- GitHub release: pending
+- GitHub release: https://github.com/forgel-dev/code/releases/tag/v0.17.0
 
 ## Tasks
 
