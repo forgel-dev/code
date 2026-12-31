@@ -323,7 +323,8 @@ class SessionCase(unittest.TestCase):
         return [
             entry
             for entry in self.argv()
-            if entry[:1] not in (["version"], ["settings-list"])
+            if entry[:1]
+            not in (["version"], ["settings-list"], ["settings-state"])
         ]
 
     def wait_idle(self) -> None:

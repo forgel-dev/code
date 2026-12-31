@@ -261,7 +261,7 @@ class SessionCommandCase(unittest.TestCase):
             if not self.unconfigured:
                 entries.append(
                     {
-                        "key": "models.api_key",
+                        "key": "model.api_key",
                         "value": "********",
                         "source": "stored",
                         "type": "string",

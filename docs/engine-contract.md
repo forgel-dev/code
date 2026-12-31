@@ -213,13 +213,17 @@ that answered. Not guaranteed: the wording of the answers.
 
 The engine's runtime settings operations are daemon API operations reached
 through the SDK, exactly like every other client operation: `settings-list`,
-`settings-get`, `settings-set` and `settings-unset`. Each takes the optional
-`project` and `session` parameters; `settings-get`, `settings-set` and
-`settings-unset` also take the canonical setting name as `key` (required), and
-`settings-set` takes the text `value` (required).
+`settings-state`, `settings-get`, `settings-set` and `settings-unset`. Each
+takes the optional `project` and `session` parameters; `settings-get`,
+`settings-set` and `settings-unset` also take the canonical setting name as
+`key` (required), and `settings-set` takes the text `value` (required).
 
 - `settings-list` answers with `project` and `settings`, the engine's catalog
   entries with their effective values. Reading changes nothing.
+- `settings-state` answers with `project`, `configured` (whether the engine has
+  the settings it needs to run, which means the model key is present), `missing`
+  (the canonical setting names still needed) and `requirements` (what the
+  engine requires). Reading changes nothing.
 - `settings-get` answers with `project` and `setting`, reported as the listing
   reports that setting.
 - `settings-set` stores a value and answers with `changed`, `removed`,

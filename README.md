@@ -721,7 +721,7 @@ to the engine; the session explains that the command is unavailable until the
 engine is configured and names `/config`. Free text that is not a session-ending
 word is not sent to the model either: the session explains that the message was
 not sent because the engine is not configured and says to set a model key with
-`/config` (for example `/config set models.api_key`). Such a message is
+`/config` (for example `/config set model.api_key`). Such a message is
 discarded and is never delivered to the model later, even after the engine
 becomes configured. The session stays open and usable after the unconfigured
 state and after any explanation, and session-ending words and the end of input

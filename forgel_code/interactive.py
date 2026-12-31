@@ -2223,7 +2223,7 @@ MESSAGES = {
         "en": (
             "the engine is not configured: no model key is set.\n"
             "Set a model key (%s) with /config (for example "
-            "/config set models.api_key); the model endpoint and model name "
+            "/config set model.api_key); the model endpoint and model name "
             "have defaults or stored values, and every other setting is "
             "optional.\n"
             "Available commands: /config, /help, /exit."
@@ -2231,7 +2231,7 @@ MESSAGES = {
         "ru": (
             "движок не настроен: ключ модели не задан.\n"
             "Задайте ключ модели (%s) командой /config (например, "
-            "/config set models.api_key); адрес модели и имя модели имеют "
+            "/config set model.api_key); адрес модели и имя модели имеют "
             "значения по умолчанию или сохранённые значения, а все остальные "
             "настройки необязательны.\n"
             "Доступные команды: /config, /help, /exit."
@@ -2239,7 +2239,7 @@ MESSAGES = {
         "fr": (
             "le moteur n'est pas configuré : aucune clé de modèle n'est définie.\n"
             "Définissez une clé de modèle (%s) avec /config (par exemple "
-            "/config set models.api_key) ; l'adresse du modèle et le nom du "
+            "/config set model.api_key) ; l'adresse du modèle et le nom du "
             "modèle ont des valeurs par défaut ou enregistrées, et tous les "
             "autres réglages sont facultatifs.\n"
             "Commandes disponibles : /config, /help, /exit."
@@ -2247,7 +2247,7 @@ MESSAGES = {
         "es": (
             "el motor no está configurado: no hay una clave de modelo definida.\n"
             "Defina una clave de modelo (%s) con /config (por ejemplo "
-            "/config set models.api_key); la dirección del modelo y el nombre "
+            "/config set model.api_key); la dirección del modelo y el nombre "
             "del modelo tienen valores predeterminados o guardados, y todos "
             "los demás ajustes son opcionales.\n"
             "Comandos disponibles: /config, /help, /exit."
@@ -2258,24 +2258,24 @@ MESSAGES = {
             "this message was not sent to the model because the engine is not "
             "configured.\n"
             "Set a model key (%s) with /config (for example "
-            "/config set models.api_key), then send the message again."
+            "/config set model.api_key), then send the message again."
         ),
         "ru": (
             "это сообщение не отправлено модели, потому что движок не настроен.\n"
             "Задайте ключ модели (%s) командой /config (например, "
-            "/config set models.api_key), затем отправьте сообщение снова."
+            "/config set model.api_key), затем отправьте сообщение снова."
         ),
         "fr": (
             "ce message n'a pas été envoyé au modèle car le moteur n'est pas "
             "configuré.\n"
             "Définissez une clé de modèle (%s) avec /config (par exemple "
-            "/config set models.api_key), puis envoyez le message de nouveau."
+            "/config set model.api_key), puis envoyez le message de nouveau."
         ),
         "es": (
             "este mensaje no se envió al modelo porque el motor no está "
             "configurado.\n"
             "Defina una clave de modelo (%s) con /config (por ejemplo "
-            "/config set models.api_key) y envíe el mensaje de nuevo."
+            "/config set model.api_key) y envíe el mensaje de nuevo."
         ),
     },
     "unconfigured_command": {
@@ -2283,25 +2283,25 @@ MESSAGES = {
             "this command is unavailable until the engine is configured; "
             "nothing was sent to the engine.\n"
             "Set a model key (%s) with /config (for example "
-            "/config set models.api_key), or use /help and /exit."
+            "/config set model.api_key), or use /help and /exit."
         ),
         "ru": (
             "эта команда недоступна, пока движок не настроен; в движок ничего "
             "не отправлено.\n"
             "Задайте ключ модели (%s) командой /config (например, "
-            "/config set models.api_key) или используйте /help и /exit."
+            "/config set model.api_key) или используйте /help и /exit."
         ),
         "fr": (
             "cette commande n'est pas disponible tant que le moteur n'est pas "
             "configuré ; rien n'a été envoyé au moteur.\n"
             "Définissez une clé de modèle (%s) avec /config (par exemple "
-            "/config set models.api_key), ou utilisez /help et /exit."
+            "/config set model.api_key), ou utilisez /help et /exit."
         ),
         "es": (
             "este comando no está disponible hasta que el motor esté "
             "configurado; no se envió nada al motor.\n"
             "Defina una clave de modelo (%s) con /config (por ejemplo "
-            "/config set models.api_key), o use /help y /exit."
+            "/config set model.api_key), o use /help y /exit."
         ),
     },
     "config_secret_ask": {
@@ -9886,22 +9886,36 @@ class InteractiveSession:
     def refresh_configuration(self, quiet: bool = False) -> Optional[bool]:
         """Read the configuration state from the running engine's own report.
 
-        Only the engine's settings listing decides whether it is configured; a
-        failure leaves the state unknown and is never read as an unconfigured
-        engine.
+        The engine's configuration report decides whether it is configured; an
+        engine that answers no such report is read through its settings
+        listing, where its own report of the model key answers the same
+        question. A failure leaves the state unknown and is never read as an
+        unconfigured engine.
         """
         if self.stopped or not self.engine_ready:
             return None
+        state: Optional[bool] = None
+        failure: Optional[EngineError] = None
         try:
-            payload = self.daemon_read(*config.request("list"))
+            state = config.configuration_state(
+                self.daemon_read(*config.state_request())
+            )
         except EngineError as exc:
-            self.configured = None
-            self.hide_unconfigured_state()
-            if not quiet:
-                self.show_failure(exc)
-            return None
-        state = config.configuration_state(payload)
+            failure = exc
         if state is None:
+            try:
+                state = config.configuration_state(
+                    self.daemon_read(*config.request("list"))
+                )
+                failure = None
+            except EngineError as exc:
+                failure = exc
+        if state is None:
+            if failure is not None:
+                self.configured = None
+                self.hide_unconfigured_state()
+                if not quiet:
+                    self.show_failure(failure)
             return None
         self.set_configuration_state(state)
         return state

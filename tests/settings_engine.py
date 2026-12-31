@@ -14,6 +14,10 @@ from typing import Any, Callable, Dict, List, Mapping, Optional
 
 MASK = "********"
 
+# The canonical setting whose presence makes the engine configured: a model
+# key, as the engine's own catalog declares it.
+MODEL_KEY = "model.api_key"
+
 DEFAULT_CATALOG: List[Dict[str, Any]] = [
     {
         "key": "models.default",
@@ -40,7 +44,7 @@ DEFAULT_CATALOG: List[Dict[str, Any]] = [
         "has_default": True,
     },
     {
-        "key": "models.api_key",
+        "key": MODEL_KEY,
         "kind": "string",
         "validation": "a non-empty key",
         "scope": "secret",
@@ -143,6 +147,22 @@ class SettingsState:
     def listing(self) -> List[Dict[str, Any]]:
         return [self.report(entry["key"]) for entry in self.catalog]
 
+    def configured(self) -> bool:
+        """Whether the model key is present, as the engine's state report says."""
+        return bool(self.report(MODEL_KEY)["present"]) if MODEL_KEY in self.by_key else False
+
+    def state_report(self) -> Dict[str, Any]:
+        """The engine's own configuration state report."""
+        configured = self.configured()
+        return {
+            "ok": True,
+            "kind": "settings_state",
+            "project": None,
+            "configured": configured,
+            "missing": [] if configured else [MODEL_KEY],
+            "requirements": [],
+        }
+
     # -- refusals -------------------------------------------------------
 
     @staticmethod
@@ -169,6 +189,9 @@ class SettingsState:
             request.result(
                 {"ok": True, "kind": "settings", "project": None, "settings": self.listing()}
             )
+            return True
+        if action == "state":
+            request.result(self.state_report())
             return True
         key = params.get("key")
         if action in ("get", "set", "unset"):

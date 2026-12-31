@@ -374,7 +374,7 @@ class PanelTest(SessionCase):
         self.assertNotIn("say", self.operations())
 
     def test_closing_the_panel_returns_to_a_usable_input(self) -> None:
-        self.state.stored["models.api_key"] = "sk-configured-key"
+        self.state.stored["model.api_key"] = "sk-configured-key"
         self.open()
         self.open_panel()
         self.assertIsNotNone(self.session.composition.task_view)
@@ -414,13 +414,13 @@ class SecretTest(SessionCase):
 
     def test_setting_a_secret_asks_without_echo_and_keeps_no_copy(self) -> None:
         self.open()
-        self.type("/config set models.api_key")
+        self.type("/config set model.api_key")
         self.press("enter")
         self.assertTrue(
             wait_for(lambda: self.session.secret_prompt is not None),
             self.drawn(),
         )
-        self.assertIn("models.api_key", self.drawn())
+        self.assertIn("model.api_key", self.drawn())
         for character in self.SECRET:
             self.session.dispatch(Key("char", character))
         self.assertEqual(self.session.composer.text(), "")
@@ -429,7 +429,7 @@ class SecretTest(SessionCase):
         self.press("enter")
         self.wait_idle()
         self.assertIsNone(self.session.secret_prompt)
-        self.assertEqual(self.state.stored["models.api_key"], self.SECRET)
+        self.assertEqual(self.state.stored["model.api_key"], self.SECRET)
         self.assertNotIn(self.SECRET, self.drawn())
         self.assertNotIn(self.SECRET, self.transcript_text())
         self.assertNotIn(self.SECRET, "\n".join(self.session.composer.history))
@@ -438,9 +438,9 @@ class SecretTest(SessionCase):
         # The listing and a read show only the engine's mask.
         self.send("/config list")
         listed = self.drawn()
-        self.assertIn("models.api_key = %s (source: stored)" % config.MASK, listed)
+        self.assertIn("model.api_key = %s (source: stored)" % config.MASK, listed)
         self.assertNotIn(self.SECRET, listed)
-        self.send("/config get models.api_key")
+        self.send("/config get model.api_key")
         read = self.drawn()
         self.assertIn(config.MASK, read)
         self.assertNotIn(self.SECRET, read)
@@ -448,7 +448,7 @@ class SecretTest(SessionCase):
     def test_inline_secret_value_is_not_used_kept_or_drawn(self) -> None:
         inline = "inline-secret-999"
         self.open()
-        self.type("/config set models.api_key " + inline)
+        self.type("/config set model.api_key " + inline)
         self.press("enter")
         self.assertTrue(
             wait_for(lambda: self.session.secret_prompt is not None),
@@ -461,8 +461,8 @@ class SecretTest(SessionCase):
             self.session.dispatch(Key("char", character))
         self.press("enter")
         self.wait_idle()
-        self.assertEqual(self.state.stored["models.api_key"], self.SECRET)
-        self.assertNotEqual(self.state.stored["models.api_key"], inline)
+        self.assertEqual(self.state.stored["model.api_key"], self.SECRET)
+        self.assertNotEqual(self.state.stored["model.api_key"], inline)
         self.assertNotIn(inline, self.drawn())
         self.assertNotIn(self.SECRET, self.drawn())
         self.assertNotIn(inline, self.transcript_text())
@@ -471,7 +471,7 @@ class SecretTest(SessionCase):
 
     def test_refused_secret_is_reported_with_the_reason_and_not_the_value(self) -> None:
         self.open()
-        self.type("/config set models.api_key")
+        self.type("/config set model.api_key")
         self.press("enter")
         self.assertTrue(
             wait_for(lambda: self.session.secret_prompt is not None),
@@ -487,12 +487,12 @@ class SecretTest(SessionCase):
         self.assertNotIn(refused, shown)
         self.assertNotIn(refused, self.transcript_text())
         self.assertNotIn(refused, "\n".join(self.session.composer.history))
-        self.assertNotIn("models.api_key", self.state.stored)
+        self.assertNotIn("model.api_key", self.state.stored)
         self.assertIsNone(self.session.secret_prompt)
 
     def test_cancelling_a_secret_keeps_the_session_and_changes_nothing(self) -> None:
         self.open()
-        self.type("/config set models.api_key")
+        self.type("/config set model.api_key")
         self.press("enter")
         self.assertTrue(
             wait_for(lambda: self.session.secret_prompt is not None),
@@ -501,13 +501,13 @@ class SecretTest(SessionCase):
         self.press("escape")
         self.wait_idle()
         self.assertIsNone(self.session.secret_prompt)
-        self.assertNotIn("models.api_key", self.state.stored)
+        self.assertNotIn("model.api_key", self.state.stored)
         self.assertIn("no value was entered", self.drawn())
 
     def test_panel_secret_entry_is_hidden_and_masked(self) -> None:
         self.open()
         self.open_panel()
-        self.select_panel("models.api_key")
+        self.select_panel("model.api_key")
         self.press("enter")
         self.assertTrue(
             wait_for(lambda: self.session.secret_prompt is not None),
@@ -518,9 +518,9 @@ class SecretTest(SessionCase):
         self.assertNotIn(self.SECRET, self.drawn())
         self.assertEqual(self.session.composer.text(), "")
         self.press("enter")
-        self.assertEqual(self.state.stored["models.api_key"], self.SECRET)
+        self.assertEqual(self.state.stored["model.api_key"], self.SECRET)
         shown = self.drawn()
-        self.assertIn("models.api_key = %s" % config.MASK, shown)
+        self.assertIn("model.api_key = %s" % config.MASK, shown)
         self.assertNotIn(self.SECRET, shown)
         self.assertNotIn(self.SECRET, self.transcript_text())
         self.assertNotIn(self.SECRET, "\n".join(self.session.composer.history))
@@ -573,12 +573,12 @@ class OriginRestartTest(SessionCase):
         self.assertIn("The key that authenticates requests", shown)
 
     def test_engine_without_a_model_key_can_be_configured(self) -> None:
-        self.assertNotIn("models.api_key", self.state.stored)
+        self.assertNotIn("model.api_key", self.state.stored)
         self.open()
         self.send("/config list")
-        self.assertIn("models.api_key", self.drawn())
+        self.assertIn("model.api_key", self.drawn())
         self.assertIn("(not set)", self.drawn())
-        self.type("/config set models.api_key")
+        self.type("/config set model.api_key")
         self.press("enter")
         self.assertTrue(
             wait_for(lambda: self.session.secret_prompt is not None),
@@ -588,7 +588,7 @@ class OriginRestartTest(SessionCase):
             self.session.dispatch(Key("char", character))
         self.press("enter")
         self.wait_idle()
-        self.assertEqual(self.state.stored["models.api_key"], "sk-new-key")
+        self.assertEqual(self.state.stored["model.api_key"], "sk-new-key")
 
 
 class ClientAsInterfaceTest(SessionCase):
@@ -790,11 +790,11 @@ class CliCase(unittest.TestCase):
     def test_secret_is_asked_without_echo_and_never_printed(self) -> None:
         secret = "sk-cli-secret-value-7"
         code, stdout, stderr = self.run_client(
-            "config", "set", "models.api_key", stdin_text=secret + "\n"
+            "config", "set", "model.api_key", stdin_text=secret + "\n"
         )
         self.assertEqual(code, 0, stderr)
-        self.assertEqual(self.state.stored["models.api_key"], secret)
-        self.assertIn("value for models.api_key", stderr)
+        self.assertEqual(self.state.stored["model.api_key"], secret)
+        self.assertIn("value for model.api_key", stderr)
         self.assertNotIn(secret, stdout)
         self.assertNotIn(secret, stderr)
 
@@ -802,13 +802,13 @@ class CliCase(unittest.TestCase):
         code, stdout, stderr = self.run_client(
             "config",
             "set",
-            "models.api_key",
+            "model.api_key",
             "--json",
             stdin_text=secret_prompted + "\n",
         )
         self.assertEqual(code, 0, stderr)
-        self.assertEqual(self.state.stored["models.api_key"], secret_prompted)
-        self.assertIn("value for models.api_key", stderr)
+        self.assertEqual(self.state.stored["model.api_key"], secret_prompted)
+        self.assertIn("value for model.api_key", stderr)
         self.assertEqual(stdout.count("\n"), 1, stdout)
         self.assertNotIn(secret_prompted, stdout)
         self.assertNotIn(secret_prompted, stderr)
@@ -817,7 +817,7 @@ class CliCase(unittest.TestCase):
         self.assertNotIn(secret_prompted, json.dumps(parsed))
 
         code, stdout, stderr = self.run_client(
-            "config", "set", "models.api_key", secret, "--json"
+            "config", "set", "model.api_key", secret, "--json"
         )
         self.assertEqual(code, 0, stderr)
         self.assertNotIn(secret, stdout)
@@ -826,10 +826,10 @@ class CliCase(unittest.TestCase):
         self.assertTrue(parsed["ok"])
         self.assertNotIn(secret, json.dumps(parsed))
         self.assertIn(config.MASK, json.dumps(parsed))
-        self.assertEqual(self.state.stored["models.api_key"], secret)
+        self.assertEqual(self.state.stored["model.api_key"], secret)
 
         code, stdout, stderr = self.run_client(
-            "config", "set", "models.api_key", "invalid-secret", "--json"
+            "config", "set", "model.api_key", "invalid-secret", "--json"
         )
         self.assertNotEqual(code, 0)
         self.assertIn("the provider refused the key", stderr)
@@ -838,7 +838,7 @@ class CliCase(unittest.TestCase):
         self.assertNotIn("invalid-secret", json.dumps(json.loads(stdout)))
 
         code, stdout, stderr = self.run_client(
-            "config", "get", "models.api_key", "--json"
+            "config", "get", "model.api_key", "--json"
         )
         self.assertEqual(code, 0, stderr)
         self.assertNotIn(secret, stdout)

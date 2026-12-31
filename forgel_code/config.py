@@ -28,7 +28,7 @@ NAME = "config"
 SLASH = "/" + NAME
 
 # The catalog setting whose presence makes the engine configured: a model key.
-MODEL_KEY = "models.api_key"
+MODEL_KEY = "model.api_key"
 
 # The four operations the owner can perform, and the daemon operation each one
 # reaches. The two surfaces are built from the same table so they can never ask
@@ -39,6 +39,10 @@ OPERATIONS = {
     "set": "settings-set",
     "unset": "settings-unset",
 }
+
+# The daemon operation through which the engine reports whether it is
+# configured and what it still needs.
+STATE_OPERATION = "settings-state"
 
 ACTIONS = ("list", "get", "set", "unset")
 
@@ -170,6 +174,11 @@ def request(
     raise ValueError("unknown configuration action %s" % action)
 
 
+def state_request() -> Tuple[str, Dict[str, Any]]:
+    """The daemon operation that reports the engine's configuration state."""
+    return STATE_OPERATION, {}
+
+
 # -- settings data ---------------------------------------------------------
 
 
@@ -203,14 +212,19 @@ def model_key_present(setting: Any) -> bool:
 
 
 def configuration_state(payload: Any) -> Optional[bool]:
-    """Whether the engine reports its model key present.
+    """Whether the engine reports itself configured, as the engine reported it.
 
-    ``None`` means the engine did not report a settings catalog at all. An
-    empty or keyless catalog is the engine reporting no model key.
+    The engine's own configuration report decides through its ``configured``
+    flag. A settings listing answers the same question through the engine's
+    report of the model key, so an engine whose listing already carries that
+    report needs no separate one. ``None`` means the answer carries neither.
     """
-    if not isinstance(payload, dict) or not isinstance(
-        payload.get("settings"), list
-    ):
+    if not isinstance(payload, dict):
+        return None
+    configured = payload.get("configured")
+    if isinstance(configured, bool):
+        return configured
+    if not isinstance(payload.get("settings"), list):
         return None
     for entry in settings_of(payload):
         if str(entry.get("key") or "") == MODEL_KEY:

@@ -55,7 +55,7 @@ STUB_ENGINE = textwrap.dedent(
 
 BROKEN_PAIR = (
     "the model key and endpoint pair does not work: one of the two "
-    "(models.api_key or models.base_url) is specified incorrectly"
+    "(model.api_key or models.base_url) is specified incorrectly"
 )
 
 
@@ -142,14 +142,20 @@ class WordingTest(unittest.TestCase):
         state = SettingsState()
         self.assertIs(config.configuration_state({"ok": True}), None)
         self.assertIs(config.configuration_state({"settings": "broken"}), None)
+        # The engine's own configuration report answers the question directly.
+        self.assertIs(
+            config.configuration_state(state.state_report()), False
+        )
+        self.assertIs(config.configuration_state({"configured": True}), True)
+        # The engine's report of the canonical model key answers it as well.
         self.assertIs(
             config.configuration_state({"settings": state.listing()}), False
         )
-        state.stored["models.api_key"] = "sk-secret-value"
+        state.stored[config.MODEL_KEY] = "sk-secret-value"
         listing = state.listing()
         self.assertIs(config.configuration_state({"settings": listing}), True)
         report = next(
-            entry for entry in listing if entry["key"] == "models.api_key"
+            entry for entry in listing if entry["key"] == config.MODEL_KEY
         )
         self.assertIs(
             config.configuration_state_from_setting({"setting": report}), True
@@ -205,7 +211,7 @@ class SessionCase(unittest.TestCase):
                 request.error(
                     "model_config_error",
                     self.say_error,
-                    setting="models.api_key",
+                    setting="model.api_key",
                     endpoint="models.base_url",
                 )
                 return True
@@ -390,6 +396,57 @@ class UnconfiguredStartupTest(SessionCase):
         self.assertIn(interactive.unconfigured_free_text_text("en"), shown)
         self.assertNotIn("say", self.operations())
 
+    def test_the_engine_configuration_report_decides_the_state(self) -> None:
+        reports = iter((True, False))
+        listing = SettingsState()
+        listing.stored[config.MODEL_KEY] = "sk-in-the-listing"
+        self.daemon.handler = response_handler(
+            {
+                "project-for": {"ok": True, "project": None},
+                "settings-state": lambda request: request.result(
+                    {
+                        "ok": True,
+                        "configured": next(reports),
+                        "missing": [],
+                        "requirements": [],
+                    }
+                ),
+                "settings-list": {"ok": True, "settings": listing.listing()},
+                "say": {"ok": True, "reply": self.say_reply},
+            }
+        )
+        session = self.open()
+        self.assertIs(session.refresh_configuration(quiet=True), True)
+        self.assertNotIn(
+            interactive.unconfigured_notice_text("en"), self.notices(session)
+        )
+        self.assertIs(session.refresh_configuration(quiet=True), False)
+        self.assertIn(
+            interactive.unconfigured_notice_text("en"), self.notices(session)
+        )
+
+    def test_a_listing_answers_when_the_engine_has_no_separate_report(self) -> None:
+        listing = SettingsState()
+        self.daemon.handler = response_handler(
+            {
+                "project-for": {"ok": True, "project": None},
+                "settings-state": {"ok": True},
+                "settings-list": lambda request: request.result(
+                    {"ok": True, "settings": listing.listing()}
+                ),
+            }
+        )
+        session = self.open()
+        self.assertIs(session.refresh_configuration(quiet=True), False)
+        self.assertIn(
+            interactive.unconfigured_notice_text("en"), self.notices(session)
+        )
+        listing.stored[config.MODEL_KEY] = "sk-set-now"
+        self.assertIs(session.refresh_configuration(quiet=True), True)
+        self.assertNotIn(
+            interactive.unconfigured_notice_text("en"), self.notices(session)
+        )
+
 
 class UnconfiguredInteractionTest(SessionCase):
     """Work packages 2-4: what works, what is explained, and the transition."""
@@ -431,7 +488,7 @@ class UnconfiguredInteractionTest(SessionCase):
             self.drawn(),
         )
         self.wait_idle()
-        self.assertIn("models.api_key", self.drawn())
+        self.assertIn("model.api_key", self.drawn())
         self.assertNotIn("say", self.operations())
 
     def test_suggestions_stay_full_on_an_unconfigured_engine(self) -> None:
@@ -463,7 +520,7 @@ class UnconfiguredInteractionTest(SessionCase):
         self.assertNotIn("say", self.operations())
 
         # Once configured, earlier discarded messages are never delivered.
-        self.state.stored["models.api_key"] = "sk-external-key"
+        self.state.stored["model.api_key"] = "sk-external-key"
         self.send("fresh message")
         said = [
             request
@@ -487,7 +544,7 @@ class UnconfiguredInteractionTest(SessionCase):
         self.end(session)
         session.stopped = True
 
-        self.state.stored["models.api_key"] = "sk-configured-key"
+        self.state.stored["model.api_key"] = "sk-configured-key"
         second = self.open()
         self.send("new message", session=second)
         said = [
@@ -568,7 +625,7 @@ class UnconfiguredInteractionTest(SessionCase):
         self.send("before configuring")
 
         secret = "sk-very-secret-new-key"
-        self.type("/config set models.api_key")
+        self.type("/config set model.api_key")
         self.press("enter")
         self.assertTrue(
             wait_for(lambda: session.secret_prompt is not None),
@@ -578,7 +635,7 @@ class UnconfiguredInteractionTest(SessionCase):
             session.dispatch(Key("char", character))
         self.press("enter")
         self.wait_idle()
-        self.assertEqual(self.state.stored["models.api_key"], secret)
+        self.assertEqual(self.state.stored["model.api_key"], secret)
         shown = self.drawn()
         self.assertNotIn(
             interactive.unconfigured_notice_text("en"), self.notices()
@@ -602,7 +659,7 @@ class UnconfiguredInteractionTest(SessionCase):
         self.send("unconfigured message")
         self.assertNotIn("say", self.operations())
 
-        self.state.stored["models.api_key"] = "sk-set-elsewhere"
+        self.state.stored["model.api_key"] = "sk-set-elsewhere"
         self.send("hello now")
         said = [
             request
@@ -616,14 +673,14 @@ class UnconfiguredInteractionTest(SessionCase):
         )
 
     def test_removing_the_key_brings_the_unconfigured_state_back(self) -> None:
-        self.state.stored["models.api_key"] = "sk-present"
+        self.state.stored["model.api_key"] = "sk-present"
         session = self.open()
         self.send("first message")
         self.assertEqual(
             len([op for op in self.operations() if op == "say"]), 1
         )
 
-        del self.state.stored["models.api_key"]
+        del self.state.stored["model.api_key"]
         self.send("second message")
         self.assertEqual(
             len([op for op in self.operations() if op == "say"]), 1
@@ -632,7 +689,7 @@ class UnconfiguredInteractionTest(SessionCase):
         self.assertIn(interactive.unconfigured_notice_text("en"), notices)
         self.assertIn(interactive.unconfigured_free_text_text("en"), notices)
 
-        self.state.stored["models.api_key"] = "sk-present-again"
+        self.state.stored["model.api_key"] = "sk-present-again"
         self.send("third message")
         self.assertEqual(
             len([op for op in self.operations() if op == "say"]), 2
@@ -654,7 +711,7 @@ class BrokenPairTest(SessionCase):
     """Work package 5: the engine's key and endpoint explanation."""
 
     def test_a_broken_key_and_endpoint_pair_is_shown_as_the_engine_said(self) -> None:
-        self.state.stored["models.api_key"] = "sk-present"
+        self.state.stored["model.api_key"] = "sk-present"
         self.state.stored["models.base_url"] = "https://wrong.example/v1"
         self.say_error = BROKEN_PAIR
         session = self.open()
@@ -687,7 +744,7 @@ class BrokenPairTest(SessionCase):
         )
 
     def test_the_non_interactive_surface_carries_the_same_explanation(self) -> None:
-        self.state.stored["models.api_key"] = "sk-present"
+        self.state.stored["model.api_key"] = "sk-present"
         self.state.stored["models.base_url"] = "https://wrong.example/v1"
         self.say_error = BROKEN_PAIR
         stdout, stderr = io.StringIO(), io.StringIO()
@@ -698,7 +755,7 @@ class BrokenPairTest(SessionCase):
         self.assertNotEqual(code, 0)
         self.assertIn("key and endpoint pair does not work", stderr.getvalue())
         self.assertIn("specified incorrectly", stderr.getvalue())
-        self.assertIn("models.api_key", stderr.getvalue())
+        self.assertIn("model.api_key", stderr.getvalue())
         self.assertIn("models.base_url", stderr.getvalue())
         self.assertNotIn("the engine is not configured", stderr.getvalue())
         self.assertEqual(dict(os.environ), env)
@@ -733,7 +790,7 @@ class RemoteUnconfiguredTest(unittest.TestCase):
                     request.error(
                         "model_config_error",
                         self.say_error,
-                        setting="models.api_key",
+                        setting="model.api_key",
                         endpoint="models.base_url",
                     )
                     return True
@@ -827,15 +884,15 @@ class RemoteUnconfiguredTest(unittest.TestCase):
         operations = [request["operation"] for request in self.server.requests]
         self.assertNotIn("say", operations)
 
-        self.state.stored["models.api_key"] = "sk-remote-key"
+        self.state.stored["model.api_key"] = "sk-remote-key"
         self.send("now configured")
         self.assertIn("remote answer", self.drawn())
         operations = [request["operation"] for request in self.server.requests]
         self.assertIn("say", operations)
-        self.assertIn("settings-list", operations)
+        self.assertIn("settings-state", operations)
 
     def test_remote_engine_shows_the_same_broken_pair_explanation(self) -> None:
-        self.state.stored["models.api_key"] = "sk-remote-key"
+        self.state.stored["model.api_key"] = "sk-remote-key"
         self.state.stored["models.base_url"] = "https://wrong.example/v1"
         self.say_error = BROKEN_PAIR
         session = self.open()
@@ -847,7 +904,7 @@ class RemoteUnconfiguredTest(unittest.TestCase):
         self.assertNotIn("the engine is not configured", shown)
 
     def test_remote_non_interactive_say_carries_the_same_explanation(self) -> None:
-        self.state.stored["models.api_key"] = "sk-remote-key"
+        self.state.stored["model.api_key"] = "sk-remote-key"
         self.state.stored["models.base_url"] = "https://wrong.example/v1"
         self.say_error = BROKEN_PAIR
         saved = dict(os.environ)
