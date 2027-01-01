@@ -881,6 +881,14 @@ _TRAILING = frozenset(",;:!?.)]}>»\"'`")
 # Characters that mark a bare word as key material rather than as prose.
 VALUE_MARKS = "!@#$%^&*+=~/\\?"
 
+# A setting name and a web address name where the model is configured, never
+# key material: masking leaves them visible so the setting and the address an
+# explanation names stay readable.
+_SETTING_NAME = re.compile(
+    r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+"
+)
+_WEB_ADDRESS_PREFIXES = ("http://", "https://")
+
 # Letters only one of the two Latin languages of the session writes.
 FRENCH_LETTERS = frozenset("àâçèêëîïôùûœ")
 SPANISH_LETTERS = frozenset("áíñóú¿¡")
@@ -2304,6 +2312,84 @@ MESSAGES = {
             "/config set model.api_key), o use /help y /exit."
         ),
     },
+    "unconfigured_notice_bare": {
+        "en": (
+            "the engine is not configured.\n"
+            "Run /config list to see the settings the engine expects and set "
+            "them with /config.\n"
+            "Available commands: /config, /help, /exit."
+        ),
+        "ru": (
+            "движок не настроен.\n"
+            "Выполните /config list, чтобы увидеть настройки, которые ожидает "
+            "движок, и задайте их командой /config.\n"
+            "Доступные команды: /config, /help, /exit."
+        ),
+        "fr": (
+            "le moteur n'est pas configuré.\n"
+            "Exécutez /config list pour voir les réglages attendus par le "
+            "moteur et définissez-les avec /config.\n"
+            "Commandes disponibles : /config, /help, /exit."
+        ),
+        "es": (
+            "el motor no está configurado.\n"
+            "Ejecute /config list para ver los ajustes que espera el motor y "
+            "defínalos con /config.\n"
+            "Comandos disponibles: /config, /help, /exit."
+        ),
+    },
+    "unconfigured_free_text_bare": {
+        "en": (
+            "this message was not sent to the model because the engine is not "
+            "configured.\n"
+            "Run /config list to see the settings the engine expects and set "
+            "them with /config, then send the message again."
+        ),
+        "ru": (
+            "это сообщение не отправлено модели, потому что движок не настроен.\n"
+            "Выполните /config list, чтобы увидеть настройки, которые ожидает "
+            "движок, задайте их командой /config и отправьте сообщение снова."
+        ),
+        "fr": (
+            "ce message n'a pas été envoyé au modèle car le moteur n'est pas "
+            "configuré.\n"
+            "Exécutez /config list pour voir les réglages attendus par le "
+            "moteur, définissez-les avec /config, puis envoyez le message de "
+            "nouveau."
+        ),
+        "es": (
+            "este mensaje no se envió al modelo porque el motor no está "
+            "configurado.\n"
+            "Ejecute /config list para ver los ajustes que espera el motor, "
+            "defínalos con /config y envíe el mensaje de nuevo."
+        ),
+    },
+    "unconfigured_command_bare": {
+        "en": (
+            "this command is unavailable until the engine is configured; "
+            "nothing was sent to the engine.\n"
+            "Run /config list to see the settings the engine expects, or use "
+            "/help and /exit."
+        ),
+        "ru": (
+            "эта команда недоступна, пока движок не настроен; в движок ничего "
+            "не отправлено.\n"
+            "Выполните /config list, чтобы увидеть настройки, которые ожидает "
+            "движок, или используйте /help и /exit."
+        ),
+        "fr": (
+            "cette commande n'est pas disponible tant que le moteur n'est pas "
+            "configuré ; rien n'a été envoyé au moteur.\n"
+            "Exécutez /config list pour voir les réglages attendus par le "
+            "moteur, ou utilisez /help et /exit."
+        ),
+        "es": (
+            "este comando no está disponible hasta que el motor esté "
+            "configurado; no se envió nada al motor.\n"
+            "Ejecute /config list para ver los ajustes que espera el motor, o "
+            "use /help y /exit."
+        ),
+    },
     "unconfigured_notice_missing": {
         "en": (
             "the engine is not configured: missing or unusable: %s.\n"
@@ -2997,8 +3083,23 @@ def _binding(text: str, start: int, label_end: int) -> Optional[Tuple[int, int]]
         return _descriptor_span(text, after)
 
 
-def redact(text: str) -> str:
-    """Never let key material reach the screen."""
+def _names_place(value: str) -> bool:
+    """Whether a span names a setting or a web address, never a secret."""
+    text = value.strip().strip(_QUOTES).strip("([{<«").rstrip(",;:!?.)]}>»\"'`")
+    if not text:
+        return False
+    if text.lower().startswith(_WEB_ADDRESS_PREFIXES):
+        return True
+    return bool(_SETTING_NAME.fullmatch(text))
+
+
+def redact(text: str, keep_places: bool = False) -> str:
+    """Never let key material reach the screen.
+
+    ``keep_places`` leaves the setting names and web addresses an engine's own
+    explanation carries visible: they name where the model is configured and
+    are never key material, while every real value stays masked.
+    """
     if not text:
         return text
     out: List[str] = []
@@ -3013,6 +3114,8 @@ def redact(text: str) -> str:
             continue
         span = _binding(text, start, end)
         if span is None:
+            continue
+        if keep_places and _names_place(text[span[0]:span[1]]):
             continue
         out.append(text[copied:span[0]])
         out.append(REDACTED)
@@ -3124,21 +3227,25 @@ def is_client_command(text: str) -> bool:
 def _unconfigured_text(
     template_key: str,
     default_key: str,
+    bare_key: str,
     lang: str,
     missing: Optional[Sequence[str]] = None,
     requirements: Optional[Sequence[str]] = None,
 ) -> str:
     """One unconfigured explanation naming the settings the engine reported.
 
-    The default wording speaks about the model key, the one setting an engine
-    without any configuration needs first; any other setting the engine reports
-    as missing is named instead. The engine's own explanation follows as the
-    engine wrote it.
+    The model key is the one setting an engine without any configuration needs
+    first, so wording asked without any engine report speaks about it. An
+    engine report that names a setting names that setting; one that names none
+    names none, because the client never invents a missing setting. The
+    engine's own explanation follows as the engine wrote it.
     """
     names = [str(name).strip() for name in (missing or ()) if str(name).strip()]
-    if not names:
+    if not names and missing is None:
         names = [config.MODEL_KEY]
-    if names == [config.MODEL_KEY]:
+    if not names:
+        text = _message(bare_key, lang)
+    elif names == [config.MODEL_KEY]:
         text = _message(default_key, lang) % config.MODEL_KEY
     else:
         listed = ", ".join(names)
@@ -3161,6 +3268,7 @@ def unconfigured_notice_text(
     return _unconfigured_text(
         "unconfigured_notice_missing",
         "unconfigured_notice",
+        "unconfigured_notice_bare",
         lang,
         missing,
         requirements,
@@ -3176,6 +3284,7 @@ def unconfigured_free_text_text(
     return _unconfigured_text(
         "unconfigured_free_text_missing",
         "unconfigured_free_text",
+        "unconfigured_free_text_bare",
         lang,
         missing,
         requirements,
@@ -3191,6 +3300,7 @@ def unconfigured_command_text(
     return _unconfigured_text(
         "unconfigured_command_missing",
         "unconfigured_command",
+        "unconfigured_command_bare",
         lang,
         missing,
         requirements,
@@ -5770,11 +5880,13 @@ class InteractiveSession:
             "\n".join(
                 [
                     _message("failure", self.lang),
-                    _message("engine_quote", self.lang) % failure_statement(exc),
+                    _message("engine_quote", self.lang)
+                    % redact(failure_statement(exc), keep_places=True),
                     _message("next_step", self.lang),
                 ]
             ),
             state=FAILED,
+            masked=False,
         )
 
     # -- proposals -------------------------------------------------------
@@ -10045,20 +10157,23 @@ class InteractiveSession:
             failure = exc
         if state is None:
             try:
-                state = config.configuration_report_from_listing(
-                    self.daemon_read(*config.request("list"))
-                )
-                failure = None
+                listing = self.daemon_read(*config.request("list"))
             except EngineError as exc:
                 failure = exc
+            else:
+                state = config.configuration_report_from_listing(listing)
+                if state is not None:
+                    failure = None
         if state is None:
-            if failure is not None:
-                self.configured = None
-                self.configuration_missing = ()
-                self.configuration_requirements = ()
-                self.hide_unconfigured_state()
-                if not quiet:
-                    self.show_failure(failure)
+            # The engine's answer carried no configuration state: the state is
+            # unknown, never read as an unconfigured engine. Its own failure is
+            # shown when it gave one, and the next input asks the engine again.
+            self.configured = None
+            self.configuration_missing = ()
+            self.configuration_requirements = ()
+            self.hide_unconfigured_state()
+            if failure is not None and not quiet:
+                self.show_failure(failure)
             return None
         self.set_configuration_state(state)
         return state.configured

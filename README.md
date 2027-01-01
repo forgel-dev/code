@@ -713,8 +713,12 @@ an engine without any configuration needs first: the model endpoint and model
 name have defaults or stored values, and every other setting is optional. The
 configuration state comes only from what the running engine reports for itself,
 never from a configuration file or the client's own process environment; an
-unreachable, refused or failing engine is reported with its own failure
-explanation and never as an unconfigured engine.
+engine that reports its state only through its settings listing is read from
+that listing's own report of the model key. When the engine reports no setting
+as missing or unusable, the session names none of its own; an answer that
+carries no configuration state leaves the state unknown rather than
+unconfigured. An unreachable, refused or failing engine is reported with its own
+failure explanation and never as an unconfigured engine.
 
 On an unconfigured engine only `/config`, `/help` and `/exit` are carried out:
 configuration opens its settings surface, help lists the commands and exit ends

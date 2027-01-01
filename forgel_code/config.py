@@ -212,6 +212,23 @@ def model_key_present(setting: Any) -> bool:
     return bool(setting.get("stored"))
 
 
+def model_key_report(setting: Any) -> Optional[bool]:
+    """The model key's presence as one setting entry reports it.
+
+    ``None`` means the entry carries no report of the key's presence at all: it
+    states none of ``present``, ``value``, ``stored`` or ``source``. An answer
+    that carries no such report is never read as a missing model key.
+    """
+    if not isinstance(setting, dict):
+        return None
+    present = setting.get("present")
+    if isinstance(present, bool):
+        return present
+    if any(field in setting for field in ("value", "stored", "source")):
+        return model_key_present(setting)
+    return None
+
+
 @dataclass(frozen=True)
 class ConfigurationState:
     """The configuration state the running engine reported for itself.
@@ -263,8 +280,8 @@ def configuration_report(payload: Any) -> Optional[ConfigurationState]:
     The report's ``missing`` names every setting the engine reports as still
     needed and its ``requirements`` carry the engine's own explanation, both
     kept for the session to show. A report that leaves them out still states
-    whether the engine is configured; an unconfigured answer that names no
-    setting falls back to the model key the engine needs first.
+    whether the engine is configured; an unconfigured report that names no
+    setting names none, because the client never invents a missing setting.
     """
     if not isinstance(payload, dict):
         return None
@@ -311,8 +328,6 @@ def configuration_report(payload: Any) -> Optional[ConfigurationState]:
         text = payload.get(field)
         if isinstance(text, str) and text.strip() and text.strip() not in requirements:
             requirements.append(text.strip())
-    if not missing:
-        missing = [MODEL_KEY]
     return ConfigurationState(
         configured=False,
         missing=tuple(missing),
@@ -323,17 +338,24 @@ def configuration_report(payload: Any) -> Optional[ConfigurationState]:
 def configuration_report_from_listing(payload: Any) -> Optional[ConfigurationState]:
     """The configuration state read from a settings listing.
 
-    Used only when the engine answers no separate configuration report: the
-    listing reports the model key the engine needs first.
+    Used only when the engine answers no separate configuration report: a
+    listing that reports the model key's presence answers the question. A
+    listing that carries no such report — no model key entry, or an entry that
+    states no presence — carries no configuration state and is never read as an
+    unconfigured engine with a missing model key.
     """
     if not isinstance(payload, dict) or not isinstance(payload.get("settings"), list):
         return None
     for entry in settings_of(payload):
-        if str(entry.get("key") or "") == MODEL_KEY:
-            if model_key_present(entry):
-                return ConfigurationState(configured=True)
-            return ConfigurationState(configured=False, missing=(MODEL_KEY,))
-    return ConfigurationState(configured=False, missing=(MODEL_KEY,))
+        if str(entry.get("key") or "") != MODEL_KEY:
+            continue
+        present = model_key_report(entry)
+        if present is None:
+            return None
+        if present:
+            return ConfigurationState(configured=True)
+        return ConfigurationState(configured=False, missing=(MODEL_KEY,))
+    return None
 
 
 def configuration_report_from_setting(payload: Any) -> Optional[ConfigurationState]:
@@ -341,7 +363,10 @@ def configuration_report_from_setting(payload: Any) -> Optional[ConfigurationSta
     setting = one_setting(payload)
     if setting is None or str(setting.get("key") or "") != MODEL_KEY:
         return None
-    if model_key_present(setting):
+    present = model_key_report(setting)
+    if present is None:
+        return None
+    if present:
         return ConfigurationState(configured=True)
     return ConfigurationState(configured=False, missing=(MODEL_KEY,))
 

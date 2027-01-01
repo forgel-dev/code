@@ -171,8 +171,20 @@ class WordingTest(unittest.TestCase):
         bare = config.configuration_report(
             {"configured": False, "missing": [], "requirements": []}
         )
-        self.assertEqual(bare.missing, (config.MODEL_KEY,))
+        self.assertEqual(bare.missing, ())
         self.assertEqual(bare.requirements, ())
+
+    def test_wording_without_a_reported_missing_setting_names_none(self) -> None:
+        for lang in ("en", "ru", "fr", "es"):
+            with self.subTest(lang=lang):
+                notice = interactive.unconfigured_notice_text(lang, [], [])
+                free = interactive.unconfigured_free_text_text(lang, [], [])
+                command = interactive.unconfigured_command_text(lang, [], [])
+                for text in (notice, free, command):
+                    self.assertNotIn(config.MODEL_KEY, text)
+                    self.assertIn("/config", text)
+                self.assertIn("/help", notice)
+                self.assertIn("/exit", notice)
 
     def test_the_wording_names_any_setting_the_engine_reports_missing(self) -> None:
         missing = ["models.base_url"]
@@ -478,8 +490,129 @@ class UnconfiguredStartupTest(SessionCase):
         )
         self.assertIs(session.refresh_configuration(quiet=True), False)
         self.assertIn(
+            interactive.unconfigured_notice_text("en", [], []),
+            self.notices(session),
+        )
+        self.assertNotIn("no model key is set", self.notices(session))
+        self.assertNotIn(config.MODEL_KEY, self.notices(session))
+
+    def test_an_answer_without_configuration_state_is_never_unconfigured(
+        self,
+    ) -> None:
+        self.daemon.handler = response_handler(
+            {
+                "project-for": {"ok": True, "project": None},
+                "settings-state": {"ok": True},
+                "settings-list": {"ok": True, "settings": []},
+                "say": {"ok": True, "reply": self.say_reply},
+            }
+        )
+        session = self.open()
+        self.assertIsNone(session.refresh_configuration(quiet=True))
+        self.assertIsNone(session.configured)
+        self.assertNotIn(
             interactive.unconfigured_notice_text("en"), self.notices(session)
         )
+        self.assertNotIn(config.MODEL_KEY, self.notices(session))
+        self.send("hello without a state report")
+        self.assertIn("say", self.operations())
+        self.assertIn("the agent answered", self.drawn())
+
+    def test_a_listing_without_a_key_report_is_not_unconfigured(self) -> None:
+        entries = [
+            {"key": "models.default", "value": "gpt-4o-mini", "present": True}
+        ]
+        self.daemon.handler = response_handler(
+            {
+                "project-for": {"ok": True, "project": None},
+                "settings-state": {"ok": True},
+                "settings-list": {"ok": True, "settings": entries},
+                "say": {"ok": True, "reply": self.say_reply},
+            }
+        )
+        session = self.open()
+        self.assertIsNone(session.refresh_configuration(quiet=True))
+        self.assertIsNone(session.configured)
+        self.assertNotIn("the engine is not configured", self.notices(session))
+        self.assertNotIn(config.MODEL_KEY, self.notices(session))
+        self.send("free text still reaches the engine")
+        self.assertIn("say", self.operations())
+
+    def test_a_key_entry_without_presence_is_not_read_as_missing(self) -> None:
+        entries = [{"key": config.MODEL_KEY, "description": "the model key"}]
+        self.daemon.handler = response_handler(
+            {
+                "project-for": {"ok": True, "project": None},
+                "settings-state": {"ok": True},
+                "settings-list": {"ok": True, "settings": entries},
+                "say": {"ok": True, "reply": self.say_reply},
+            }
+        )
+        session = self.open()
+        self.assertIsNone(session.refresh_configuration(quiet=True))
+        self.assertIsNone(session.configured)
+        self.assertNotIn("the engine is not configured", self.notices(session))
+        self.assertNotIn(config.MODEL_KEY, self.notices(session))
+
+    def test_a_failed_refresh_after_configured_keeps_messages_flowing(self) -> None:
+        self.state.stored[config.MODEL_KEY] = "sk-present"
+        responses = {"fail": False}
+
+        def handler(request):
+            if request.name == "project-for":
+                request.result({"ok": True, "project": None})
+                return True
+            if request.name in ("settings-state", "settings-list"):
+                if responses["fail"]:
+                    request.error(
+                        "operation_failed", "the engine refused the settings report"
+                    )
+                    return True
+                if request.name == "settings-state":
+                    request.result(self.state.state_report())
+                    return True
+                request.result({"ok": True, "settings": self.state.listing()})
+                return True
+            if request.name == "say":
+                request.result({"ok": True, "reply": self.say_reply})
+                return True
+            request.result({"ok": True})
+            return True
+
+        self.daemon.handler = handler
+        session = self.open()
+        self.assertIs(session.refresh_configuration(), True)
+        responses["fail"] = True
+        self.send("still reaches the engine after a failed refresh")
+        self.assertEqual(len([op for op in self.operations() if op == "say"]), 1)
+        self.assertIn("the agent answered", self.drawn())
+        self.assertIsNone(session.configured)
+        self.assertNotIn(
+            interactive.unconfigured_notice_text("en"), self.notices(session)
+        )
+        self.assertNotIn(config.MODEL_KEY, self.notices(session))
+
+    def test_a_failed_state_report_without_a_listing_shows_the_failure(self) -> None:
+        self.daemon.handler = response_handler(
+            {
+                "project-for": {"ok": True, "project": None},
+                "settings-state": {
+                    "__error__": (
+                        "operation_failed",
+                        "the engine refused the state report",
+                    )
+                },
+                "settings-list": {"ok": True},
+                "say": {"ok": True, "reply": self.say_reply},
+            }
+        )
+        session = self.open()
+        self.assertIsNone(session.refresh_configuration())
+        shown = self.drawn(session)
+        self.assertIn("the engine refused the state report", shown)
+        self.assertNotIn("the engine is not configured", shown)
+        self.assertNotIn(config.MODEL_KEY, shown)
+        self.assertIsNone(session.configured)
 
     def test_a_listing_answers_when_the_engine_has_no_separate_report(self) -> None:
         listing = SettingsState()
@@ -899,6 +1032,104 @@ class BrokenPairTest(SessionCase):
         self.assertNotIn(
             interactive.unconfigured_notice_text("en"), self.notices()
         )
+
+    def test_the_explanation_with_the_address_in_use_survives_display(self) -> None:
+        explanation = (
+            "the model key and endpoint pair does not work: one of the two "
+            "(model.api_key or models.base_url) is specified incorrectly; "
+            "the address in use is http://127.0.0.1:4567/v1"
+        )
+        self.state.stored[config.MODEL_KEY] = "sk-present"
+        self.state.stored["models.base_url"] = "http://127.0.0.1:4567/v1"
+        self.say_error = explanation
+        session = self.open()
+        self.send("please answer")
+        shown = self.drawn()
+        joined = "".join(shown.splitlines())
+        self.assertIn(explanation, self.notices())
+        self.assertIn(config.MODEL_KEY, joined)
+        self.assertIn("models.base_url", joined)
+        self.assertIn("http://127.0.0.1:4567/v1", joined)
+        self.assertNotIn("the engine is not configured", shown)
+
+    def test_no_part_of_the_key_appears_after_the_explanation(self) -> None:
+        secret = "sk-broken-pair-secret-42"
+        self.state.stored["models.base_url"] = "https://wrong.example/v1"
+        self.say_error = BROKEN_PAIR
+        session = self.open()
+        self.type("/config set model.api_key")
+        self.press("enter")
+        self.assertTrue(
+            wait_for(lambda: session.secret_prompt is not None), self.drawn()
+        )
+        for character in secret:
+            session.dispatch(Key("char", character))
+        self.press("enter")
+        self.wait_idle()
+        self.assertEqual(self.state.stored[config.MODEL_KEY], secret)
+        self.send("please answer")
+        self.assertIn(BROKEN_PAIR, self.notices())
+        self.assertIn(
+            "models.base_url", "".join(self.drawn().splitlines())
+        )
+        path = session.transcript.path
+        kept = path.read_text(encoding="utf-8") if path.exists() else ""
+        history = "\n".join(session.composer.history)
+        for text in (self.drawn(), self.notices(), kept, history):
+            self.assertNotIn(secret, text)
+        # The session stays usable after the explanation.
+        self.send("/status")
+        self.assertIn("the status answer", self.drawn())
+
+    def test_setting_names_and_address_stay_visible_in_any_wording(self) -> None:
+        explanation = (
+            "the model key and endpoint pair does not work: one of the two is "
+            "specified incorrectly; model key: model.api_key; model address: "
+            "models.base_url; address in use: http://127.0.0.1:4567/v1"
+        )
+        self.state.stored[config.MODEL_KEY] = "sk-present"
+        self.state.stored["models.base_url"] = "http://127.0.0.1:4567/v1"
+        self.say_error = explanation
+        session = self.open()
+        self.send("please answer")
+        shown = "".join(self.drawn().splitlines())
+        self.assertIn(explanation, self.notices())
+        self.assertIn(config.MODEL_KEY, shown)
+        self.assertIn("models.base_url", shown)
+        self.assertIn("http://127.0.0.1:4567/v1", shown)
+        self.assertNotIn("the engine is not configured", shown)
+
+        # A value that names a secret is still masked while the places stay.
+        self.say_error = (
+            "the model call failed: password: hunter2 is not accepted by "
+            "models.base_url at http://127.0.0.1:4567/v1"
+        )
+        self.send("please answer again")
+        notices = self.notices()
+        self.assertNotIn("hunter2", notices)
+        self.assertIn(interactive.REDACTED, notices)
+        self.assertIn("models.base_url", notices)
+        self.assertIn("http://127.0.0.1:4567/v1", notices)
+
+    def test_any_other_model_failure_keeps_the_engine_wording(self) -> None:
+        failure = "the model call failed: the provider returned an unexpected answer"
+        self.state.stored[config.MODEL_KEY] = "sk-present"
+        self.state.stored["models.base_url"] = "https://wrong.example/v1"
+        self.say_error = failure
+        session = self.open()
+        self.send("please answer")
+        self.assertIn(failure, self.notices())
+        self.assertNotIn("the engine is not configured", self.drawn())
+        self.send("/status")
+        self.assertIn("the status answer", self.drawn())
+
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            with mock.patch("sys.stdin", io.StringIO("")):
+                code = cli_main(["say", "hello", "--json"])
+        self.assertNotEqual(code, 0)
+        self.assertIn(failure, stderr.getvalue())
+        self.assertNotIn("the engine is not configured", stderr.getvalue())
 
     def test_the_non_interactive_surface_carries_the_same_explanation(self) -> None:
         self.state.stored["model.api_key"] = "sk-present"
