@@ -405,6 +405,40 @@ class AreaIntactTest(Painting):
         )
         self.assertEqual(rows[-screen.BLOCK_ROWS:], ["", ""])
 
+    def test_the_frame_keeps_its_whole_width_on_a_terminal_that_wraps(self) -> None:
+        # A terminal stays on its last column after a row that fills the
+        # display, so an erase sent after such a row reaches its last cell.
+        rows = self.display.rows_text()
+        top = next(
+            index for index, row in enumerate(rows)
+            if row.startswith(screen.INPUT_TOP_LEFT)
+        )
+        bottom = next(
+            index for index, row in enumerate(rows)
+            if row.startswith(screen.INPUT_BOTTOM_LEFT)
+        )
+        self.assertTrue(rows[top].endswith(screen.INPUT_TOP_RIGHT), rows[top])
+        self.assertTrue(rows[bottom].endswith(screen.INPUT_BOTTOM_RIGHT), rows[bottom])
+        for index in range(top + 1, bottom):
+            self.assertTrue(rows[index].endswith(screen.INPUT_SIDE), rows[index])
+        # A change of the work state redraws the frame's rows whole again.
+        self.comp.set_block(
+            [
+                "block release 0.10.0 · stage: review · tasks: 2 of 3 finished",
+                "block task: t-3 review · stage: review",
+            ]
+        )
+        self.paint(
+            self.display, self.painter, self.comp,
+            self.width, self.height, "", 0,
+        )
+        rows = self.display.rows_text()
+        bottom = next(
+            index for index, row in enumerate(rows)
+            if row.startswith(screen.INPUT_BOTTOM_LEFT)
+        )
+        self.assertTrue(rows[bottom].endswith(screen.INPUT_BOTTOM_RIGHT), rows[bottom])
+
     def test_an_unchanged_report_and_an_idle_session_write_nothing(self) -> None:
         before = self.display.snapshot()
         self.assertFalse(self.comp.set_block(list(BLOCK)))

@@ -30,6 +30,10 @@ class Display:
         self.rows = [[" "] * columns for _ in range(lines)]
         self.row = 0
         self.column = 0
+        # After a character lands in the last column the terminal stays there
+        # and wraps on the next one, so an erase from the cursor reaches that
+        # last cell just as it does on the terminal itself.
+        self.wrap = False
         self.history: list = []
         # What arrived of a control sequence the stream has not finished. A
         # terminal waits for the rest of it instead of showing its bytes, so
@@ -60,11 +64,15 @@ class Display:
                 continue
             if character == "\r":
                 self.column = 0
+                self.wrap = False
             elif character == "\n":
+                self.wrap = False
                 self._new_line()
             elif character == "\b":
+                self.wrap = False
                 self.column = max(0, self.column - 1)
             elif character == "\t":
+                self.wrap = False
                 self.column = min(
                     self.columns - 1, (self.column // 8 + 1) * 8
                 )
@@ -74,13 +82,21 @@ class Display:
 
     def _put(self, character: str) -> None:
         width = _width(character)
+        if self.wrap:
+            self.wrap = False
+            self.column = 0
+            self._new_line()
         if self.column + width > self.columns:
             self.column = 0
             self._new_line()
         self.rows[self.row][self.column] = character
         if width == 2:
             self.rows[self.row][self.column + 1] = ""
-        self.column += width
+        if self.column + width >= self.columns:
+            self.column = max(0, self.columns - width)
+            self.wrap = True
+        else:
+            self.column += width
 
     def _new_line(self) -> None:
         self.row += 1
@@ -95,19 +111,25 @@ class Display:
         first = numbers[0] if numbers else 0
         safe = lambda value, low, high: max(low, min(high, value))
         if final == "A":
+            self.wrap = False
             self.row = safe(self.row - (first or 1), 0, self.lines - 1)
         elif final == "B":
+            self.wrap = False
             self.row = safe(self.row + (first or 1), 0, self.lines - 1)
         elif final == "C":
+            self.wrap = False
             self.column = safe(self.column + (first or 1), 0, self.columns - 1)
         elif final == "D":
+            self.wrap = False
             self.column = safe(self.column - (first or 1), 0, self.columns - 1)
         elif final in ("H", "f"):
             row = numbers[0] - 1 if len(numbers) > 0 else 0
             column = numbers[1] - 1 if len(numbers) > 1 else 0
+            self.wrap = False
             self.row = safe(row, 0, self.lines - 1)
             self.column = safe(column, 0, self.columns - 1)
         elif final == "J":
+            self.wrap = False
             if first == 2:
                 self.rows = [[" "] * self.columns for _ in range(self.lines)]
                 self.row = 0
@@ -118,16 +140,19 @@ class Display:
                 for row in range(self.row + 1, self.lines):
                     self.rows[row] = [" "] * self.columns
         elif final == "K":
+            self.wrap = False
             for column in range(self.column, self.columns):
                 self.rows[self.row][column] = " "
         elif final == "L":
             count = first or 1
+            self.wrap = False
             for _ in range(count):
                 self.rows.insert(self.row, [" "] * self.columns)
                 self.rows.pop()
             self.column = 0
         elif final == "M":
             count = first or 1
+            self.wrap = False
             for _ in range(count):
                 self.rows.pop(self.row)
                 self.rows.append([" "] * self.columns)

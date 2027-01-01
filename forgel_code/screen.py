@@ -3865,10 +3865,13 @@ class ScreenPainter:
         return not cls._visible(row).strip()
 
     def _write_row(self, out: List[str], row: int, content: str) -> None:
+        # The row is cleared before its content is written: a terminal stays on
+        # the last column after a row that fills the display and erases from
+        # the cursor, so clearing after the content would erase its last cell.
         out.append(CURSOR_POS % (row + 1, 1))
+        out.append(ERASE_ROW)
         if content:
             out.append(content)
-        out.append(ERASE_ROW)
 
     def _scroll_up(self, out: List[str], count: int, height: int) -> None:
         if count <= 0:
