@@ -526,6 +526,262 @@ def arriving_lines(text: str, width: int, style: str = markup.RAW) -> List[str]:
     return rows
 
 
+class _Arriving:
+    """The rows of a reply that is still arriving, rendered only where it grew.
+
+    A live answer grows at its end: the blocks already written keep the rows
+    they have once a blank line closes them, and a line of the text that
+    arrived since the last drawing is the only one read, styled and wrapped
+    again. The rows are the rows ``arriving_lines`` gives for the same text at
+    the same width and style.
+    """
+
+    def __init__(self) -> None:
+        self.width: Optional[int] = None
+        self.style: str = ""
+        self.text: str = ""
+        self.lines: List[str] = []
+        self.rows: List[str] = []
+        self.raw: Optional[List[List[str]]] = None
+        self.done: List[str] = []
+        self.group: List[str] = []
+        self.block: Optional["markup.Block"] = None
+        self.block_start = 0
+        self.block_end = 0
+        self.block_line_rows: List[List[str]] = []
+        self.tail_start = 0
+        self.prev_sealed = True
+        self.group_blocks: List[
+            Tuple[Tuple[int, int, str, bool], List[str]]
+        ] = []
+
+    def rows_for(self, text: str, width: int, style: str) -> List[str]:
+        """The rows of ``text`` as it stands, growing the last render."""
+        if (
+            self.width != width
+            or self.style != style
+            or not text.startswith(self.text)
+        ):
+            self._start(text, width, style)
+            return self.rows
+        if text == self.text:
+            return self.rows
+        suffix = text[len(self.text):]
+        old_len = len(self.lines)
+        parts = suffix.split("\n")
+        self.lines[-1] += parts[0]
+        if len(parts) > 1:
+            self.lines.extend(parts[1:])
+        self.text = text
+        if style == markup.RAW:
+            self._grow_raw(old_len, width)
+        else:
+            self._grow_styled(old_len, width, style)
+        return self.rows
+
+    def _start(self, text: str, width: int, style: str) -> None:
+        self.width = width
+        self.style = style
+        self.text = text
+        self.lines = text.split("\n")
+        self.done = []
+        self.group = []
+        self.block = None
+        self.block_start = 0
+        self.block_end = 0
+        self.block_line_rows = []
+        self.tail_start = 0
+        self.prev_sealed = True
+        self.group_blocks = []
+        # The first drawing is the whole text as the full renderer draws it;
+        # every piece that joins it afterwards grows these rows.
+        if style == markup.RAW:
+            self.raw = [wrap_line(line, width) for line in self.lines]
+            self.rows = arriving_lines(text, width, style)
+            return
+        self.raw = None
+        self._parse_tail(0, width, style)
+        self.rows = arriving_lines(text, width, style)
+
+    def _grow_raw(self, old_len: int, width: int) -> None:
+        assert self.raw is not None
+        self.raw[old_len - 1] = wrap_line(self.lines[old_len - 1], width)
+        for index in range(old_len, len(self.lines)):
+            self.raw.append(wrap_line(self.lines[index], width))
+        self.rows = [row for group in self.raw for row in group]
+
+    def _grow_styled(self, old_len: int, width: int, style: str) -> None:
+        if self.block is None:
+            self._parse_tail(self.tail_start, width, style)
+            return
+        block = self.block
+        if block.kind != markup.PARAGRAPH or not self.prev_sealed:
+            # Other constructs are drawn as a whole, and a block that can
+            # still join an earlier one is read with the blocks it follows
+            # that no blank line closed.
+            self._parse_tail(self.tail_start, width, style)
+            return
+        changed = old_len - 1
+        if changed < self.block_end:
+            # The paragraph's last line grew; the lines already settled keep
+            # their rows. A line that turned into a construct of its own is
+            # read again with the block it opened or ended.
+            block.lines[-1] = markup.inline(self.lines[changed])
+            self.block_line_rows[-1] = span_lines(
+                block.lines[-1], width, style
+            )
+            if (
+                markup.paragraph_break(
+                    self.lines, self.block_start, changed
+                )
+                is not None
+            ):
+                self._parse_tail(self.tail_start, width, style)
+                return
+        self._extend_paragraph(width, style)
+
+    def _extend_paragraph(self, width: int, style: str) -> None:
+        while self.block_end < len(self.lines):
+            index = self.block_end
+            if not self.lines[index].strip():
+                if (
+                    index == len(self.lines) - 1
+                    and self.text.endswith("\n")
+                ):
+                    # The line the text ends on has not been written yet:
+                    # what joins it cannot be told before it arrives.
+                    break
+                following = any(
+                    line.strip() for line in self.lines[index + 1:]
+                )
+                if following:
+                    # A blank line closes the paragraph, and what follows it
+                    # is read on its own.
+                    self._settle_paragraph()
+                    self._parse_tail(index, width, style)
+                    return
+                break
+            assert self.block is not None
+            stop = markup.paragraph_break(
+                self.lines, self.block_start, index
+            )
+            if stop is not None:
+                self._parse_tail(self.tail_start, width, style)
+                return
+            self.block.lines.append(markup.inline(self.lines[index]))
+            self.block_line_rows.append(
+                span_lines(self.block.lines[-1], width, style)
+            )
+            self.block_end = index + 1
+        self._compose(width, style)
+
+    def _settle_paragraph(self) -> None:
+        """Settle a paragraph the blank line after it has closed."""
+        rows = [row for group in self.block_line_rows for row in group]
+        settled = list(self.done)
+        settled.extend(self.group)
+        if rows:
+            if settled and settled[-1]:
+                settled.append("")
+            settled.extend(rows)
+        self.done = settled
+        self.group = []
+        self.group_blocks = []
+        self.prev_sealed = True
+        self.block = None
+        self.block_line_rows = []
+
+    def _parse_tail(self, start: int, width: int, style: str) -> None:
+        self.block = None
+        self.group = []
+        self.block_line_rows = []
+        if start >= len(self.lines):
+            self.prev_sealed = True
+            self.group_blocks = []
+            self.rows = list(self.done)
+            return
+        tail = "\n".join(self.lines[start:])
+        blocks = markup.parse(tail)
+        if not blocks:
+            self.tail_start = start
+            self.prev_sealed = True
+            self.group_blocks = []
+            self.rows = list(self.done)
+            return
+        first = len(blocks) - 1
+        while first > 0 and blocks[first].start == blocks[first - 1].end:
+            first -= 1
+        for block in blocks[:first]:
+            lines = block_lines(block, width, style)
+            if not lines:
+                continue
+            if self.done and self.done[-1]:
+                self.done.append("")
+            self.done.extend(lines)
+        self.tail_start = start + blocks[first].start
+        rows = list(self.done)
+        cached = {key: lines for key, lines in self.group_blocks}
+        group_blocks: List[
+            Tuple[Tuple[int, int, str, bool], List[str]]
+        ] = []
+        for block in blocks[first:-1]:
+            key = (
+                start + block.start,
+                start + block.end,
+                block.kind,
+                block.closed,
+            )
+            lines = cached.get(key)
+            if lines is None:
+                lines = block_lines(block, width, style)
+            group_blocks.append((key, lines))
+            if not lines:
+                continue
+            if rows and rows[-1]:
+                rows.append("")
+            rows.extend(lines)
+        self.group = rows[len(self.done):]
+        self.group_blocks = group_blocks
+        before = blocks[first:-1]
+        self.prev_sealed = (
+            not before
+            or before[-1].kind in (markup.HEADING, markup.RULE)
+            or (
+                before[-1].kind in (markup.FENCE, markup.DIFF)
+                and before[-1].closed
+            )
+        )
+        last = blocks[-1]
+        self.block = last
+        self.block_start = start + last.start
+        self.block_end = start + last.end
+        if last.kind == markup.PARAGRAPH:
+            self.block_line_rows = [
+                span_lines(spans, width, style) for spans in last.lines
+            ]
+        self._compose(width, style)
+
+    def _compose(self, width: int, style: str) -> None:
+        rows = list(self.done)
+        rows.extend(self.group)
+        block = self.block
+        if block is not None:
+            if block.kind == markup.PARAGRAPH:
+                block_rows = [
+                    row for group in self.block_line_rows for row in group
+                ]
+            else:
+                block_rows = block_lines(block, width, style)
+            if block_rows:
+                if rows and rows[-1]:
+                    rows.append("")
+                rows.extend(block_rows)
+            drop = _unstable_rows(block, max(MIN_ROOM, width), style)
+            if drop:
+                rows = rows[: max(0, len(rows) - drop)]
+        self.rows = rows
+
+
 def _unstable_rows(
     block: "markup.Block", width: int, style: str
 ) -> int:
@@ -2669,6 +2925,9 @@ class LogPainter:
         # The height of the window the live part is laid out for, so a diff
         # takes at most one visible page of the main area.
         self.height: Optional[int] = None
+        # The rows of the answer still arriving, kept so a line that joins it
+        # is the only one rendered again.
+        self._live: Optional[_Arriving] = None
 
     def paint(
         self, composition: "Composition", height: Optional[int] = None
@@ -2817,6 +3076,7 @@ class LogPainter:
         shown = self._shown()
         self.close_row()
         self.width = width
+        self._live = None
         if not self.rendered:
             return
         rows = (
@@ -3005,11 +3265,18 @@ class LogPainter:
         is written once the text has moved past it, because what ended may yet
         turn out to be part of a construct that is drawn as a whole.
         """
-        rendered = (
-            arriving_lines(text, self.width, style)
-            if live
-            else reply_lines(text, self.width, style)
-        )
+        if self.drawn and live:
+            if self._live is None:
+                self._live = _Arriving()
+            rendered = self._live.rows_for(text, self.width, style)
+        else:
+            if not live:
+                self._live = None
+            rendered = (
+                arriving_lines(text, self.width, style)
+                if live
+                else reply_lines(text, self.width, style)
+            )
         self.text = text
         self.style = style
         self.arriving = live

@@ -777,6 +777,96 @@ class ColourAnswerWhileTypingCase(TypingCase):
         self.assertEqual(self.typed_text(), sentence)
         self.assertEqual(said, ["go"], "the typed text was sent while typing")
 
+    def test_typing_beside_a_long_answer_that_keeps_arriving_meets_the_bound(
+        self,
+    ) -> None:
+        pieces = 400
+        began = threading.Event()
+        finished = threading.Event()
+        said: list = []
+
+        def say(request) -> None:
+            said.append(str(request.params.get("text") or ""))
+            request.output(
+                {
+                    "kind": "text",
+                    "text": "LONGANSWERBEGIN\n"
+                    + "\n".join(
+                        "row %05d of a long marked up *answer* with `code`"
+                        % index
+                        for index in range(4000)
+                    ),
+                }
+            )
+            began.set()
+            for index in range(pieces):
+                request.output(
+                    {
+                        "kind": "text",
+                        "text": "\npiece %03d of the answer keeps arriving "
+                        "with *markup* and `code`" % index,
+                    }
+                )
+                time.sleep(0.004)
+            request.output({"kind": "text", "text": "\nLONGANSWEREND"})
+            finished.set()
+            request.result({"ok": True})
+
+        self.open({"say": say})
+        os.write(self.write_fd, b"go\r")
+        self.assertTrue(
+            wait_for(
+                lambda: "LONGANSWERBEGIN" in self.output.visible(),
+                timeout=30.0,
+            ),
+            "the long answer never began",
+        )
+        self.assertTrue(began.wait(20))
+        self.assertTrue(
+            wait_for(
+                lambda: "row 03999" in self.output.visible(), timeout=30.0
+            ),
+            "the long answer never reached the screen",
+        )
+        sentence = "typing beside a long answer that keeps arriving"
+        typed = ""
+        for index, character in enumerate(sentence):
+            elapsed = self.type_key(character)
+            typed += character
+            self.assertLess(
+                elapsed,
+                ECHO_BOUND,
+                "the character %r waited %.3fs beside the long arriving "
+                "answer" % (character, elapsed),
+            )
+            self.assertTrue(self.output.input_shows(typed))
+            if index + 1 < len(sentence):
+                time.sleep(0.02)
+        self.assertTrue(
+            wait_for(
+                lambda: "LONGANSWEREND" in compact(self.output.visible()),
+                timeout=20.0,
+            ),
+            "the end of the long answer never reached the screen",
+        )
+        finished.wait(5)
+        shown = compact(self.output.visible())
+        for marker in (
+            "LONGANSWERBEGIN",
+            "row 03999",
+            "piece 000",
+            "piece %03d" % (pieces - 1),
+            "LONGANSWEREND",
+        ):
+            self.assertEqual(
+                shown.count(marker),
+                1,
+                "the row %r appeared %d times on the screen"
+                % (marker, shown.count(marker)),
+            )
+        self.assertEqual(self.typed_text(), sentence)
+        self.assertEqual(said, ["go"], "the typed text was sent while typing")
+
 
 if __name__ == "__main__":  # pragma: no cover - manual run
     unittest.main()

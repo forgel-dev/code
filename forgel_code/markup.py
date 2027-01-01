@@ -120,6 +120,11 @@ class Block:
         change: Optional[Sequence[Tuple[str, str]]] = None,
     ) -> None:
         self.kind = kind
+        # The lines of the parsed text this block was read from, its first
+        # line and the line after its last one, so a block of a reply that
+        # only grows can be parsed again from where it starts.
+        self.start = 0
+        self.end = 0
         # A paragraph's own lines and a heading's one line.
         self.lines: List[List[Span]] = [list(line) for line in (lines or ())]
         self.level = level
@@ -173,45 +178,56 @@ def _blocks(lines: Sequence[str], depth: int) -> List[Block]:
         if not line.strip():
             index += 1
             continue
+        start = index
         fence = _FENCE.match(line)
         if fence is not None:
             block, index = _fence(lines, index, fence)
-            blocks.append(block)
-            continue
-        if _opens_change(lines, index):
+        elif _opens_change(lines, index):
             block, index = _change_block(lines, index)
-            blocks.append(block)
-            continue
-        heading = _HEADING.match(line)
-        if heading is not None:
-            blocks.append(
-                Block(
-                    HEADING,
-                    level=len(heading.group("hashes")),
-                    spans=inline(heading.group("text")),
-                )
+        elif _HEADING.match(line) is not None:
+            heading = _HEADING.match(line)
+            block = Block(
+                HEADING,
+                level=len(heading.group("hashes")),
+                spans=inline(heading.group("text")),
             )
             index += 1
-            continue
-        if _RULE.match(line) is not None:
-            blocks.append(Block(RULE))
+        elif _RULE.match(line) is not None:
+            block = Block(RULE)
             index += 1
-            continue
-        if _QUOTE.match(line) is not None:
+        elif _QUOTE.match(line) is not None:
             block, index = _quote(lines, index, depth)
-            blocks.append(block)
-            continue
-        if _is_table(lines, index):
+        elif _is_table(lines, index):
             block, index = _table(lines, index)
-            blocks.append(block)
-            continue
-        if _ORDERED.match(line) is not None or _UNORDERED.match(line) is not None:
+        elif _ORDERED.match(line) is not None or _UNORDERED.match(line) is not None:
             block, index = _list(lines, index)
-            blocks.append(block)
-            continue
-        block, index = _paragraph(lines, index)
+        else:
+            block, index = _paragraph(lines, index)
+        block.start = start
+        block.end = index
         blocks.append(block)
     return blocks
+
+
+def paragraph_break(
+    lines: Sequence[str], start: int, index: int
+) -> Optional[int]:
+    """Where the paragraph that opened at ``start`` stops before line ``index``.
+
+    A paragraph that only grows keeps its rows: each line after its first
+    either continues it or opens a construct of its own. Two lines together
+    can turn the opening line into a table or a file change instead, so the
+    block has to be read again from its start rather than past it. ``None``
+    says the line continues the paragraph; otherwise the line the block is
+    parsed again from is returned.
+    """
+    if _starts_block(lines, index):
+        return index
+    if index > start and (
+        _opens_change(lines, index - 1) or _is_table(lines, index - 1)
+    ):
+        return max(start, index - 1)
+    return None
 
 
 def _starts_block(lines: Sequence[str], index: int) -> bool:
