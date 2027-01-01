@@ -2304,6 +2304,88 @@ MESSAGES = {
             "/config set model.api_key), o use /help y /exit."
         ),
     },
+    "unconfigured_notice_missing": {
+        "en": (
+            "the engine is not configured: missing or unusable: %s.\n"
+            "Set %s with /config (for example %s); the model endpoint and "
+            "model name have defaults or stored values, and every other "
+            "setting is optional.\n"
+            "Available commands: /config, /help, /exit."
+        ),
+        "ru": (
+            "движок не настроен; отсутствуют или непригодны: %s.\n"
+            "Задайте %s командой /config (например, %s); адрес модели и имя "
+            "модели имеют значения по умолчанию или сохранённые значения, а "
+            "все остальные настройки необязательны.\n"
+            "Доступные команды: /config, /help, /exit."
+        ),
+        "fr": (
+            "le moteur n'est pas configuré ; manquants ou inutilisables : %s.\n"
+            "Définissez %s avec /config (par exemple %s) ; l'adresse du "
+            "modèle et le nom du modèle ont des valeurs par défaut ou "
+            "enregistrées, et tous les autres réglages sont facultatifs.\n"
+            "Commandes disponibles : /config, /help, /exit."
+        ),
+        "es": (
+            "el motor no está configurado; faltan o no son utilizables: %s.\n"
+            "Defina %s con /config (por ejemplo %s); la dirección del modelo "
+            "y el nombre del modelo tienen valores predeterminados o "
+            "guardados, y todos los demás ajustes son opcionales.\n"
+            "Comandos disponibles: /config, /help, /exit."
+        ),
+    },
+    "unconfigured_free_text_missing": {
+        "en": (
+            "this message was not sent to the model because the engine is not "
+            "configured: missing or unusable: %s.\n"
+            "Set %s with /config (for example %s), then send the message "
+            "again."
+        ),
+        "ru": (
+            "это сообщение не отправлено модели, потому что движок не "
+            "настроен; отсутствуют или непригодны: %s.\n"
+            "Задайте %s командой /config (например, %s), затем отправьте "
+            "сообщение снова."
+        ),
+        "fr": (
+            "ce message n'a pas été envoyé au modèle car le moteur n'est pas "
+            "configuré ; manquants ou inutilisables : %s.\n"
+            "Définissez %s avec /config (par exemple %s), puis envoyez le "
+            "message de nouveau."
+        ),
+        "es": (
+            "este mensaje no se envió al modelo porque el motor no está "
+            "configurado; faltan o no son utilizables: %s.\n"
+            "Defina %s con /config (por ejemplo %s) y envíe el mensaje de "
+            "nuevo."
+        ),
+    },
+    "unconfigured_command_missing": {
+        "en": (
+            "this command is unavailable until the engine is configured; "
+            "nothing was sent to the engine: missing or unusable: %s.\n"
+            "Set %s with /config (for example %s), or use /help and /exit."
+        ),
+        "ru": (
+            "эта команда недоступна, пока движок не настроен; в движок ничего "
+            "не отправлено; отсутствуют или непригодны: %s.\n"
+            "Задайте %s командой /config (например, %s) или используйте "
+            "/help и /exit."
+        ),
+        "fr": (
+            "cette commande n'est pas disponible tant que le moteur n'est "
+            "pas configuré ; rien n'a été envoyé au moteur ; manquants ou "
+            "inutilisables : %s.\n"
+            "Définissez %s avec /config (par exemple %s), ou utilisez /help "
+            "et /exit."
+        ),
+        "es": (
+            "este comando no está disponible hasta que el motor esté "
+            "configurado; no se envió nada al motor; faltan o no son "
+            "utilizables: %s.\n"
+            "Defina %s con /config (por ejemplo %s), o use /help y /exit."
+        ),
+    },
     "config_secret_ask": {
         "en": "value for %s (hidden; nothing you type is shown):",
         "ru": "значение для %s (скрыто; введённое не отображается):",
@@ -3039,19 +3121,80 @@ def is_client_command(text: str) -> bool:
     )
 
 
-def unconfigured_notice_text(lang: str) -> str:
-    """What the session states when the engine reports no model key."""
-    return _message("unconfigured_notice", lang) % config.MODEL_KEY
+def _unconfigured_text(
+    template_key: str,
+    default_key: str,
+    lang: str,
+    missing: Optional[Sequence[str]] = None,
+    requirements: Optional[Sequence[str]] = None,
+) -> str:
+    """One unconfigured explanation naming the settings the engine reported.
+
+    The default wording speaks about the model key, the one setting an engine
+    without any configuration needs first; any other setting the engine reports
+    as missing is named instead. The engine's own explanation follows as the
+    engine wrote it.
+    """
+    names = [str(name).strip() for name in (missing or ()) if str(name).strip()]
+    if not names:
+        names = [config.MODEL_KEY]
+    if names == [config.MODEL_KEY]:
+        text = _message(default_key, lang) % config.MODEL_KEY
+    else:
+        listed = ", ".join(names)
+        example = "/config set %s" % names[0]
+        text = _message(template_key, lang) % (listed, listed, example)
+    extra = "\n".join(
+        str(item).strip() for item in (requirements or ()) if str(item).strip()
+    )
+    if extra:
+        text = "%s\n%s" % (text, extra)
+    return text
 
 
-def unconfigured_free_text_text(lang: str) -> str:
+def unconfigured_notice_text(
+    lang: str,
+    missing: Optional[Sequence[str]] = None,
+    requirements: Optional[Sequence[str]] = None,
+) -> str:
+    """What the session states when the engine reports it is not configured."""
+    return _unconfigured_text(
+        "unconfigured_notice_missing",
+        "unconfigured_notice",
+        lang,
+        missing,
+        requirements,
+    )
+
+
+def unconfigured_free_text_text(
+    lang: str,
+    missing: Optional[Sequence[str]] = None,
+    requirements: Optional[Sequence[str]] = None,
+) -> str:
     """Why a free-text message was not sent while the engine is unconfigured."""
-    return _message("unconfigured_free_text", lang) % config.MODEL_KEY
+    return _unconfigured_text(
+        "unconfigured_free_text_missing",
+        "unconfigured_free_text",
+        lang,
+        missing,
+        requirements,
+    )
 
 
-def unconfigured_command_text(lang: str) -> str:
+def unconfigured_command_text(
+    lang: str,
+    missing: Optional[Sequence[str]] = None,
+    requirements: Optional[Sequence[str]] = None,
+) -> str:
     """Why a command is unavailable while the engine is unconfigured."""
-    return _message("unconfigured_command", lang) % config.MODEL_KEY
+    return _unconfigured_text(
+        "unconfigured_command_missing",
+        "unconfigured_command",
+        lang,
+        missing,
+        requirements,
+    )
 
 
 def help_lines(lang: str) -> List[str]:
@@ -5336,9 +5479,13 @@ class InteractiveSession:
         # it reported none that can be read. The startup identity states this
         # value and never a default or a remembered one.
         self.engine_version: Optional[str] = None
-        # Whether the running engine reports a model key: ``None`` until the
-        # engine reports its settings, ``False`` for an unconfigured engine.
+        # Whether the running engine reports itself configured: ``None`` until
+        # the engine reports its state, ``False`` for an unconfigured engine.
         self.configured: Optional[bool] = None
+        # The settings the engine reported as missing or unusable and its own
+        # explanation of what it still requires, shown as the engine sent them.
+        self.configuration_missing: Tuple[str, ...] = ()
+        self.configuration_requirements: Tuple[str, ...] = ()
         # The notices stating the unconfigured state shown in this session, so
         # the state leaving removes what the session itself stated.
         self.state_notice_items: List[Item] = []
@@ -9835,7 +9982,11 @@ class InteractiveSession:
 
     def show_unconfigured_state(self) -> None:
         """State that the engine is not configured, in the session's language."""
-        text = unconfigured_notice_text(self.lang)
+        text = unconfigured_notice_text(
+            self.lang,
+            self.configuration_missing,
+            self.configuration_requirements,
+        )
         if self.unconfigured_active:
             changed = False
             for item in self.state_notice_items:
@@ -9863,48 +10014,38 @@ class InteractiveSession:
         self.unconfigured_active = False
         self.composition.journal_touch()
 
-    def set_configuration_state(self, state: bool) -> None:
+    def set_configuration_state(self, state: config.ConfigurationState) -> None:
         """Keep the state the running engine reported for itself."""
-        self.configured = state
-        if state:
+        self.configured = state.configured
+        self.configuration_missing = tuple(state.missing)
+        self.configuration_requirements = tuple(state.requirements)
+        if state.configured:
             self.hide_unconfigured_state()
         else:
             self.show_unconfigured_state()
 
-    def observe_configuration(self, payload: Any) -> None:
-        """Apply the configuration state a settings listing reports."""
-        state = config.configuration_state(payload)
-        if state is not None:
-            self.set_configuration_state(state)
-
-    def observe_configuration_result(self, payload: Any) -> None:
-        """Apply the configuration state a settings outcome reports."""
-        state = config.configuration_state_from_setting(payload)
-        if state is not None:
-            self.set_configuration_state(state)
-
     def refresh_configuration(self, quiet: bool = False) -> Optional[bool]:
         """Read the configuration state from the running engine's own report.
 
-        The engine's configuration report decides whether it is configured; an
-        engine that answers no such report is read through its settings
-        listing, where its own report of the model key answers the same
-        question. A failure leaves the state unknown and is never read as an
-        unconfigured engine.
+        The engine's own report decides whether it is configured, which
+        settings it still needs and its explanation for them; an engine that
+        answers no such report is read through its settings listing, where its
+        own report of the model key answers the same question. A failure leaves
+        the state unknown and is never read as an unconfigured engine.
         """
         if self.stopped or not self.engine_ready:
             return None
-        state: Optional[bool] = None
+        state: Optional[config.ConfigurationState] = None
         failure: Optional[EngineError] = None
         try:
-            state = config.configuration_state(
+            state = config.configuration_report(
                 self.daemon_read(*config.state_request())
             )
         except EngineError as exc:
             failure = exc
         if state is None:
             try:
-                state = config.configuration_state(
+                state = config.configuration_report_from_listing(
                     self.daemon_read(*config.request("list"))
                 )
                 failure = None
@@ -9913,19 +10054,23 @@ class InteractiveSession:
         if state is None:
             if failure is not None:
                 self.configured = None
+                self.configuration_missing = ()
+                self.configuration_requirements = ()
                 self.hide_unconfigured_state()
                 if not quiet:
                     self.show_failure(failure)
             return None
         self.set_configuration_state(state)
-        return state
+        return state.configured
 
     def unconfigured_explanation(self, intent: Dict[str, Any]) -> str:
         """Why one input is not carried out while the engine is unconfigured."""
+        missing = self.configuration_missing
+        requirements = self.configuration_requirements
         text = str(intent.get("text") or "")
         if intent.get("kind") == "command" or text.lstrip().startswith(slash.SLASH):
-            return unconfigured_command_text(self.lang)
-        return unconfigured_free_text_text(self.lang)
+            return unconfigured_command_text(self.lang, missing, requirements)
+        return unconfigured_free_text_text(self.lang, missing, requirements)
 
     def explain_unconfigured(
         self, intent: Dict[str, Any], owner_block: Optional[Block]
@@ -9987,21 +10132,21 @@ class InteractiveSession:
             return False
         if self.stopped or not self.confirm_engine():
             return False
+        # What the running engine reports for itself is read here as well, so a
+        # change made elsewhere is noticed by the next configuration command.
+        self.refresh_configuration(quiet=True)
         try:
             if action == "panel":
                 payload = self.daemon_read(*config.request("list"))
-                self.observe_configuration(payload)
                 self.open_config_panel(payload)
                 return True
             if action == "list":
                 payload = self.daemon_read(*config.request("list"))
-                self.observe_configuration(payload)
                 self.config_answer(config.list_lines(payload, labels))
                 return True
             if action == "get":
                 key = str(command.get("key") or "")
                 payload = self.daemon_read(*config.request("get", key=key))
-                self.observe_configuration_result(payload)
                 lines = config.outcome_lines(payload, labels)
                 if not lines:
                     lines = [labels["config_empty"]]
@@ -10012,7 +10157,7 @@ class InteractiveSession:
             if action == "unset":
                 key = str(command.get("key") or "")
                 payload = self.daemon_read(*config.request("unset", key=key))
-                self.observe_configuration_result(payload)
+                self.refresh_configuration(quiet=True)
                 self.config_answer(config.outcome_lines(payload, labels))
                 return True
         except EngineError as exc:
@@ -10081,7 +10226,7 @@ class InteractiveSession:
                         [config.refusal_text(exc, _message("config_hint_list", lang))]
                     )
                     return False
-            self.observe_configuration_result(result)
+            self.refresh_configuration(quiet=True)
             lines = config.outcome_lines(result, labels)
             if secret_value:
                 lines = [config.scrub_text(line, secret_value) for line in lines]
@@ -10155,7 +10300,6 @@ class InteractiveSession:
                 )
                 self.paint()
             return
-        self.observe_configuration(payload)
         self.open_config_panel(payload, focus=focus, message=message, index=index)
 
     def config_panel_set(
@@ -10177,7 +10321,7 @@ class InteractiveSession:
                 message = config.scrub_text(message, value)
             self.reload_config_panel(key, message, index)
             return
-        self.observe_configuration_result(payload)
+        self.refresh_configuration(quiet=True)
         lines = config.outcome_lines(payload, labels)
         if secret:
             lines = [config.scrub_text(line, value) for line in lines]
@@ -10194,7 +10338,7 @@ class InteractiveSession:
             message = config.refusal_text(exc, _message("config_hint_list", lang))
             self.reload_config_panel(key, message, index)
             return
-        self.observe_configuration_result(payload)
+        self.refresh_configuration(quiet=True)
         lines = config.outcome_lines(payload, labels)
         self.reload_config_panel(key, "\n".join(lines), index)
 

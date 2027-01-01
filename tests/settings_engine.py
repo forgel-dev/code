@@ -14,9 +14,14 @@ from typing import Any, Callable, Dict, List, Mapping, Optional
 
 MASK = "********"
 
-# The canonical setting whose presence makes the engine configured: a model
-# key, as the engine's own catalog declares it.
+# The canonical setting of the model key, as the engine's own catalog declares
+# it.
 MODEL_KEY = "model.api_key"
+
+# The catalog settings the engine needs to run its model: its key, its endpoint
+# and the model name. A missing or empty effective value for any of them leaves
+# the engine unconfigured, and the state report names which.
+REQUIRED_SETTINGS = (MODEL_KEY, "models.base_url", "models.default")
 
 DEFAULT_CATALOG: List[Dict[str, Any]] = [
     {
@@ -147,20 +152,50 @@ class SettingsState:
     def listing(self) -> List[Dict[str, Any]]:
         return [self.report(entry["key"]) for entry in self.catalog]
 
+    def usable(self, key: str) -> bool:
+        """Whether the setting has an effective value the engine can use."""
+        if key not in self.by_key:
+            return False
+        report = self.report(key)
+        if not report["present"]:
+            return False
+        if self.by_key[key].get("secret"):
+            return True
+        value = report.get("value")
+        return isinstance(value, str) and bool(value.strip())
+
+    def missing_settings(self) -> List[str]:
+        """The required settings whose effective value is absent or empty."""
+        return [
+            entry["key"]
+            for entry in self.catalog
+            if entry["key"] in REQUIRED_SETTINGS and not self.usable(entry["key"])
+        ]
+
     def configured(self) -> bool:
-        """Whether the model key is present, as the engine's state report says."""
-        return bool(self.report(MODEL_KEY)["present"]) if MODEL_KEY in self.by_key else False
+        """Whether the engine has every setting it needs to run its model."""
+        return not self.missing_settings()
+
+    def requirement_text(self, key: str) -> str:
+        """The engine's own explanation of one setting it still requires."""
+        entry = self.by_key.get(key) or {}
+        description = str(entry.get("description") or key).strip()
+        return "the engine needs %s: %s (set it with /config set %s)" % (
+            key,
+            description,
+            key,
+        )
 
     def state_report(self) -> Dict[str, Any]:
         """The engine's own configuration state report."""
-        configured = self.configured()
+        missing = self.missing_settings()
         return {
             "ok": True,
             "kind": "settings_state",
             "project": None,
-            "configured": configured,
-            "missing": [] if configured else [MODEL_KEY],
-            "requirements": [],
+            "configured": not missing,
+            "missing": missing,
+            "requirements": [self.requirement_text(key) for key in missing],
         }
 
     # -- refusals -------------------------------------------------------

@@ -138,6 +138,62 @@ class WordingTest(unittest.TestCase):
                 if lang != "en":
                     self.assertNotEqual(notice, english)
 
+    def test_the_report_keeps_the_missing_settings_and_engine_explanation(
+        self,
+    ) -> None:
+        report = config.configuration_report(
+            {
+                "ok": True,
+                "configured": False,
+                "missing": ["models.base_url"],
+                "requirements": ["the engine requires an endpoint address"],
+                "text": "complete the engine configuration",
+            }
+        )
+        self.assertIsNotNone(report)
+        self.assertFalse(report.configured)
+        self.assertEqual(report.missing, ("models.base_url",))
+        self.assertIn("the engine requires an endpoint address", report.requirements)
+        self.assertIn("complete the engine configuration", report.requirements)
+
+        structured = config.configuration_report(
+            {
+                "configured": False,
+                "missing": [],
+                "requirements": [
+                    {"key": "models.default", "text": "the model name is empty"}
+                ],
+            }
+        )
+        self.assertEqual(structured.missing, ("models.default",))
+        self.assertEqual(structured.requirements, ("the model name is empty",))
+
+        bare = config.configuration_report(
+            {"configured": False, "missing": [], "requirements": []}
+        )
+        self.assertEqual(bare.missing, (config.MODEL_KEY,))
+        self.assertEqual(bare.requirements, ())
+
+    def test_the_wording_names_any_setting_the_engine_reports_missing(self) -> None:
+        missing = ["models.base_url"]
+        requirements = ["the engine needs models.base_url"]
+        for lang in ("en", "ru", "fr", "es"):
+            with self.subTest(lang=lang):
+                notice = interactive.unconfigured_notice_text(lang, missing, requirements)
+                free = interactive.unconfigured_free_text_text(
+                    lang, missing, requirements
+                )
+                command = interactive.unconfigured_command_text(
+                    lang, missing, requirements
+                )
+                for text in (notice, free, command):
+                    self.assertIn("models.base_url", text)
+                    self.assertIn("/config", text)
+                    self.assertIn("the engine needs models.base_url", text)
+                    self.assertNotIn("model.api_key", text)
+                self.assertIn("/help", notice)
+                self.assertIn("/exit", notice)
+
     def test_the_engine_configuration_state_comes_from_its_report(self) -> None:
         state = SettingsState()
         self.assertIs(config.configuration_state({"ok": True}), None)
@@ -705,6 +761,107 @@ class UnconfiguredInteractionTest(SessionCase):
         self.assertNotIn("the engine is not configured", shown)
         self.assertNotIn("was not sent to the model", shown)
         self.assertNotIn("say", self.operations())
+
+
+class ReportedMissingSettingTest(SessionCase):
+    """A key present with a missing or unusable endpoint or model name."""
+
+    def test_an_unusable_endpoint_is_shown_as_the_engine_reported_it(self) -> None:
+        self.state.stored[config.MODEL_KEY] = "sk-present"
+        self.state.stored["models.base_url"] = ""
+        report = self.state.state_report()
+        self.assertFalse(report["configured"])
+        self.assertEqual(report["missing"], ["models.base_url"])
+        self.assertTrue(report["requirements"])
+
+        session = self.open()
+        session.refresh_configuration()
+        session.paint()
+        shown = self.drawn()
+        self.assertIn("models.base_url", shown)
+        self.assertIn(report["requirements"][0], self.notices())
+        self.assertNotIn("no model key is set", shown)
+        self.assertIn(
+            interactive.unconfigured_notice_text(
+                "en", report["missing"], report["requirements"]
+            ),
+            self.notices(),
+        )
+
+        self.send("please answer")
+        self.assertNotIn("say", self.operations())
+        self.assertIn(
+            interactive.unconfigured_free_text_text(
+                "en", report["missing"], report["requirements"]
+            ),
+            self.notices(),
+        )
+        self.send("/status")
+        self.assertNotIn("command", self.operations())
+        self.assertIn(
+            interactive.unconfigured_command_text(
+                "en", report["missing"], report["requirements"]
+            ),
+            self.notices(),
+        )
+        self.assertNotIn("no model key is set", self.notices())
+
+        # Correcting the reported setting through /config ends the state.
+        self.send("/config set models.base_url https://right.example/v1")
+        self.assertNotIn(
+            interactive.unconfigured_notice_text("en"), self.notices()
+        )
+        self.assertFalse(session.unconfigured_active)
+        self.send("now it reaches the model")
+        self.assertEqual(len([op for op in self.operations() if op == "say"]), 1)
+        self.assertIn("the agent answered", self.drawn())
+
+    def test_an_unusable_model_name_keeps_its_report(self) -> None:
+        self.state.stored[config.MODEL_KEY] = "sk-present"
+        self.state.stored["models.default"] = "   "
+        report = self.state.state_report()
+        self.assertFalse(report["configured"])
+        self.assertEqual(report["missing"], ["models.default"])
+        session = self.open()
+        session.refresh_configuration()
+        session.paint()
+        self.assertIn("models.default", self.notices())
+        self.assertIn(report["requirements"][0], self.notices())
+        self.assertNotIn("no model key is set", self.drawn())
+        self.send("hello")
+        self.assertNotIn("say", self.operations())
+
+    def test_the_engine_report_decides_which_settings_are_named(self) -> None:
+        self.daemon.handler = response_handler(
+            {
+                "project-for": {"ok": True, "project": None},
+                "settings-state": {
+                    "ok": True,
+                    "configured": False,
+                    "missing": ["models.base_url", "models.default"],
+                    "requirements": [
+                        "the engine needs a model endpoint and a model name"
+                    ],
+                },
+                "settings-list": {"ok": True, "settings": []},
+            }
+        )
+        session = self.open()
+        session.refresh_configuration()
+        session.paint()
+        notices = self.notices()
+        self.assertIn("models.base_url", notices)
+        self.assertIn("models.default", notices)
+        self.assertIn("the engine needs a model endpoint and a model name", notices)
+        self.assertNotIn("model.api_key", notices)
+        self.assertIn(
+            interactive.unconfigured_notice_text(
+                "en",
+                ["models.base_url", "models.default"],
+                ["the engine needs a model endpoint and a model name"],
+            ),
+            notices,
+        )
 
 
 class BrokenPairTest(SessionCase):

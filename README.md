@@ -704,15 +704,17 @@ same against a same-machine engine and against a remote one, and works against
 an engine that has no model key yet, because that is how such an engine is
 configured.
 
-When the running engine reports that it is not configured — no model key is set
-— the session opens with a clear unconfigured state. It states that the engine
-is not configured, names the model key as the one value that must be set, says
-that the model endpoint and model name have defaults or stored values and that
-every other setting is optional, and names the commands to use: `/config`,
-`/help` and `/exit`. The configuration state comes only from what the running
-engine reports for itself, never from a configuration file or the client's own
-process environment; an unreachable, refused or failing engine is reported
-with its own failure explanation and never as an unconfigured engine.
+When the running engine reports that it is not configured, the session opens
+with a clear unconfigured state. It states that the engine is not configured,
+names the setting or settings the engine reports as missing or unusable
+together with the engine's own explanation of what it still requires, and names
+the commands to use: `/config`, `/help` and `/exit`. A model key is the setting
+an engine without any configuration needs first: the model endpoint and model
+name have defaults or stored values, and every other setting is optional. The
+configuration state comes only from what the running engine reports for itself,
+never from a configuration file or the client's own process environment; an
+unreachable, refused or failing engine is reported with its own failure
+explanation and never as an unconfigured engine.
 
 On an unconfigured engine only `/config`, `/help` and `/exit` are carried out:
 configuration opens its settings surface, help lists the commands and exit ends
@@ -720,22 +722,23 @@ the session. Any other command is not carried out and no request for it is sent
 to the engine; the session explains that the command is unavailable until the
 engine is configured and names `/config`. Free text that is not a session-ending
 word is not sent to the model either: the session explains that the message was
-not sent because the engine is not configured and says to set a model key with
-`/config` (for example `/config set model.api_key`). Such a message is
-discarded and is never delivered to the model later, even after the engine
-becomes configured. The session stays open and usable after the unconfigured
-state and after any explanation, and session-ending words and the end of input
-still end the session without asking the engine anything.
+not sent because the engine is not configured, names the setting or settings
+the engine reports as missing or unusable with the engine's own explanation,
+and says to set them with `/config` (for example `/config set model.api_key`).
+Such a message is discarded and is never delivered to the model later, even
+after the engine becomes configured. The session stays open and usable after
+the unconfigured state and after any explanation, and session-ending words and
+the end of input still end the session without asking the engine anything.
 
 As soon as a valid model key is set through `/config`, or the running engine
-reports one for any other reason, the unconfigured state ends in the same
-session without a restart: the unconfigured notice stops being shown, the whole
-command surface works again and messages reach the model and are answered. If
-the engine reports that it is not configured again, the unconfigured state and
-its restrictions return. The same behaviour applies to a same-machine engine
-and to a remote one. The client's own wording follows the session's language,
-while the engine's own explanation is shown in the engine's own words, and no
-secret value is ever displayed.
+reports itself configured for any other reason, the unconfigured state ends in
+the same session without a restart: the unconfigured notice stops being shown,
+the whole command surface works again and messages reach the model and are
+answered. If the engine reports that it is not configured again, the
+unconfigured state and its restrictions return. The same behaviour applies to a
+same-machine engine and to a remote one. The client's own wording follows the
+session's language, while the engine's own explanation is shown in the
+engine's own words, and no secret value is ever displayed.
 
 When a model call fails because the model key and endpoint pair does not work —
 the key is present and the endpoint is missing where it is required, or either

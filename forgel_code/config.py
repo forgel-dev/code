@@ -16,6 +16,7 @@ the value that was supplied.
 from __future__ import annotations
 
 import sys
+from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence, Tuple, TextIO
 
 # The mask a secret setting is shown with wherever settings are displayed. The
@@ -211,33 +212,158 @@ def model_key_present(setting: Any) -> bool:
     return bool(setting.get("stored"))
 
 
-def configuration_state(payload: Any) -> Optional[bool]:
-    """Whether the engine reports itself configured, as the engine reported it.
+@dataclass(frozen=True)
+class ConfigurationState:
+    """The configuration state the running engine reported for itself.
 
-    The engine's own configuration report decides through its ``configured``
-    flag. A settings listing answers the same question through the engine's
-    report of the model key, so an engine whose listing already carries that
-    report needs no separate one. ``None`` means the answer carries neither.
+    ``missing`` holds the canonical setting names the engine reports as still
+    needed, and ``requirements`` holds the engine's own explanation of what it
+    requires, shown as the engine wrote it.
+    """
+
+    configured: bool
+    missing: Tuple[str, ...] = ()
+    requirements: Tuple[str, ...] = ()
+
+
+def _setting_name(entry: Any) -> str:
+    if isinstance(entry, str):
+        return entry.strip()
+    if isinstance(entry, dict):
+        for field in ("key", "setting", "name"):
+            value = entry.get(field)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    return ""
+
+
+def _explanation_text(entry: Any) -> str:
+    if isinstance(entry, str):
+        return entry.strip()
+    if isinstance(entry, dict):
+        for field in (
+            "text",
+            "message",
+            "explanation",
+            "description",
+            "requirement",
+            "detail",
+            "hint",
+            "problem",
+        ):
+            value = entry.get(field)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    return ""
+
+
+def configuration_report(payload: Any) -> Optional[ConfigurationState]:
+    """The engine's own configuration report, when the answer carries one.
+
+    The report's ``missing`` names every setting the engine reports as still
+    needed and its ``requirements`` carry the engine's own explanation, both
+    kept for the session to show. A report that leaves them out still states
+    whether the engine is configured; an unconfigured answer that names no
+    setting falls back to the model key the engine needs first.
     """
     if not isinstance(payload, dict):
         return None
     configured = payload.get("configured")
-    if isinstance(configured, bool):
-        return configured
-    if not isinstance(payload.get("settings"), list):
+    if not isinstance(configured, bool):
+        return None
+    if configured:
+        return ConfigurationState(configured=True)
+    missing: List[str] = []
+    requirements: List[str] = []
+    entries = payload.get("missing")
+    if isinstance(entries, str):
+        entries = [entries]
+    if isinstance(entries, dict):
+        entries = [
+            {"key": name, "text": detail} for name, detail in entries.items()
+        ]
+    if isinstance(entries, list):
+        for entry in entries:
+            name = _setting_name(entry)
+            if name and name not in missing:
+                missing.append(name)
+            if isinstance(entry, dict):
+                text = _explanation_text(entry)
+                if text and text not in requirements:
+                    requirements.append(text)
+    entries = payload.get("requirements")
+    if isinstance(entries, str):
+        entries = [entries]
+    if isinstance(entries, dict):
+        entries = [
+            {"key": name, "text": text} for name, text in entries.items()
+        ]
+    if isinstance(entries, list):
+        for entry in entries:
+            if isinstance(entry, dict):
+                name = _setting_name(entry)
+                if name and name not in missing:
+                    missing.append(name)
+            text = _explanation_text(entry)
+            if text and text not in requirements:
+                requirements.append(text)
+    for field in ("text", "message", "explanation", "detail"):
+        text = payload.get(field)
+        if isinstance(text, str) and text.strip() and text.strip() not in requirements:
+            requirements.append(text.strip())
+    if not missing:
+        missing = [MODEL_KEY]
+    return ConfigurationState(
+        configured=False,
+        missing=tuple(missing),
+        requirements=tuple(requirements),
+    )
+
+
+def configuration_report_from_listing(payload: Any) -> Optional[ConfigurationState]:
+    """The configuration state read from a settings listing.
+
+    Used only when the engine answers no separate configuration report: the
+    listing reports the model key the engine needs first.
+    """
+    if not isinstance(payload, dict) or not isinstance(payload.get("settings"), list):
         return None
     for entry in settings_of(payload):
         if str(entry.get("key") or "") == MODEL_KEY:
-            return model_key_present(entry)
-    return False
+            if model_key_present(entry):
+                return ConfigurationState(configured=True)
+            return ConfigurationState(configured=False, missing=(MODEL_KEY,))
+    return ConfigurationState(configured=False, missing=(MODEL_KEY,))
+
+
+def configuration_report_from_setting(payload: Any) -> Optional[ConfigurationState]:
+    """The configuration state read from one setting outcome, if it is the key."""
+    setting = one_setting(payload)
+    if setting is None or str(setting.get("key") or "") != MODEL_KEY:
+        return None
+    if model_key_present(setting):
+        return ConfigurationState(configured=True)
+    return ConfigurationState(configured=False, missing=(MODEL_KEY,))
+
+
+def configuration_state(payload: Any) -> Optional[bool]:
+    """Whether the engine reports itself configured, as the engine reported it.
+
+    The engine's own configuration report decides through its ``configured``
+    flag; a settings listing answers the same question through the engine's
+    report of the model key when no separate report is present. ``None`` means
+    the answer carries neither.
+    """
+    report = configuration_report(payload)
+    if report is None:
+        report = configuration_report_from_listing(payload)
+    return None if report is None else report.configured
 
 
 def configuration_state_from_setting(payload: Any) -> Optional[bool]:
     """Whether one setting outcome reports the model key present, if it is it."""
-    setting = one_setting(payload)
-    if setting is None or str(setting.get("key") or "") != MODEL_KEY:
-        return None
-    return model_key_present(setting)
+    report = configuration_report_from_setting(payload)
+    return None if report is None else report.configured
 
 
 def group_title(scope: str, labels: Dict[str, str]) -> str:

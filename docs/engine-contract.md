@@ -221,9 +221,11 @@ takes the optional `project` and `session` parameters; `settings-get`,
 - `settings-list` answers with `project` and `settings`, the engine's catalog
   entries with their effective values. Reading changes nothing.
 - `settings-state` answers with `project`, `configured` (whether the engine has
-  the settings it needs to run, which means the model key is present), `missing`
-  (the canonical setting names still needed) and `requirements` (what the
-  engine requires). Reading changes nothing.
+  every setting it needs to run), `missing` (the canonical names of the
+  settings that are missing or unusable) and `requirements` (the engine's own
+  explanation of what it still requires). The client presents the reported
+  missing settings and the engine's explanation as the engine reported them.
+  Reading changes nothing.
 - `settings-get` answers with `project` and `setting`, reported as the listing
   reports that setting.
 - `settings-set` stores a value and answers with `changed`, `removed`,
