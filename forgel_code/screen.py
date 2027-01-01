@@ -3344,6 +3344,12 @@ ERASE_BELOW = "\x1b[J"
 ERASE_ROW = "\x1b[K"
 NEXT_ROW = "\r\n"
 HOME_AND_CLEAR = "\x1b[H\x1b[2J"
+# Positioning a row, and moving whole rows without writing them: the live part
+# keeps its rows on the screen while the journal above it grows and the
+# terminal's own scrollback keeps what scrolls away.
+CURSOR_POS = "\x1b[%d;%dH"
+INSERT_LINES = "\x1b[%dL"
+DELETE_LINES = "\x1b[%dM"
 
 # The styling a written piece carries, which takes no cells of its own.
 STYLE = re.compile(r"\x1b\[[0-9;]*m")
@@ -3360,17 +3366,16 @@ class ScreenPainter:
     Everything the session has to say — the turns of the conversation, the
     agent's answers as they arrive and the state of the work — is written once,
     in the order it happened, so the terminal's own scrollback keeps it, its own
-    pointer selects it and its own clipboard copies it. The only parts drawn
-    again in place are the working-state section, the question waiting for the
-    owner, the framed input window under them and the two-row block directly
-    below it, and they are drawn again only when what they hold changed: an idle
-    session, a scrolled or selected screen and a window that kept its size write
-    nothing at all. A change that stays inside the working-state section or the
-    block is drawn in those rows, with nothing above or between them written, so
-    a selection outside them and the text being typed are untouched.
-    A window that changed size lays the whole of them out again for the size it
-    now has, from their first row down to the bottom of the screen, so no row of
-    the previous layout stays on the screen.
+    pointer selects it and its own clipboard copies it. The live part — the
+    working-state section, the question waiting for the owner, the framed input
+    window under them and the two-row block directly below it — stands at the
+    bottom of the window and only the rows whose content changed are written:
+    an idle session, a scrolled or selected screen and a window that kept its
+    size write nothing at all. While the journal above it grows the live part is
+    moved back to the rows it occupies without being written or erased, so a
+    selection over its rows stays on the same text.
+    A window that changed size lays the live part out again for the size it now
+    has, clearing its previous layout so no row of it stays on the screen.
     """
 
     def __init__(
@@ -3406,16 +3411,12 @@ class ScreenPainter:
         # The size the live part was laid out for, so a window that changed
         # size is laid out again instead of being left as it was.
         self.size: Optional[Tuple[int, int]] = None
-        # The blank rows the opening screen leaves under the live part, so the
-        # state that lands as the session opens fills them without scrolling
-        # the identity off the top of the screen.
-        self.startup_tail = 0
-        # How many journal rows were written and how tall the live part stands,
-        # so once the content fills the window the live part stays anchored at
-        # its bottom instead of leaving blank rows under it when it gets
-        # shorter.
+        # How many journal rows are on the screen above the live part, and the
+        # screen row the live part starts on. The live part is anchored at the
+        # bottom of the window, so the journal fills the rows above it and its
+        # own rows never move while the journal grows.
         self.journal_rows = 0
-        self.live_rows = 0
+        self.top = 0
 
     def _collect(self, text: str) -> None:
         self._staged.append(text)
@@ -3530,20 +3531,13 @@ class ScreenPainter:
         self.journal.dialog_shown = dialog
         self.journal.titled = False
         # The identity opens the visible screen and the newer entries follow it.
-        # The rows the bound does not fill stay blank under the live part, so
-        # the state the session reads as it opens lands there without scrolling
-        # the identity off the screen and no older entry shows on it. The older
-        # part is pushed into the terminal's own scrollback before the visible
-        # screen is cleared and returned to its top, so it stays reachable while
-        # the screen opens with the identity as its first row.
-        self.startup_tail = max(
-            0,
-            height
-            - len(self.identity)
-            - used
-            - follow
-            - len(region),
-        )
+        # The rows the bound does not fill stay blank between them and the live
+        # part, which stands at the bottom of the window, so the state the
+        # session reads as it opens lands there without scrolling the identity
+        # off the screen and no older entry shows on it. The older part is
+        # pushed into the terminal's own scrollback before the visible screen is
+        # cleared and returned to its top, so it stays reachable while the
+        # screen opens with the identity as its first row.
         posted = ""
         if older:
             posted = (
@@ -3684,40 +3678,6 @@ class ScreenPainter:
         )
         return region, place, last
 
-    def _anchored_region(
-        self,
-        region: List[str],
-        place: Tuple[int, int],
-        last: int,
-        resized: bool,
-        height: int,
-        pending_rows: int,
-    ) -> Tuple[List[str], Tuple[int, int], int]:
-        """Keep the live part's bottom at the window's bottom once it is full.
-
-        A live part that gets shorter while the content already fills the
-        window would otherwise leave blank rows under it, so the input window
-        would no longer stand at the bottom and a scrolled view would show it
-        before the view reached the live part. The rows it gives up stay above
-        it, where the next journal rows take their place, so the bottom stays
-        where it was.
-        """
-        self.journal_rows += max(0, pending_rows)
-        if resized:
-            self.live_rows = len(region)
-            return region, place, last
-        if self.journal_rows + len(region) >= height:
-            # New journal rows take the rows the live part gave up, so the
-            # reserved rows above it shrink as those rows fill them.
-            target = max(len(region), self.live_rows - max(0, pending_rows))
-            pad = target - len(region)
-            if pad:
-                region = [""] * pad + list(region)
-                place = (place[0] + pad, place[1])
-                last += pad
-        self.live_rows = len(region)
-        return region, place, last
-
     def _paint_echo(
         self,
         composition: "Composition",
@@ -3732,19 +3692,11 @@ class ScreenPainter:
         with self.paint_lock:
             if input_state is not None:
                 text, prompt, caret = input_state()
-            region, place, last = self._build_region(
+            region, place, _last = self._build_region(
                 composition, width, height, text, prompt, caret
-            )
-            region, place, last = self._anchored_region(
-                region, place, last, self.size != (width, height), height, 0
             )
             if region == self.region and place == self.caret:
                 return
-            if 0 <= place[0] < len(region):
-                span = self.changed_work_rows(region, last)
-                if span is not None:
-                    self.redraw_work(span, region, place)
-                    return
             self.draw("", "", region, place, False)
 
     def _paint_full(
@@ -3788,17 +3740,13 @@ class ScreenPainter:
                 self.journal.paint(composition, height)
                 self.journal_revision = revision
             pending = preface + "".join(staged)
-            pending_rows = pending.count("\n")
             with self.paint_lock:
                 if input_state is not None:
                     text, prompt, caret = input_state()
                 resized = self.size != (width, height)
                 self.size = (width, height)
-                region, place, last = self._build_region(
+                region, place, _last = self._build_region(
                     composition, width, height, text, prompt, caret
-                )
-                region, place, last = self._anchored_region(
-                    region, place, last, resized, height, pending_rows
                 )
                 if not self.started:
                     self.started = True
@@ -3812,100 +3760,13 @@ class ScreenPainter:
                     # part holds what it held: the screen stays as it is, with
                     # a selection on it untouched.
                     return
-                if (
-                    not pending
-                    and not resized
-                    and 0 <= place[0] < len(region)
-                ):
-                    # Only the work area says something else: it is drawn again
-                    # in its own rows, so no row outside it is written at all.
-                    span = self.changed_work_rows(region, last)
-                    if span is not None:
-                        self.redraw_work(span, region, place)
-                        return
-                tail = self.startup_tail
-                self.startup_tail = 0
                 self.draw(
                     open_row if pending else "",
                     pending,
                     region,
                     place,
                     resized,
-                    tail,
                 )
-
-    def changed_work_rows(
-        self, region: List[str], last: int
-    ) -> Optional[List[Tuple[int, int]]]:
-        """The row spans the work area and the block changed, or ``None``.
-
-        The work area is the rows before ``last`` and the block is the rows the
-        live part keeps under the input window. Either can be drawn again by
-        itself when the live part keeps its rows and only rows of those parts
-        differ: they then change in place while every row outside them — the
-        dialogue, the window with the text being typed and the caret in it —
-        stays untouched.
-        """
-        if not self.region or len(region) != len(self.region):
-            return None
-        if not (0 <= self.caret[0] < len(region)):
-            return None
-        block_start = max(last, len(region) - BLOCK_ROWS)
-        changed = [
-            index
-            for index in range(len(region))
-            if region[index] != self.region[index]
-        ]
-        if not changed:
-            return None
-        spans: List[Tuple[int, int]] = []
-        for index in changed:
-            if not (index < last or index >= block_start):
-                return None
-            if spans and index == spans[-1][1]:
-                spans[-1] = (spans[-1][0], index + 1)
-            else:
-                spans.append((index, index + 1))
-        return spans
-
-    def redraw_work(
-        self,
-        spans: Sequence[Tuple[int, int]],
-        region: List[str],
-        caret: Tuple[int, int],
-    ) -> None:
-        """Draw the changed rows of the work area and the block where they stand.
-
-        The cursor goes to each row that changed, the row is written and cleared
-        to its end, and the cursor is put back where the owner is typing. No
-        other row is written, nothing is erased below them and the screen does
-        not scroll, so text outside those rows — and a selection made over it —
-        stays as it was, while a copy of those rows is what stands there now.
-        """
-        out: List[str] = []
-        row = self.caret[0]
-        for start, end in spans:
-            for index in range(start, end):
-                if index < row:
-                    out.append(UP_ROW % (row - index))
-                elif index > row:
-                    out.append(DOWN_ROW % (index - row))
-                out.append(START_OF_ROW)
-                out.append(region[index])
-                # The row may be shorter than the one it replaces: its old end
-                # is cleared with it rather than left beside the new text.
-                out.append(ERASE_ROW)
-                row = index
-        if row > caret[0]:
-            out.append(UP_ROW % (row - caret[0]))
-        elif row < caret[0]:
-            out.append(DOWN_ROW % (caret[0] - row))
-        out.append(START_OF_ROW)
-        if caret[1] > 0:
-            out.append(FORWARD % caret[1])
-        self.region = list(region)
-        self.caret = caret
-        self.write("".join(out))
 
     def draw(
         self,
@@ -3914,100 +3775,257 @@ class ScreenPainter:
         region: List[str],
         caret: Tuple[int, int],
         resized: bool = False,
-        tail: int = 0,
     ) -> None:
-        """Write what is new above, then draw the live part under it.
+        """Write only the rows that changed, leaving every other row as it is.
 
-        What the journal grew is written where the session stopped writing, and
-        only the rows of the section and the framed input window are written
-        again, from the row the first of them starts on. Every row the session
-        has finished keeps its content, so a selection made over it stays while
-        the pointer moves and after it is released, and the terminal's own copy
-        of the text is never destroyed. A window that changed size is laid out
-        again in full: the whole live part is drawn from its own first row and
-        everything below it is cleared, so no row of the previous layout stays
-        on the screen.
+        The live part stays anchored at the bottom of the window and the
+        journal grows in the rows above it. New journal rows are written into
+        those rows; once they are full the screen scrolls up and the live part
+        is moved back to the rows it occupied without being written or erased,
+        so a selection over its rows stays on the same text. Inside the live
+        part only the rows whose content changed are written, each one cleared
+        to its own end, and a caret that moved without changing a row only
+        moves the terminal's cursor. A window that changed size lays the live
+        part out again for its new size.
         """
-        out: List[str] = []
-        if pending:
-            if not self.region:
-                # The first drawing of the session starts where the cursor is.
-                out.append(START_OF_ROW)
-                out.append(pending.replace("\n", NEXT_ROW))
-                if not pending.endswith("\n"):
-                    out.append(NEXT_ROW)
-            elif open_row:
-                # The row the journal is still growing takes what continues it.
-                out.append(UP_ROW % (self.caret[0] + 1))
-                out.append(START_OF_ROW)
-                width = visible_width(open_row)
-                if width < self.journal.width:
-                    if width:
-                        out.append(FORWARD % width)
-                    head, end, rest = pending.partition("\n")
-                else:
-                    # The row filled its line: what continues it starts below.
-                    head, end, rest = "", "\n", pending
-                out.append(head)
-                if end:
-                    # The row ends here; everything below is written afresh.
-                    out.append(NEXT_ROW + START_OF_ROW + ERASE_BELOW)
-                    out.append(rest.replace("\n", NEXT_ROW))
-                if not pending.endswith("\n"):
-                    # The input line never starts on the row the journal is on.
-                    out.append(NEXT_ROW)
-                out.append(START_OF_ROW + ERASE_BELOW)
-            else:
-                # The journal is written where the input line stood.
-                if self.caret[0]:
-                    out.append(UP_ROW % self.caret[0])
-                out.append(START_OF_ROW + ERASE_BELOW)
-                # A line break in the journal returns to the start of the next
-                # row, which a terminal in raw mode does not do for a newline.
-                out.append(pending.replace("\n", NEXT_ROW))
-                if not pending.endswith("\n"):
-                    out.append(NEXT_ROW)
-                out.append(START_OF_ROW + ERASE_BELOW)
-            start = 0
+        if self.size is None:
+            height = len(region)
+            width = self.journal.width
         else:
-            # Only the input line changed: keep the rows of it that did not.
-            start = 0
-            if self.region and resized:
-                # The window changed size: every row of the live part is drawn
-                # again from its own first row, so a row laid out for the old
-                # size is not kept beside the rows of the new one.
-                if self.caret[0]:
-                    out.append(UP_ROW % self.caret[0])
-            elif self.region:
-                while (
-                    start < len(self.region)
-                    and start < len(region)
-                    and self.region[start] == region[start]
-                ):
-                    start += 1
-                if start > self.caret[0]:
-                    # The caret sits above the rows that changed: draw them all
-                    # from the top of the input line instead.
-                    start = 0
-                up = self.caret[0] - start
-                if up > 0:
-                    out.append(UP_ROW % up)
-            out.append(START_OF_ROW + ERASE_BELOW)
-        for index in range(start, len(region)):
-            if index > start:
-                out.append(NEXT_ROW)
-            out.append(region[index])
-        if tail > 0:
-            # The reserved rows stay blank under the live part, so the state
-            # that lands as the session opens takes them without scrolling the
-            # identity off the top of the screen.
-            out.append(NEXT_ROW * tail)
-        back = len(region) - 1 - caret[0] + max(0, tail)
-        if back > 0:
-            out.append(UP_ROW % back)
-        out.append(START_OF_ROW)
-        if caret[1] > 0:
-            out.append(FORWARD % caret[1])
-        self.region = region
+            height = self.size[1]
+            width = self.journal.width
+        out: List[str] = []
+        if not self.region:
+            self._first_draw(out, open_row, pending, region, caret, width, height)
+        elif resized:
+            self._resize_draw(out, pending, open_row, region, caret, width, height)
+        else:
+            if pending:
+                self._journal_draw(out, open_row, pending, width, height, len(self.region))
+            self._region_update(out, region, caret, height)
+        new_top = max(0, height - len(region))
+        moved = caret != self.caret
+        if out or moved:
+            out.append(
+                CURSOR_POS
+                % (new_top + max(0, min(caret[0], len(region) - 1)) + 1, caret[1] + 1)
+            )
+            self.write("".join(out))
+        self.region = list(region)
         self.caret = caret
-        self.write("".join(out))
+        self.top = new_top
+
+    def _resize_draw(
+        self,
+        out: List[str],
+        pending: str,
+        open_row: str,
+        region: List[str],
+        caret: Tuple[int, int],
+        width: int,
+        height: int,
+    ) -> None:
+        """Lay the live part out again for the window's new size.
+
+        The journal rows already written above it are kept where the terminal
+        left them after the resize; the live part is cleared from its old top
+        and drawn whole at the bottom of the window in its new layout.
+        """
+        cursor_row = self.top + self.caret[0]
+        pops = max(0, cursor_row - (height - 1)) if height <= cursor_row else 0
+        old_actual = max(0, self.top - pops)
+        visible = max(0, self.journal_rows - pops)
+        new_top = max(0, height - len(region))
+        if pending:
+            _head, lines = self._journal_rows(pending, open_row)
+            for line in lines:
+                if visible >= new_top:
+                    self._scroll_up(out, 1, height)
+                    visible = max(0, visible - 1)
+                    old_actual = max(0, old_actual - 1)
+                if not self._blank(line):
+                    self._write_row(out, visible, line)
+                visible += 1
+        clear_start = max(0, min(new_top, old_actual))
+        out.append(CURSOR_POS % (clear_start + 1, 1))
+        out.append(ERASE_BELOW)
+        for index, content in enumerate(region):
+            if not self._blank(content):
+                self._write_row(out, new_top + index, content)
+        self.journal_rows = min(visible, new_top)
+
+    # -- rows -----------------------------------------------------------
+
+    @staticmethod
+    def _visible(row: str) -> str:
+        return STYLE.sub("", row)
+
+    @classmethod
+    def _blank(cls, row: str) -> bool:
+        return not cls._visible(row).strip()
+
+    def _write_row(self, out: List[str], row: int, content: str) -> None:
+        out.append(CURSOR_POS % (row + 1, 1))
+        if content:
+            out.append(content)
+        out.append(ERASE_ROW)
+
+    def _scroll_up(self, out: List[str], count: int, height: int) -> None:
+        if count <= 0:
+            return
+        out.append(CURSOR_POS % (max(1, height), 1))
+        out.append(START_OF_ROW + "\n" * count)
+
+    def _insert_lines(self, out: List[str], row: int, count: int) -> None:
+        if count <= 0:
+            return
+        out.append(CURSOR_POS % (row + 1, 1))
+        out.append(INSERT_LINES % count)
+
+    def _delete_lines(self, out: List[str], row: int, count: int) -> None:
+        if count <= 0:
+            return
+        out.append(CURSOR_POS % (row + 1, 1))
+        out.append(DELETE_LINES % count)
+
+    @staticmethod
+    def _journal_rows(pending: str, open_row: str) -> Tuple[str, List[str]]:
+        """The continuation of the open row and the new rows to append."""
+        if open_row:
+            head, end, rest = pending.partition("\n")
+            if not end:
+                return head, []
+            rows = rest.split("\n")
+            if rows and rows[-1] == "":
+                rows.pop()
+            return head, rows
+        rows = pending.split("\n")
+        if pending.endswith("\n"):
+            rows.pop()
+        return "", rows
+
+    def _first_draw(
+        self,
+        out: List[str],
+        open_row: str,
+        pending: str,
+        region: List[str],
+        caret: Tuple[int, int],
+        width: int,
+        height: int,
+    ) -> None:
+        text = pending
+        marker = text.rfind(HOME_AND_CLEAR)
+        if marker >= 0:
+            end = marker + len(HOME_AND_CLEAR)
+            out.append(START_OF_ROW + text[:end].replace("\n", NEXT_ROW))
+            text = text[end:]
+        if text:
+            _head, lines = self._journal_rows(text, "" if marker >= 0 else open_row)
+        else:
+            lines = []
+        top = max(0, height - len(region))
+        row = 0
+        for line in lines:
+            if row >= top:
+                # The journal already fills the rows above the live part: the
+                # oldest row goes to the terminal's scrollback.
+                self._scroll_up(out, 1, height)
+                row = max(0, top - 1)
+            if not self._blank(line):
+                self._write_row(out, row, line)
+            row += 1
+        self.journal_rows = min(row, top)
+        for index, content in enumerate(region):
+            if not self._blank(content):
+                self._write_row(out, top + index, content)
+
+    def _journal_draw(
+        self,
+        out: List[str],
+        open_row: str,
+        pending: str,
+        width: int,
+        height: int,
+        region_rows: int,
+    ) -> None:
+        """Write the journal rows that arrived, keeping the live rows intact."""
+        capacity = max(0, height - region_rows)
+        visible = min(self.journal_rows, capacity)
+        continuing = bool(open_row) and visible_width(open_row) < width
+        head, lines = self._journal_rows(pending, open_row if continuing else "")
+        if continuing and visible > 0 and head:
+            column = visible_width(open_row) + 1
+            out.append(CURSOR_POS % (visible, min(width, max(1, column))))
+            out.append(head)
+        for line in lines:
+            if visible >= capacity:
+                # The rows above the live part are full: scroll the screen up
+                # one row and move the live part back down to the rows it
+                # occupied, so none of its rows is written or erased.
+                self._scroll_up(out, 1, height)
+                self._insert_lines(out, max(0, capacity - 1), 1)
+                visible = max(0, capacity - 1)
+            if not self._blank(line):
+                self._write_row(out, visible, line)
+            visible += 1
+        self.journal_rows = visible
+
+    def _region_update(
+        self,
+        out: List[str],
+        region: List[str],
+        caret: Tuple[int, int],
+        height: int,
+    ) -> None:
+        old = self.region
+        if len(region) == len(old):
+            top = max(0, height - len(region))
+            for index, content in enumerate(region):
+                if index < len(old) and content != old[index]:
+                    self._write_row(out, top + index, content)
+            return
+        old_top = max(0, height - len(old))
+        new_top = max(0, height - len(region))
+        prefix = 0
+        while prefix < len(old) and prefix < len(region) and old[prefix] == region[prefix]:
+            prefix += 1
+        suffix = 0
+        while (
+            suffix < len(old) - prefix
+            and suffix < len(region) - prefix
+            and old[len(old) - 1 - suffix] == region[len(region) - 1 - suffix]
+        ):
+            suffix += 1
+        old_middle = old[prefix:len(old) - suffix]
+        new_middle = region[prefix:len(region) - suffix]
+        grown = len(region) - len(old)
+        if grown > 0:
+            overflow = max(0, self.journal_rows - new_top)
+            if overflow:
+                self._scroll_up(out, overflow, height)
+                self._insert_lines(out, max(0, old_top - overflow), overflow)
+                self.journal_rows -= overflow
+            self._delete_lines(out, new_top, grown)
+            self._insert_lines(out, new_top + prefix + len(old_middle), grown)
+            for offset, content in enumerate(new_middle):
+                previous = (
+                    old_middle[offset] if offset < len(old_middle) else ""
+                )
+                if content == previous:
+                    continue
+                if self._blank(content) and self._blank(previous):
+                    continue
+                self._write_row(out, new_top + prefix + offset, content)
+            return
+        removed = -grown
+        self._delete_lines(out, old_top + prefix, removed)
+        self._insert_lines(out, old_top, removed)
+        for offset, content in enumerate(new_middle):
+            index = removed + offset
+            previous = old_middle[index] if index < len(old_middle) else ""
+            if content == previous:
+                continue
+            if self._blank(content) and self._blank(previous):
+                continue
+            self._write_row(out, new_top + prefix + offset, content)

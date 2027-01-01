@@ -45,11 +45,19 @@ class Watched(Display):
     def __init__(self, columns: int = 40, lines: int = 16) -> None:
         super().__init__(columns, lines)
         self.erased: list = []
+        self.cleared: list = []
+        self.written: list = []
 
     def _control(self, parameters: str, final: str) -> None:
         if final == "J":
             self.erased.append(self.row)
+        elif final == "K":
+            self.cleared.append(self.row)
         super()._control(parameters, final)
+
+    def _put(self, character: str) -> None:
+        self.written.append(len(self.history) + self.row)
+        super()._put(character)
 
     # -- reading --------------------------------------------------------
 
@@ -195,11 +203,16 @@ class RedrawScopeTest(Painted):
         self.draw(display, painter, comp, 40, 16)
 
         top = display.input_top()
+        display.written.clear()
         erased = self.draw(display, painter, comp, 40, 16, "a", 1)
-        self.assertTrue(erased, "the typed character was never drawn")
+        self.assertTrue(display.written, "the typed character was never drawn")
+        self.assertTrue(
+            all(row >= top for row in display.written),
+            "a row above the input line was rewritten: %r" % (display.written,),
+        )
         self.assertTrue(
             all(row >= top for row in erased),
-            "a row above the input line was rewritten: %r" % (erased,),
+            "a row above the input line was erased: %r" % (erased,),
         )
         self.assertIn("forgel> a", "\n".join(display._rows()))
 
@@ -213,16 +226,18 @@ class RedrawScopeTest(Painted):
         comp.finish(screen.DONE)
         comp.set_work(["state: ready for the next message"])
         self.draw(display, painter, comp, 40, 24)
-        top = display.input_top()
 
         text = "\n".join(
             "line %d of the message being written" % index for index in range(4)
         )
         for size in range(1, len(text) + 1, 7):
+            display.cleared.clear()
             erased = self.draw(display, painter, comp, 40, 24, text[:size], size)
+            top = display.input_top()
+            touched = erased + display.cleared
             self.assertTrue(
-                all(row >= top for row in erased),
-                "a row above the input line was rewritten: %r" % (erased,),
+                all(row >= top for row in touched),
+                "a row above the input line was rewritten: %r" % (touched,),
             )
         self.assertIn("line 3 of the message", "\n".join(display._rows()))
 
@@ -374,8 +389,14 @@ class SessionRedrawTest(unittest.TestCase):
         top = self.display.input_top()
 
         self.display.erased.clear()
+        self.display.written.clear()
         self.session.dispatch(Key("char", "a"))
-        self.assertTrue(self.display.erased, "the typed character was never drawn")
+        self.assertTrue(self.display.written, "the typed character was never drawn")
+        self.assertTrue(
+            all(row >= top for row in self.display.written),
+            "a row above the input line was rewritten: %r"
+            % (self.display.written,),
+        )
         self.assertTrue(
             all(row >= top for row in self.display.erased),
             "a finished row was rewritten: %r" % (self.display.erased,),

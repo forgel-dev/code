@@ -120,6 +120,18 @@ class Display:
         elif final == "K":
             for column in range(self.column, self.columns):
                 self.rows[self.row][column] = " "
+        elif final == "L":
+            count = first or 1
+            for _ in range(count):
+                self.rows.insert(self.row, [" "] * self.columns)
+                self.rows.pop()
+            self.column = 0
+        elif final == "M":
+            count = first or 1
+            for _ in range(count):
+                self.rows.pop(self.row)
+                self.rows.append([" "] * self.columns)
+            self.column = 0
         # Styling, cursor visibility and the screen switch change nothing a
         # reader of the text would see.
 

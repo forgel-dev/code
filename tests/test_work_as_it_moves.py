@@ -21,7 +21,6 @@ import io
 import json
 import os
 import pty
-import re
 import select
 import shlex
 import stat
@@ -1053,16 +1052,15 @@ class RealTerminalCase(unittest.TestCase):
             if line.strip()
         ]
 
-    def last_input_row(self) -> str:
-        """The input window's row as the client last wrote it.
+    def screen_rows(self, text: str | None = None) -> list:
+        """The rows the terminal shows after ``text``, or after all it was given."""
+        display = Display(self.size[0], self.size[1])
+        display.write(self.buffer if text is None else text)
+        return ["".join(row).rstrip() for row in display.rows]
 
-        The escapes move the cursor and set the styling; they write no text of
-        their own, so what the row says reads as the owner sees it once they are
-        taken out.
-        """
-        plain = re.sub(r"\x1b\[[0-9;?$]*[A-Za-z]", "", self.buffer)
-        plain = plain.replace("\r", "\n")
-        rows = [row for row in plain.split("\n") if PROMPT in row]
+    def last_input_row(self) -> str:
+        """The input window's row as the terminal shows it now."""
+        rows = [row for row in self.screen_rows() if PROMPT in row]
         return rows[-1] if rows else ""
 
 
@@ -1365,9 +1363,11 @@ class RealTerminalNoProjectTest(RealTerminalCase):
             and "  queued 1, next: b-1 beta entry point" in text,
             "each project's own work never appeared",
         )
-        rows = shown.replace("\r\n", "\n")
-        self.assertIn("acme-1  acme\n    gen 1  task paused", rows)
-        self.assertIn("beta-1  beta\n    gen 1  task paused", rows)
+        rows = "\n".join(self.screen_rows(shown))
+        self.assertIn("acme-1  acme", rows)
+        self.assertIn("gen 1  task paused", rows)
+        self.assertRegex(rows, r"acme-1  acme\n\s+gen 1  task paused")
+        self.assertRegex(rows, r"beta-1  beta\n\s+gen 1  task paused")
         self.assertIn("project: none (no project is set)", shown)
         self.assertNotIn("project: acme", shown)
         self.assertNotIn("project: beta", shown)
