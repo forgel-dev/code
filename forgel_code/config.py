@@ -274,14 +274,43 @@ def _explanation_text(entry: Any) -> str:
     return ""
 
 
+def _entry_satisfaction(entry: Any) -> Optional[bool]:
+    """Whether one requirement entry states its setting is satisfied.
+
+    ``None`` means the entry carries no satisfaction state at all, so a report
+    written without one keeps its earlier reading. A satisfied entry is never
+    taken as missing or unusable.
+    """
+    if not isinstance(entry, dict):
+        return None
+    for field in ("satisfied", "is_satisfied", "usable", "met"):
+        value = entry.get(field)
+        if isinstance(value, bool):
+            return value
+    for field in ("missing", "is_missing"):
+        value = entry.get(field)
+        if isinstance(value, bool):
+            return not value
+    for field in ("status", "state"):
+        value = entry.get(field)
+        if isinstance(value, str):
+            word = value.strip().lower()
+            if word in ("satisfied", "usable", "ok"):
+                return True
+            if word in ("missing", "unusable", "unsatisfied"):
+                return False
+    return None
+
+
 def configuration_report(payload: Any) -> Optional[ConfigurationState]:
     """The engine's own configuration report, when the answer carries one.
 
-    The report's ``missing`` names every setting the engine reports as still
-    needed and its ``requirements`` carry the engine's own explanation, both
-    kept for the session to show. A report that leaves them out still states
-    whether the engine is configured; an unconfigured report that names no
-    setting names none, because the client never invents a missing setting.
+    The report's ``missing`` names every setting the engine reports as missing
+    or unusable and its ``requirements`` carry the engine's own explanation,
+    both kept for the session to show. A requirement the engine marks as
+    satisfied is never named as missing or unusable and contributes no missing
+    explanation; a report that names no missing setting names none, because the
+    client never invents a missing setting.
     """
     if not isinstance(payload, dict):
         return None
@@ -312,11 +341,19 @@ def configuration_report(payload: Any) -> Optional[ConfigurationState]:
     if isinstance(entries, str):
         entries = [entries]
     if isinstance(entries, dict):
-        entries = [
-            {"key": name, "text": text} for name, text in entries.items()
-        ]
+        converted = []
+        for name, value in entries.items():
+            if isinstance(value, dict):
+                entry = dict(value)
+                entry.setdefault("key", name)
+                converted.append(entry)
+            else:
+                converted.append({"key": name, "text": value})
+        entries = converted
     if isinstance(entries, list):
         for entry in entries:
+            if _entry_satisfaction(entry) is True:
+                continue
             if isinstance(entry, dict):
                 name = _setting_name(entry)
                 if name and name not in missing:

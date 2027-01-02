@@ -706,19 +706,24 @@ configured.
 
 When the running engine reports that it is not configured, the session opens
 with a clear unconfigured state. It states that the engine is not configured,
-names the setting or settings the engine reports as missing or unusable
-together with the engine's own explanation of what it still requires, and names
-the commands to use: `/config`, `/help` and `/exit`. A model key is the setting
-an engine without any configuration needs first: the model endpoint and model
-name have defaults or stored values, and every other setting is optional. The
-configuration state comes only from what the running engine reports for itself,
-never from a configuration file or the client's own process environment; an
-engine that reports its state only through its settings listing is read from
-that listing's own report of the model key. When the engine reports no setting
-as missing or unusable, the session names none of its own; an answer that
-carries no configuration state leaves the state unknown rather than
-unconfigured. An unreachable, refused or failing engine is reported with its own
-failure explanation and never as an unconfigured engine.
+names only the setting or settings the engine's own report marks as missing or
+unusable together with the engine's own explanation of what it still requires,
+and names the commands to use: `/config`, `/help` and `/exit`. The client never
+presents a setting the engine reports as satisfied as missing or unusable and
+never invents a missing setting: when the report marks some settings as missing
+or unusable the session names exactly those, and when the report marks none it
+names none of its own. A model key is the setting an engine without any
+configuration needs first; where the engine reports the model endpoint and model
+name as satisfied — for example by a declared default or a stored value — the
+session may say so, and where the report marks either of them as missing or
+unusable the session never states that it already has a default or a stored
+value. The configuration state comes only from what the running engine reports
+for itself, never from a configuration file or the client's own process
+environment; an engine that reports its state only through its settings listing
+is read from that listing's own report of the model key. An answer that carries
+no configuration state leaves the state unknown rather than unconfigured. An
+unreachable, refused or failing engine is reported with its own failure
+explanation and never as an unconfigured engine.
 
 On an unconfigured engine only `/config`, `/help` and `/exit` are carried out:
 configuration opens its settings surface, help lists the commands and exit ends

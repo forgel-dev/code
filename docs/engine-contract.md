@@ -222,10 +222,12 @@ takes the optional `project` and `session` parameters; `settings-get`,
   entries with their effective values. Reading changes nothing.
 - `settings-state` answers with `project`, `configured` (whether the engine has
   every setting it needs to run), `missing` (the canonical names of the
-  settings that are missing or unusable) and `requirements` (the engine's own
-  explanation of what it still requires). The client presents the reported
-  missing settings and the engine's explanation as the engine reported them.
-  Reading changes nothing.
+  settings that are missing or unusable) and `requirements` (one entry for each
+  setting the engine requires, carrying its canonical setting name and whether
+  that setting is satisfied, together with the engine's own explanation of what
+  it still requires). The client presents only the settings the report marks as
+  missing or unusable and never a setting it marks as satisfied, and shows the
+  engine's explanation as the engine reported it. Reading changes nothing.
 - `settings-get` answers with `project` and `setting`, reported as the listing
   reports that setting.
 - `settings-set` stores a value and answers with `changed`, `removed`,

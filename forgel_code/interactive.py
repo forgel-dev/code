@@ -2393,31 +2393,23 @@ MESSAGES = {
     "unconfigured_notice_missing": {
         "en": (
             "the engine is not configured: missing or unusable: %s.\n"
-            "Set %s with /config (for example %s); the model endpoint and "
-            "model name have defaults or stored values, and every other "
-            "setting is optional.\n"
+            "Set %s with /config (for example %s).\n"
             "Available commands: /config, /help, /exit."
         ),
         "ru": (
             "движок не настроен; отсутствуют или непригодны: %s.\n"
-            "Задайте %s командой /config (например, %s); адрес модели и имя "
-            "модели имеют значения по умолчанию или сохранённые значения, а "
-            "все остальные настройки необязательны.\n"
+            "Задайте %s командой /config (например, %s).\n"
             "Доступные команды: /config, /help, /exit."
         ),
         "fr": (
             "le moteur n'est pas configuré ; manquants ou inutilisables : %s.\n"
-            "Définissez %s avec /config (par exemple %s) ; l'adresse du "
-            "modèle et le nom du modèle ont des valeurs par défaut ou "
-            "enregistrées, et tous les autres réglages sont facultatifs.\n"
+            "Définissez %s avec /config (par exemple %s).\n"
             "Commandes disponibles : /config, /help, /exit."
         ),
         "es": (
             "el motor no está configurado; faltan o no son utilizables: %s.\n"
-            "Defina %s con /config (por ejemplo %s); la dirección del modelo "
-            "y el nombre del modelo tienen valores predeterminados o "
-            "guardados, y todos los demás ajustes son opcionales.\n"
-            "Comandos disponibles: /config, /help, /exit."
+            "Defina %s con /config (por ejemplo %s).\n"
+            "Comandos disponibles : /config, /help, /exit."
         ),
     },
     "unconfigured_free_text_missing": {

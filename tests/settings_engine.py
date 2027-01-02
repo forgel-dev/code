@@ -186,6 +186,17 @@ class SettingsState:
             key,
         )
 
+    def requirement_entries(self) -> List[Dict[str, Any]]:
+        """Every setting the engine requires, each with its satisfaction state."""
+        entries: List[Dict[str, Any]] = []
+        for key in REQUIRED_SETTINGS:
+            satisfied = self.usable(key)
+            entry: Dict[str, Any] = {"key": key, "satisfied": satisfied}
+            if not satisfied:
+                entry["text"] = self.requirement_text(key)
+            entries.append(entry)
+        return entries
+
     def state_report(self) -> Dict[str, Any]:
         """The engine's own configuration state report."""
         missing = self.missing_settings()
@@ -195,7 +206,7 @@ class SettingsState:
             "project": None,
             "configured": not missing,
             "missing": missing,
-            "requirements": [self.requirement_text(key) for key in missing],
+            "requirements": self.requirement_entries(),
         }
 
     # -- refusals -------------------------------------------------------

@@ -35,7 +35,7 @@ from forgel_code.session import Session  # noqa: E402
 from forgel_code.terminal import Terminal  # noqa: E402
 from tests.display import Display  # noqa: E402
 from tests.fake_daemon import response_handler, start_daemon  # noqa: E402
-from tests.settings_engine import SettingsState  # noqa: E402
+from tests.settings_engine import REQUIRED_SETTINGS, SettingsState  # noqa: E402
 
 STUB_ENGINE = textwrap.dedent(
     """\
@@ -205,6 +205,79 @@ class WordingTest(unittest.TestCase):
                     self.assertNotIn("model.api_key", text)
                 self.assertIn("/help", notice)
                 self.assertIn("/exit", notice)
+
+    def test_a_satisfied_requirement_is_never_read_as_missing(self) -> None:
+        mixed = config.configuration_report(
+            {
+                "ok": True,
+                "configured": False,
+                "missing": [config.MODEL_KEY],
+                "requirements": [
+                    {
+                        "key": config.MODEL_KEY,
+                        "satisfied": False,
+                        "text": "the engine needs the model key",
+                    },
+                    {"key": "models.base_url", "satisfied": True},
+                    {"key": "models.default", "satisfied": True},
+                ],
+            }
+        )
+        self.assertIsNotNone(mixed)
+        self.assertEqual(mixed.missing, (config.MODEL_KEY,))
+        self.assertEqual(mixed.requirements, ("the engine needs the model key",))
+
+        all_satisfied = config.configuration_report(
+            {
+                "configured": False,
+                "missing": [],
+                "requirements": [
+                    {"key": key, "satisfied": True} for key in REQUIRED_SETTINGS
+                ],
+            }
+        )
+        self.assertEqual(all_satisfied.missing, ())
+        self.assertEqual(all_satisfied.requirements, ())
+
+    def test_the_stand_in_reports_every_required_setting_with_its_state(
+        self,
+    ) -> None:
+        report = SettingsState().state_report()
+        self.assertFalse(report["configured"])
+        self.assertEqual(report["missing"], [config.MODEL_KEY])
+        entries = {entry["key"]: entry for entry in report["requirements"]}
+        self.assertEqual(set(entries), set(REQUIRED_SETTINGS))
+        self.assertIs(entries[config.MODEL_KEY]["satisfied"], False)
+        self.assertIs(entries["models.base_url"]["satisfied"], True)
+        self.assertIs(entries["models.default"]["satisfied"], True)
+
+    def test_the_wording_never_claims_defaults_for_a_reported_missing_setting(
+        self,
+    ) -> None:
+        claims = {
+            "en": ("defaults or stored values", "have defaults"),
+            "ru": ("значения по умолчанию", "сохранённые значения"),
+            "fr": ("valeurs par défaut", "enregistrées"),
+            "es": ("valores predeterminados", "guardados"),
+        }
+        for lang, phrases in claims.items():
+            for missing in (
+                ["models.base_url"],
+                ["models.default"],
+                ["models.base_url", "models.default"],
+            ):
+                with self.subTest(lang=lang, missing=missing):
+                    texts = (
+                        interactive.unconfigured_notice_text(lang, missing, []),
+                        interactive.unconfigured_free_text_text(lang, missing, []),
+                        interactive.unconfigured_command_text(lang, missing, []),
+                    )
+                    for text in texts:
+                        for name in missing:
+                            self.assertIn(name, text)
+                        self.assertNotIn(config.MODEL_KEY, text)
+                        for phrase in phrases:
+                            self.assertNotIn(phrase, text)
 
     def test_the_engine_configuration_state_comes_from_its_report(self) -> None:
         state = SettingsState()
@@ -906,17 +979,22 @@ class ReportedMissingSettingTest(SessionCase):
         self.assertFalse(report["configured"])
         self.assertEqual(report["missing"], ["models.base_url"])
         self.assertTrue(report["requirements"])
+        explanation = next(
+            entry["text"]
+            for entry in report["requirements"]
+            if entry["key"] == "models.base_url"
+        )
 
         session = self.open()
         session.refresh_configuration()
         session.paint()
         shown = self.drawn()
         self.assertIn("models.base_url", shown)
-        self.assertIn(report["requirements"][0], self.notices())
+        self.assertIn(explanation, self.notices())
         self.assertNotIn("no model key is set", shown)
         self.assertIn(
             interactive.unconfigured_notice_text(
-                "en", report["missing"], report["requirements"]
+                "en", report["missing"], [explanation]
             ),
             self.notices(),
         )
@@ -925,7 +1003,7 @@ class ReportedMissingSettingTest(SessionCase):
         self.assertNotIn("say", self.operations())
         self.assertIn(
             interactive.unconfigured_free_text_text(
-                "en", report["missing"], report["requirements"]
+                "en", report["missing"], [explanation]
             ),
             self.notices(),
         )
@@ -933,7 +1011,7 @@ class ReportedMissingSettingTest(SessionCase):
         self.assertNotIn("command", self.operations())
         self.assertIn(
             interactive.unconfigured_command_text(
-                "en", report["missing"], report["requirements"]
+                "en", report["missing"], [explanation]
             ),
             self.notices(),
         )
@@ -955,11 +1033,16 @@ class ReportedMissingSettingTest(SessionCase):
         report = self.state.state_report()
         self.assertFalse(report["configured"])
         self.assertEqual(report["missing"], ["models.default"])
+        explanation = next(
+            entry["text"]
+            for entry in report["requirements"]
+            if entry["key"] == "models.default"
+        )
         session = self.open()
         session.refresh_configuration()
         session.paint()
         self.assertIn("models.default", self.notices())
-        self.assertIn(report["requirements"][0], self.notices())
+        self.assertIn(explanation, self.notices())
         self.assertNotIn("no model key is set", self.drawn())
         self.send("hello")
         self.assertNotIn("say", self.operations())
@@ -995,6 +1078,104 @@ class ReportedMissingSettingTest(SessionCase):
             ),
             notices,
         )
+
+    def test_fresh_report_names_only_the_model_key_in_every_message(self) -> None:
+        session = self.open()
+        session.refresh_configuration()
+        session.paint()
+        self.assertEqual(session.configuration_missing, (config.MODEL_KEY,))
+        for check in ("notice", "free", "command"):
+            if check != "notice":
+                self.send("please answer" if check == "free" else "/status")
+            notices = self.notices()
+            with self.subTest(message=check):
+                self.assertIn(config.MODEL_KEY, notices)
+                self.assertNotIn("models.base_url", notices)
+                self.assertNotIn("models.default", notices)
+        self.assertNotIn("say", self.operations())
+        self.assertNotIn("command", self.operations())
+
+    def test_a_mixed_report_names_only_the_unsatisfied_settings(self) -> None:
+        self.daemon.handler = response_handler(
+            {
+                "project-for": {"ok": True, "project": None},
+                "settings-state": {
+                    "ok": True,
+                    "configured": False,
+                    "missing": [config.MODEL_KEY],
+                    "requirements": [
+                        {
+                            "key": config.MODEL_KEY,
+                            "satisfied": False,
+                            "text": "the engine needs the model key",
+                        },
+                        {"key": "models.base_url", "satisfied": True},
+                        {"key": "models.default", "satisfied": True},
+                    ],
+                },
+                "settings-list": {"ok": True, "settings": []},
+            }
+        )
+        session = self.open()
+        session.refresh_configuration()
+        session.paint()
+        expected = interactive.unconfigured_notice_text(
+            "en", [config.MODEL_KEY], ["the engine needs the model key"]
+        )
+        self.assertIn(expected, self.notices())
+        self.assertNotIn("models.base_url", self.notices())
+        self.assertNotIn("models.default", self.notices())
+
+        self.send("please answer")
+        self.assertNotIn("say", self.operations())
+        self.assertIn(
+            interactive.unconfigured_free_text_text(
+                "en", [config.MODEL_KEY], ["the engine needs the model key"]
+            ),
+            self.notices(),
+        )
+        self.assertNotIn("models.base_url", self.notices())
+        self.assertNotIn("models.default", self.notices())
+
+        self.send("/status")
+        self.assertNotIn("command", self.operations())
+        self.assertIn(
+            interactive.unconfigured_command_text(
+                "en", [config.MODEL_KEY], ["the engine needs the model key"]
+            ),
+            self.notices(),
+        )
+        self.assertNotIn("models.base_url", self.notices())
+        self.assertNotIn("models.default", self.notices())
+
+    def test_a_report_with_no_missing_setting_names_no_setting(self) -> None:
+        self.daemon.handler = response_handler(
+            {
+                "project-for": {"ok": True, "project": None},
+                "settings-state": {
+                    "ok": True,
+                    "configured": False,
+                    "missing": [],
+                    "requirements": [
+                        {"key": key, "satisfied": True}
+                        for key in REQUIRED_SETTINGS
+                    ],
+                },
+                "settings-list": {"ok": True, "settings": []},
+            }
+        )
+        session = self.open()
+        session.refresh_configuration()
+        session.paint()
+        for message in ("notice", "free", "command"):
+            if message != "notice":
+                self.send("please answer" if message == "free" else "/status")
+            notices = self.notices()
+            with self.subTest(message=message):
+                for name in REQUIRED_SETTINGS:
+                    self.assertNotIn(name, notices)
+        self.assertNotIn("say", self.operations())
+        self.assertNotIn("command", self.operations())
 
 
 class BrokenPairTest(SessionCase):
